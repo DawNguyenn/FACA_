@@ -113,9 +113,27 @@ export const NUMERIC_COLS = new Set([
  */
 export const isDateColumn = (col) => /(?:^|[_ ])date$|Date$/.test(String(col));
 
+/**
+ * nextSortDir — tính hướng sắp xếp TIẾP THEO khi click header cột (hành vi toggle):
+ *  - Click cột CHƯA sort  → mặc định: cột NGÀY = 'desc' (mới nhất lên đầu), còn lại 'asc'
+ *  - Click lại cột đang sort → đảo chiều
+ * Hàm thuần dùng chung cho sort server-side (bảng xem) và client-side (bảng nhập liệu)
+ * để hành vi header luôn nhất quán.
+ *
+ * @param {string} col — tên cột SQL
+ * @param {string} sortBy — cột đang sort ('' = chưa sort cột nào)
+ * @param {'asc'|'desc'} sortDir — hướng sort hiện tại
+ * @returns {'asc'|'desc'}
+ */
+export const nextSortDir = (col, sortBy, sortDir) => {
+    if (sortBy !== col) return isDateColumn(col) ? 'desc' : 'asc';
+    return sortDir === 'desc' ? 'asc' : 'desc';
+};
+
 // Template dự phòng cho modal "Tạo sheet mới" khi backend chưa trả về danh sách templates
 export const FALLBACK_TEMPLATES = [
     { value: 'npi', label: 'npi — Dự án NPI' },
+    { value: 'lab', label: 'lab — Sheet Lab (18 cột: Sample_Type, Barcode, VCM_ID, Process_Stage...)' },
     { value: 'tray', label: 'tray — NVL Tray' },
     { value: 'cap', label: 'cap — NVL Cap' },
     { value: 'smt', label: 'smt — NVL SMT27' },

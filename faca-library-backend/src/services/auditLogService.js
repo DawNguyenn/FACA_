@@ -10,9 +10,14 @@
 const { sql } = require('../config/db');
 
 const TABLE = 'dbo.data_audit_logs';
-const VALID_ACTIONS = new Set(['INSERT', 'UPDATE', 'DELETE', 'BULK_UPDATE', 'BULK_SAVE', 'RESTORE']);
-const MAX_JSON_LEN = 4000; // trần cắt an toàn cho log đơn (INSERT/DELETE/UPDATE 1 dòng)
-const MAX_BULK_JSON_LEN = 200000; // trần cắt cho payload bulk granular (~100 change chi tiết)
+// IMPORT/CREATE/RESTORE là hành động khởi tạo hợp lệ — phải được ghi & hiển thị
+// trong lịch sử bản ghi (trước đây thiếu nên modal báo "chưa có thao tác" dù đã import/thêm mới).
+const VALID_ACTIONS = new Set(['INSERT', 'UPDATE', 'DELETE', 'BULK_UPDATE', 'BULK_SAVE', 'RESTORE', 'IMPORT', 'CREATE']);
+// Trần cắt an toàn cho log đơn (INSERT/DELETE/UPDATE 1 dòng).
+// 25 cột x ~80 ký tự/cột ≈ 2000-4000 ký tự → đặt 20000 để KHÔNG BAO GIỜ cắt mất cột
+// ở Record Detail Modal (trước đây MAX_JSON_LEN=4000 cắt giữa chừng snapshot 25 cột).
+const MAX_JSON_LEN = 20000; // trần cắt an toàn cho log đơn (INSERT/DELETE/UPDATE 1 dòng)
+const MAX_BULK_JSON_LEN = 500000; // trần cắt cho payload bulk granular (~100 change chi tiết, mỗi dòng đủ 25 cột)
 const MAX_JSON_CHUNK = 65536; // trần tuyệt đối cho 1 payload audit (tránh phình DB)
 const MAX_BULK_CHANGES = 100; // số change chi tiết tối đa lưu trong 1 log bulk
 const MAX_VALUE_LEN = 500; // độ dài tối đa của 1 giá trị trong payload bulk
@@ -106,7 +111,8 @@ async function ensureAuditLogsSchema(pool) {
 /**
  * Chuẩn hoá giá trị thành chuỗi JSON (object -> JSON.stringify, giới hạn độ dài).
  * Payload bulk granular ({ summary, changes[] }) được giữ gần như nguyên vẹn
- * (trần 200KB) để không chặt đứt mảng diff; log đơn vẫn cắt gọn ở 4KB.
+ * (trần 500KB — đủ cho ~100 change, mỗi dòng trọn vẹn 25 cột) để không chặt đứt
+ * mảng diff; log đơn giữ trần 20KB (đủ snapshot 25 cột, không cắt giữa chừng).
  */
 function toJsonValue(value) {
     if (value === null || value === undefined) return null;
@@ -193,6 +199,23 @@ function getClientIp(req) {
 
 /** Gắn điều kiện lọc vào một request, trả về đoạn WHERE (đã có "WHERE"). */
 /**
+ * Ánh xạ mọi tên gọi bảng về các ứng viên trong SQL (không phân biệt hoa/thường,
+ * có/không prefix dbo.) để query lịch sử không rỗng vì mismatch
+ * 'Staging_SBN27' vs 'Staging_InventoryImport' vs 'SBN27'.
+ */
+function tableNameCandidates(tableName) {
+    const raw = String(tableName || '').trim().replace(/^dbo\./i, '');
+    if (!raw) return [];
+    const out = new Set([raw]);
+    const low = raw.toLowerCase();
+    const bare = low.startsWith('staging_') ? raw.slice(8) : raw;
+    out.add(bare);
+    out.add(`Staging_${bare}`);
+    out.add('Staging_InventoryImport');
+    return [...out].filter(Boolean);
+}
+
+/**
  * Chuyển giá trị filter ngày (`YYYY-MM-DD` từ <input type="date"> hoặc ISO)
  * thành mốc thời gian so sánh với `changed_at` (wall-clock của SQL Server).
  * Date-only → giữ đúng wall-clock ngày đó (driver serialize param theo UTC-fields
@@ -216,12 +239,18 @@ function parseAuditBound(value, endOfDay) {
 function applyFilters(req, q = {}) {
     const where = [];
     if (q.tableName) {
-        where.push('table_name = @TableName');
-        req.input('TableName', sql.VarChar(100), String(q.tableName).slice(0, 100));
+        // Chuẩn hoá mọi biến thể tên bảng (dbo./hoa-thường/Staging_/rút gọn) để
+        // lịch sử Staging_SBN27 - ID 176 không rỗng vì mismatch 'Staging_SBN27'
+        // vs 'Staging_InventoryImport' vs 'SBN27'.
+        const names = tableNameCandidates(q.tableName);
+        req.input('HistTables', sql.NVarChar('max'), JSON.stringify(names.map((n) => n.toLowerCase())));
+        where.push('LOWER(table_name) IN (SELECT LOWER(value) FROM OPENJSON(@HistTables))');
     }
     if (q.recordId) {
-        where.push('record_id = @RecordId');
-        req.input('RecordId', sql.VarChar(100), String(q.recordId).slice(0, 100));
+        // record_id lưu dạng chuỗi ('176', '*', ...) — so sánh theo chuỗi đã trim
+        // để StagingID số 176 luôn khớp, kể cả log bulk record_id='*'.
+        where.push('LTRIM(RTRIM(CAST(record_id AS NVARCHAR(100)))) = @RecordId');
+        req.input('RecordId', sql.VarChar(100), String(q.recordId).trim().slice(0, 100));
     }
     if (q.actionType) {
         where.push('action_type = @ActionType');
@@ -293,9 +322,56 @@ async function listAuditLogs(pool, q = {}) {
     };
 }
 
-/** Lịch sử riêng của 1 bản ghi (table + recordId), mới nhất trước. */
+/**
+ * Lịch sử riêng của 1 bản ghi (table + recordId), mới nhất trước.
+ * Bao gồm cả log BULK granular (record_id='*' nhưng changes_json chứa Row #id)
+ * và mọi hành động khởi tạo (IMPORT/CREATE/INSERT/RESTORE) bên cạnh UPDATE —
+ * để modal Staging_SBN27 - ID 176 không còn báo trống dù đã import/thêm mới.
+ */
 async function getRecordHistory(pool, tableName, recordId, limit = 50) {
-    return listAuditLogs(pool, { tableName, recordId, page: 1, limit: Math.min(200, Math.max(1, parseInt(limit, 10) || 50)) });
+    const lim = Math.min(200, Math.max(1, parseInt(limit, 10) || 50));
+    const base = await listAuditLogs(pool, { tableName, recordId, page: 1, limit: lim });
+    const rid = String(recordId || '').trim();
+    // Log bulk granular lưu record_id='*' nhưng changes_json giữ Row #StagingID —
+    // quét thêm để bắt đúng dòng #176 (giới hạn 200 log bulk gần nhất để nhẹ DB).
+    if (/^\d+$/.test(rid)) {
+        try {
+            const bulkReq = pool.request();
+            const bulkWhere = applyFilters(bulkReq, { tableName });
+            bulkReq.input('BulkLimit', sql.Int, 200);
+            const bulkRes = await bulkReq.query(`
+                SELECT audit_id, table_name, record_id, action_type, changed_by,
+                       changed_by_name,
+                       CONVERT(varchar(33), DATEADD(minute, -tz.utc_off, changed_at), 126) + 'Z' AS changed_at,
+                       changes_json, ip_address,
+                       CONVERT(varchar(33), DATEADD(minute, -tz.utc_off, restored_at), 126) + 'Z' AS restored_at,
+                       restored_indexes
+                FROM ${TABLE}
+                CROSS JOIN (SELECT DATEDIFF(minute, SYSUTCDATETIME(), GETDATE()) AS utc_off) tz
+                ${bulkWhere ? `${bulkWhere} AND` : 'WHERE'} record_id = '*'
+                ORDER BY changed_at DESC, audit_id DESC
+                OFFSET 0 ROWS FETCH NEXT @BulkLimit ROWS ONLY;
+            `);
+            const tag = `#${rid}`;
+            const matched = (bulkRes.recordset || []).filter((log) => {
+                const payload = String(log.changes_json || '');
+                return payload.includes(tag);
+            });
+            if (matched.length) {
+                const seen = new Set((base.logs || []).map((l) => l.audit_id));
+                const extra = matched.filter((l) => !seen.has(l.audit_id));
+                const merged = [...(base.logs || []), ...extra].sort((a, b) =>
+                    String(b.changed_at || '').localeCompare(String(a.changed_at || '')) || (b.audit_id - a.audit_id));
+                return {
+                    logs: merged.slice(0, lim),
+                    pagination: { page: 1, limit: lim, total: merged.length, totalPages: 1 },
+                };
+            }
+        } catch (scanErr) {
+            console.warn('[auditLogService] Bỏ qua quét bulk cho lịch sử bản ghi:', scanErr.message);
+        }
+    }
+    return base;
 }
 
 /** Danh sách bảng có phát sinh nhật ký (để dựng bộ lọc). */

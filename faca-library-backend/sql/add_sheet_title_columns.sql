@@ -1,13 +1,3 @@
--- ================================================================
--- add_sheet_title_columns.sql
--- Thêm cột SheetTitle (tiêu đề dòng 1 của file Excel gốc) cho:
---   1. dbo.Staging_SheetMeta  -> bảng metadata của từng sheet kho (UI đọc để hiển thị)
---   2. dbo.FileImportHistory  -> lịch sử import file Excel (đường import InventoryLots)
---
--- Idempotent: chạy lại nhiều lần vẫn an toàn.
--- LƯU Ý: Backend tự ALTER khi khởi động
---        (services/sheetMetaService.ensureSheetMetaSchema) -> file này TUỲ CHỌN.
--- ================================================================
 USE FACA_DB;
 GO
 

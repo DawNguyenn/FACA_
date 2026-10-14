@@ -7,8 +7,11 @@ import { FALLBACK_SOURCES } from './warehouseConfig';
  *
  * @param {{
  *   open: boolean, sources: Array, deleteTarget: Object|null, confirmName: string,
+ *   systemKeys?: Set|Array|null — danh sách key hệ thống (🔒 không thể xoá);
+ *     mặc định dùng sheet Warehouse, trang Lab truyền LAB_SYSTEM_KEYS,
  *   onSelectTarget: (source: Object) => void, onConfirmNameChange: (v: string) => void,
- *   onResetTarget: () => void, onClose: () => void, onSubmit: () => void, deleting: boolean
+ *   onResetTarget: () => void, onClose: () => void, onSubmit: () => void, deleting: boolean,
+ *   fallbackSources?: Array, itemNoun?: string, title?: string, description?: string,
  * }} props
  */
 export default function DeleteSheetModal({
@@ -22,22 +25,31 @@ export default function DeleteSheetModal({
     onClose,
     onSubmit,
     deleting,
+    fallbackSources,
+    itemNoun,
+    title,
+    description,
 }) {
     if (!open) return null;
+
+    // Nguồn hệ thống không thể xoá: khóa theo cờ backend + danh sách fallback
+    // (trang Lab truyền fallbackSources = 13 sheet Lab chuẩn).
+    const lockList = Array.isArray(fallbackSources) ? fallbackSources : FALLBACK_SOURCES;
+    const noun = itemNoun || 'sheet';
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" onClick={() => !deleting && onClose()}>
             <div className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
                 <div className="mb-4 flex items-center gap-2">
                     <Trash2 className="h-5 w-5 text-red-500" />
-                    <h3 className="text-base font-bold text-slate-800">Quản lý / Xóa Sheet</h3>
+                    <h3 className="text-base font-bold text-slate-800">{title || 'Quản lý / Xóa Sheet'}</h3>
                 </div>
                 <p className="mb-3 text-xs text-slate-500">
-                    Chọn sheet cần xóa. Sheet hệ thống (🔒) không thể xóa; chỉ sheet do bạn tự tạo mới xóa được.
+                    {description || `Chọn ${noun} cần xóa. ${noun[0].toUpperCase() + noun.slice(1)} hệ thống (🔒) không thể xóa; chỉ ${noun} do bạn tự tạo mới xóa được.`}
                 </p>
                 <div className="max-h-72 space-y-1.5 overflow-y-auto rounded-lg border border-slate-200 p-2">
                     {sources.map((s) => {
-                        const locked = !!s.isBuiltIn || FALLBACK_SOURCES.some((f) => f.key === s.key);
+                        const locked = !!s.isBuiltIn || lockList.some((f) => f.key === s.key);
                         return (
                             <div key={s.key} className="flex items-center gap-2 rounded-lg border border-slate-100 px-3 py-2">
                                 <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-600/60" />

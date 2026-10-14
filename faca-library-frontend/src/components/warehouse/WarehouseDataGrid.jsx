@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DataGrid, SelectColumn } from 'react-data-grid';
 import 'react-data-grid/lib/styles.css';
-import { Loader2, Plus, Trash2, Columns3, Save, RotateCcw, AlertTriangle, Keyboard, X, Search } from 'lucide-react';
+import { Loader2, Plus, Trash2, Columns3, Save, RotateCcw, AlertTriangle, Keyboard, X, Search, Filter } from 'lucide-react';
 import axios from 'axios';
 import { useToast } from '../common/ToastProvider';
 import { useQueryClient } from '@tanstack/react-query';
+import ColumnSortHeader from './ColumnSortHeader';
+import { NUMERIC_COLS, isDateColumn } from './warehouseConfig';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
@@ -65,6 +67,11 @@ const authHeaders = () => {
  *  - onSaved: callback sau khi lưu thành công (để trang cha load lại bảng xem)
  *  - search: từ khóa lọc hiển thị (chỉ ẩn bớt dòng đang xem, KHÔNG đổi dữ liệu gốc)
  *  - onStatsChange: callback báo số dòng đang tải/hiển thị để trang cha hiển thị badge
+ *
+ * Sắp xếp: click tiêu đề cột để sort client-side (component dùng chung ColumnSortHeader
+ * với bảng xem WarehouseRowsTable — cột ngày mặc định mới nhất lên đầu, cột số so
+ * giá trị số, ô trống xuống cuối). Sort chỉ đổi thứ tự hiển thị, KHÔNG đánh dấu
+ * thay đổi (dirty) và KHÔNG ảnh hưởng dữ liệu ghi vào SQL.
  */
 export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFor, onSaved, search = '', onStatsChange }) {
     const toast = useToast();
@@ -82,6 +89,13 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
     const [confirmSave, setConfirmSave] = useState(false);
     const [pendingNewCols, setPendingNewCols] = useState([]); // cột thêm trong phiên này (chưa có trong SQL)
     const [deletedRowIds, setDeletedRowIds] = useState(() => new Set()); // StagingID các dòng đã xoá
+    // Sắp xếp CLIENT-SIDE (chỉ đổi thứ tự HIỂN THỊ trên bảng nhập liệu; dữ liệu gốc
+    // trong state `rows` và thứ tự ghi vào SQL giữ nguyên — sort không đánh dấu dirty).
+    const [sort, setSort] = useState({ by: '', dir: 'asc' });
+    // Bộ lọc kiểu Excel theo TỪNG CỘT: { [TênCột]: ['gt1','gt2', ...] } (thiếu key = không lọc cột đó).
+    // Lọc 100% phía client trên các dòng đang nạp: chỉ đổi thứ tự hiển thị, KHÔNG đánh dấu
+    // dirty và KHÔNG ảnh hưởng dữ liệu ghi vào SQL (giống hệt ô Tìm kiếm của trang).
+    const [filters, setFilters] = useState({});
     const originalRowsRef = useRef(new Map()); // __rid -> snapshot gốc (dùng để tính delta)
     const ridRef = useRef(1);
 
@@ -131,6 +145,10 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
             }
 
             setColumns(cols);
+            // Tải lại dữ liệu (sync / lưu) → bỏ sort cũ để tránh sort theo cột vừa bị xoá
+            setSort({ by: '', dir: 'asc' });
+            // ... và bỏ luôn bộ lọc (cột lọc có thể đã bị xoá / dữ liệu đã đổi)
+            setFilters({});
             const loadedRows = (data.data || []).map((r) => {
                 const row = {
                     __rid: r.StagingID != null ? `sid-${r.StagingID}` : nextRid(),
@@ -167,6 +185,77 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
     }, [dirty]);
 
     // ===== Định nghĩa cột cho Data Grid =====
+    // Handler sort cho header: set hướng tường minh (component ColumnSortHeader đã tính
+    // toggle A→Z/Z→A và mặc định cột ngày = 'desc' — giống hệt bảng xem WarehouseRowsTable).
+    const handleSort = useCallback((col, dir) => {
+        setSort({ by: col, dir });
+    }, []);
+
+    // ===== Lọc theo cột (kiểu Excel) — chỉ áp dụng trên dữ liệu đang nạp =====
+    // values = null | undefined => bỏ lọc cột đó; mảng rỗng = không chọn giá trị nào (ẩn hết).
+    const handleApplyFilter = useCallback((col, values) => {
+        setFilters((prev) => {
+            const next = { ...prev };
+            if (!values) delete next[col];
+            else next[col] = values;
+            return next;
+        });
+    }, []);
+    const handleClearFilter = useCallback((col) => {
+        setFilters((prev) => {
+            if (!(col in prev)) return prev;
+            const next = { ...prev };
+            delete next[col];
+            return next;
+        });
+    }, []);
+    const clearAllFilters = useCallback(() => setFilters({}), []);
+
+    // Danh sách cột đang được lọc (bỏ qua cột đã bị xoá khỏi sheet sau khi lọc)
+    const activeFilterCols = useMemo(
+        () => Object.keys(filters).filter((col) => Array.isArray(filters[col]) && columns.some((c) => c.name === col)),
+        [filters, columns]
+    );
+    // Nhãn của các cột đang lọc, dùng cho dải thông báo "đang lọc n cột" (dùng nhãn
+    // cột của sheet thay vì đọc ref lúc render để tránh re-render không cần thiết)
+    const activeFilterSummary = useMemo(
+        () => activeFilterCols.map((col) => {
+            const colDef = columns.find((c) => c.name === col);
+            return `${(colDef && colDef.label) || col}: ${filters[col].length} giá trị`;
+        }),
+        [activeFilterCols, columns, filters]
+    );
+
+    /**
+     * Giá trị riêng biệt của 1 cột -> nguồn dữ liệu cho popover Filter & Sort.
+     * Dùng chung logic với bảng xem: các cột lọc KHÁC vẫn áp dụng trước (như Excel),
+     * từ khóa tìm trong popover lọc tiếp trên danh sách giá trị, kèm số đếm.
+     * Cột ngày xếp mới nhất lên đầu, cột khác xếp A→Z.
+     */
+    const loadDistinctValues = useCallback((column, search) => {
+        const q = String(search || '').trim().toLowerCase();
+        // Chỉ tính trên dòng thõa mãn bộ lọc của các cột KHÁC (và bộ lọc cũ của chính cột này)
+        const base = rows.filter((row) => activeFilterCols.every((col) => {
+            const allowed = filters[col];
+            if (!Array.isArray(allowed)) return true;
+            if (col === column) return true; // không tự kẹp chính nó -> thấy được các giá trị đang bị ẩn
+            return allowed.includes(String(row[col] ?? ''));
+        }));
+
+        const counts = new Map();
+        base.forEach((row) => {
+            const key = String(row[column] ?? '');
+            if (q && !key.toLowerCase().includes(q)) return;
+            counts.set(key, (counts.get(key) || 0) + 1);
+        });
+
+        return [...counts.entries()]
+            .map(([value, count]) => ({ value, count }))
+            .sort((a, b) => (isDateColumn(column)
+                ? String(b.value).localeCompare(String(a.value), 'vi')
+                : String(a.value).localeCompare(String(b.value), 'vi', { numeric: true, sensitivity: 'base' })));
+    }, [rows, filters, activeFilterCols]);
+
     const gridColumns = useMemo(() => {
         const defs = [];
         if (canEdit) defs.push({ ...SelectColumn, frozen: true, resizable: false, width: 44 });
@@ -218,10 +307,24 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
                     />
                 ),
                 renderHeaderCell: () => (
-                    <div className="group flex w-full items-center justify-between gap-1">
-                        <span className="truncate font-semibold text-slate-600" title={`${c.name}${c.dataType ? ` • ${c.dataType}` : ''}`}>
-                            {c.label}
-                        </span>
+                    <div className="group flex w-full items-center justify-between gap-1" title={`${c.name}${c.dataType ? ` • ${c.dataType}` : ''}`}>
+                        {/* Sort + Filter & Sort (popover kiểu Excel) dùng chung component
+                            ColumnSortHeader với bảng xem — tone='light' cho header react-data-grid.
+                            Giá trị riêng biệt lấy từ dữ liệu đang nạp (loadValues) nên popover
+                            cập nhật ngay khi sửa 1 ô; popover render qua portal nên không bị
+                            header cell cắt. */}
+                        <ColumnSortHeader
+                            column={c.name}
+                            label={c.label}
+                            sortBy={sort.by}
+                            sortDir={sort.dir}
+                            onSort={handleSort}
+                            tone="light"
+                            filters={filters}
+                            loadValues={loadDistinctValues}
+                            onApplyFilter={handleApplyFilter}
+                            onClearFilter={handleClearFilter}
+                        />
                         {canEdit && (
                             <button
                                 type="button"
@@ -239,18 +342,50 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
 
         return defs;
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [columns, canEdit]);
+    }, [columns, canEdit, sort, handleSort, filters, loadDistinctValues, handleApplyFilter, handleClearFilter]);
 
-    // ===== Lọc hiển thị theo từ khóa tìm kiếm =====
-    // CHỈ lọc những dòng đang HIỂN THỊ; state `rows` (dữ liệu gốc để lưu) giữ nguyên.
-    // Khi không có từ khóa, trả về chính mảng `rows` (cùng tham chiếu) để tránh render thừa.
+    // ===== Lọc hiển thị theo từ khóa tìm kiếm + BỘ LỌC THEO CỘT + SẮP XẾP (client-side) =====
+    // CHỈ lọc/sắp xếp những dòng đang HIỂN THỊ; state `rows` (dữ liệu gốc để lưu) giữ nguyên.
     const visibleRows = useMemo(() => {
+        // 1) Lọc theo từ khóa tìm kiếm (như cũ)
         const q = search.trim().toLowerCase();
-        if (!q) return rows;
-        return rows.filter((row) =>
-            columns.some((c) => String(row[c.name] ?? '').toLowerCase().includes(q)),
-        );
-    }, [rows, columns, search]);
+        let filtered = q
+            ? rows.filter((row) => columns.some((c) => String(row[c.name] ?? '').toLowerCase().includes(q)))
+            : rows;
+
+        // 2) Lọc theo cột (kiểu Excel) — điều kiện VÀ giữa các cột, giá trị OR trong cùng 1 cột
+        if (activeFilterCols.length > 0) {
+            filtered = filtered.filter((row) => activeFilterCols.every((col) => {
+                const allowed = filters[col];
+                if (!Array.isArray(allowed)) return true;
+                return allowed.includes(String(row[col] ?? ''));
+            }));
+        }
+
+        // 3) Sắp xếp (component ColumnSortHeader luôn truyền hướng tường minh)
+        if (!sort.by) return filtered;
+        const col = sort.by;
+        const dirMul = sort.dir === 'desc' ? -1 : 1;
+        const isNumeric = NUMERIC_COLS.has(col);
+
+        return [...filtered].sort((a, b) => {
+            if (isNumeric) {
+                const an = Number(String(a[col] ?? '').replace(/[.,\s]/g, ''));
+                const bn = Number(String(b[col] ?? '').replace(/[.,\s]/g, ''));
+                const aEmpty = String(a[col] ?? '').trim() === '' || Number.isNaN(an);
+                const bEmpty = String(b[col] ?? '').trim() === '' || Number.isNaN(bn);
+                if (aEmpty && bEmpty) return 0;
+                // Ô trống / không phải số luôn nằm CUỐI bảng, bất kể hướng sort
+                if (aEmpty) return 1;
+                if (bEmpty) return -1;
+                return (an - bn) * dirMul;
+            }
+            // Ngày (ISO 'yyyy-MM-dd...') so sánh chuỗi đúng thứ tự; chuỗi còn lại so locale vi-VN
+            const as = String(a[col] ?? '').trim();
+            const bs = String(b[col] ?? '').trim();
+            return as.localeCompare(bs, 'vi', { numeric: true, sensitivity: 'base' }) * dirMul;
+        });
+    }, [rows, columns, search, sort, filters, activeFilterCols]);
 
     // Báo số liệu (tổng dòng tải về / dòng đang hiển thị / số cột / trạng thái) cho trang cha
     useEffect(() => {
@@ -512,7 +647,7 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
                         <p className="text-sm font-bold text-slate-800">
                             Bảng nhập liệu — {sourceInfo?.label || source}
                         </p>
-                        <p className="text-[11px] text-slate-500">
+                        <p className="mt-2 text-[11px] text-slate-500">
                             {visibleRows !== rows ? `${visibleRows.length}/${rows.length} dòng` : `${rows.length} dòng`} × {columns.length} cột
                             {sourceInfo?.table ? <> • <code className="rounded bg-slate-100 px-1">{sourceInfo.table}</code></> : null}
                             {dirty ? <span className="ml-2 font-semibold text-amber-600">• có thay đổi chưa lưu</span> : null}
@@ -597,6 +732,18 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
                     Đang lọc theo từ khóa “{search.trim()}” — hiển thị {visibleRows.length}/{rows.length} dòng. Bỏ trống ô tìm kiếm để xem lại tất cả.
                 </p>
             )}
+            {activeFilterCols.length > 0 && (
+                <p className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
+                    <Filter className="h-4 w-4" />
+                    Đang lọc {activeFilterCols.length} cột
+                    <span className="font-medium">({activeFilterSummary.join(' · ')})</span>
+                    — hiển thị {visibleRows.length}/{rows.length} dòng.
+                    <button type="button" onClick={clearAllFilters}
+                        className="ml-auto rounded-md border border-amber-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-700 transition hover:bg-amber-100">
+                        Xóa tất cả lọc
+                    </button>
+                </p>
+            )}
             {!canEdit && (
                 <p className="mb-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-500">
                     Bạn đang ở chế độ chỉ đọc — cần quyền Admin hoặc Warehouse để nhập liệu và lưu.
@@ -612,6 +759,21 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
             {loading ? (
                 <div className="flex h-[55vh] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-500">
                     <Loader2 className="h-4 w-4 animate-spin" /> Đang nạp dữ liệu sheet...
+                </div>
+            ) : visibleRows.length === 0 ? (
+                // Empty state: bảng không có dòng nào -> hiển thị rõ ràng thay vì grid trống gây nhìn "bị treo".
+                // Giữ nguyên chiều cao 55vh để layout không nhảy khi chuyển sheet.
+                <div className="flex h-[55vh] flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-6 text-center text-sm text-slate-500">
+                    <p className="text-base font-semibold text-slate-600">
+                        {columns.length === 0 ? 'Sheet chưa có cột dữ liệu' : 'Bảng chưa có dòng dữ liệu'}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                        {columns.length === 0
+                            ? 'Chưa đăng ký cột cho sheet này — hãy kiểm tra cấu hình sheet trong SQL Server.'
+                            : (canEdit
+                                ? 'Bấm “Thêm dòng” để bắt đầu nhập liệu cho sheet này.'
+                                : 'Sheet này hiện chưa có dòng dữ liệu nào trong SQL Server.')}
+                    </p>
                 </div>
             ) : (
                 <DataGrid
@@ -631,8 +793,10 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
             )}
 
             <p className="mt-2 text-[11px] text-slate-500">
-                Mẹo: click vào ô để sửa ngay (hoặc gõ trực tiếp khi ô đang được chọn)
-                Cột mới và dữ liệu chỉ được ghi vào SQL Server khi bạn bấm <b>Lưu dữ liệu</b>.
+                Mẹo: click vào ô để sửa ngay (hoặc gõ trực tiếp khi ô đang được chọn) ·
+                Bấm <b>tiêu đề cột</b> để sắp xếp (click lại để đảo chiều; cột ngày mặc định mới nhất lên đầu) ·
+                Bấm nút <b>phễu</b> để lọc theo giá trị kiểu Excel (lọc nhiều cột được cộng dồn) ·
+                Lọc &amp; Sắp xếp chỉ đổi thứ tự hiển thị; cột mới và dữ liệu chỉ được ghi vào SQL Server khi bạn bấm <b>Lưu dữ liệu</b>.
             </p>
 
             {/* Modal thêm cột mới */}

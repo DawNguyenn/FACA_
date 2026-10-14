@@ -42,6 +42,9 @@ export default function WarehouseExcelViewer() {
         setSearch,
         sort,
         handleSort,
+        filters,
+        setColumnFilter,
+        clearColumnFilter,
     } = useWarehouseRows({ source });
 
     // ===== Khối thông tin Header / Metadata của sheet (tên file gốc, người nhập, tổng bản ghi...) =====
@@ -122,6 +125,10 @@ export default function WarehouseExcelViewer() {
                 sortDir={sort.dir}
                 onSort={handleSort}
                 onShowHistory={openHistory}
+                sourceKey={source}
+                filters={filters}
+                onApplyFilter={(col, values) => { if (values === null) clearColumnFilter(col); else setColumnFilter(col, values); }}
+                onClearFilter={clearColumnFilter}
             />
 
             {/* Footer phân trang */}

@@ -7,13 +7,14 @@ import LanguageSwitcher from '../../components/common/LanguageSwitcher';
 import PasswordInput from '../../components/common/PasswordInput';
 import '../../styles/Auth.css';
 
-// Hiệu lực của mã OTP (khớp backend: 5 phút) và thời gian chờ trước khi được gửi lại mã
-const OTP_TTL_SECONDS = 5 * 60;
+// Hiệu lực của mã OTP (khớp backend: 3 phút = 180s) và thời gian chờ trước khi được gửi lại mã
+const OTP_TTL_SECONDS = 180;
 const RESEND_COOLDOWN_SECONDS = 60;
 const OTP_LENGTH = 6;
 
 // Trang "Quên mật khẩu" — 2 bước:
-//   Bước 1: nhập email → POST /api/auth/forgot-password (backend gửi mã OTP 6 số qua email)
+//   Bước 1: nhập email → POST /api/auth/forgot-password (backend tạo mã OTP, KHÔNG trả mã về
+//           client và KHÔNG gửi email; mã chỉ được log ra terminal của server cho Admin/dev).
 //   Bước 2: nhập mã OTP + mật khẩu mới → POST /api/auth/reset-password
 const ForgotPassword = () => {
     const { t } = useTranslation();
@@ -50,20 +51,28 @@ const ForgotPassword = () => {
         return `${m}:${s}`;
     };
 
-    // Gọi API gửi OTP (dùng chung cho lần đầu và gửi lại)
+    // Gọi API tạo OTP (dùng chung cho lần đầu và gửi lại)
+    // BẢO MẬT: backend KHÔNG trả mã OTP về client và KHÔNG gửi email. Chỉ trả
+    // Gọi API gửi OTP qua email (dùng chung cho lần đầu và gửi lại).
+    // BẢO MẬT: backend KHÔNG trả mã OTP về client — mã chỉ được gửi vào hộp thư
+    // Gmail của người dùng. UI chuyển sang bước 2 để người dùng tự mở Gmail, lấy
+    // mã và tự nhập tay vào ô OTP.
     const requestOtp = async (targetEmail) => {
         setLoading(true);
         setError(null);
         setNotice(null);
 
         try {
-            await axios.post(`${API_URL}/auth/forgot-password`, { email: targetEmail });
-            // Backend luôn trả message chung (không tiết lộ email có tồn tại hay không)
+            const res = await axios.post(`${API_URL}/auth/forgot-password`, { email: targetEmail });
+            const data = res.data || {};
+
             setStep(2);
+            setOtp('');
+            setPassword('');
+            setConfirmPassword('');
             setSecondsLeft(OTP_TTL_SECONDS);
             setResendLeft(RESEND_COOLDOWN_SECONDS);
-            setOtp('');
-            setNotice(t('auth.forgotSentDesc'));
+            setNotice(data.message || t('auth.forgotSentDesc'));
         } catch (err) {
             console.error('Lỗi gửi mã OTP đặt lại mật khẩu:', err);
             setError(err.response?.data?.message || t('auth.forgotSendError'));
@@ -224,15 +233,18 @@ const ForgotPassword = () => {
                             {/* ============ BƯỚC 2: NHẬP OTP + MẬT KHẨU MỚI ============ */}
                             {step === 2 && (
                                 <>
-                                    <p className="auth-hint-text">{t('auth.otpSentTo')}</p>
-                                    <p className="auth-hint-text auth-hint-email">{email}</p>
-
                                     {notice && (
                                         <div className="auth-success-message">
                                             <CheckCircle2 size={18} style={{ marginRight: 8, flexShrink: 0 }} />
                                             <span>{notice}</span>
                                         </div>
                                     )}
+
+                                    {/* Hướng dẫn: mã OTP KHÔNG hiển thị trên UI (bảo mật).
+                                        Mã được gửi vào hộp thư Gmail — người dùng tự lấy và nhập. */}
+                                    <p className="auth-hint-text">{t('auth.otpSentTo')}</p>
+                                    <p className="auth-hint-text auth-hint-email">{email}</p>
+                                    <p className="auth-hint-text">{t('auth.checkYourEmailNote')}</p>
 
                                     <form onSubmit={handleReset} className="auth-form" noValidate>
                                         <div className="auth-field-block">

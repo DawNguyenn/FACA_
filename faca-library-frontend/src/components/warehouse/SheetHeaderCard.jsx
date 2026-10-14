@@ -23,11 +23,13 @@ const fmtDateTime = (iso) => {
 
 const fmtNum = (n) => (n == null || Number.isNaN(Number(n)) ? null : Number(n).toLocaleString('vi-VN'));
 
-/** Một ô key-value trong lưới thông tin. */
-function Field({ icon: Icon, label, value, mono }) {
+/** Một ô key-value trong lưới thông tin.
+ * @param {{icon: any, label: string, value: string|null, mono?: boolean, iconCls?: string}} props
+ */
+function Field({ icon: Icon, label, value, mono, iconCls }) {
     return (
         <div className="flex items-start gap-2.5">
-            <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white text-emerald-600 ring-1 ring-emerald-100">
+            <span className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ring-1 ${iconCls || 'bg-white text-emerald-600 ring-emerald-100'}`}>
                 <Icon size={14} />
             </span>
             <div className="min-w-0">
@@ -45,7 +47,9 @@ function Field({ icon: Icon, label, value, mono }) {
 
 /**
  * SheetHeaderCard — khối "Sheet Header Info / Metadata" hiển thị TRÊN ĐẦU bảng dữ liệu kho.
- * Dùng chung cho màn Chỉ đọc (/warehouse) và Chỉnh sửa (/warehouse/edit).
+ * Dùng chung cho màn Chỉ đọc (/warehouse), Chỉnh sửa (/warehouse/edit)
+ * và Quản lý Lab (/lab-management) — Lab truyền accent="rose" để đồng bộ
+ * màu nhấn rose/FlaskConical với LabToolbar.
  *
  * @param {{
  *   header?: Object|null,           // payload `sheetHeader` từ API
@@ -55,6 +59,7 @@ function Field({ icon: Icon, label, value, mono }) {
  *   onToggleCollapse?: Function,    // đổi trạng thái thu gọn
  *   canEdit?: boolean,              // cho phép sửa metadata (Admin/Warehouse)
  *   onEdit?: Function,              // mở modal sửa metadata
+ *   accent?: 'emerald'|'rose',      // màu nhấn: emerald (Kho) | rose (Lab)
  * }} props
  */
 export default function SheetHeaderCard({
@@ -65,18 +70,37 @@ export default function SheetHeaderCard({
     onToggleCollapse,
     canEdit = false,
     onEdit,
+    accent = 'emerald',
 }) {
     const status = STATUS_META[header?.status] || DEFAULT_STATUS;
     const totalRecords = fmtNum(header?.totalRecords);
     const projectLine = header?.projectCode
         ? `${header.projectCode}${header.buildVersion ? ` (${header.buildVersion})` : ''}`
         : null;
+    // Bảng màu nhấn theo module: emerald (Kho) | rose (Lab)
+    const tone = accent === 'rose'
+        ? {
+            icon: 'bg-rose-100 text-rose-600',
+            chip: 'border-rose-200 bg-rose-50/70',
+            chipText: 'text-rose-700',
+            chipValue: 'text-rose-900',
+            chipIcon: 'text-rose-600',
+            field: 'bg-white text-rose-600 ring-rose-100',
+        }
+        : {
+            icon: 'bg-emerald-100 text-emerald-600',
+            chip: 'border-emerald-200 bg-emerald-50/70',
+            chipText: 'text-emerald-700',
+            chipValue: 'text-emerald-900',
+            chipIcon: 'text-emerald-600',
+            field: 'bg-white text-emerald-600 ring-emerald-100',
+        };
 
     return (
         <section className="mb-4 overflow-hidden rounded-2xl border border-slate-200 bg-slate-50/80 shadow-sm">
             {/* ===== Thanh tiêu đề: tên sheet + trạng thái + nút Sửa / Thu gọn ===== */}
             <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 bg-white/70 px-4 py-3">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-600">
+                <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${tone.icon}`}>
                     <Info size={18} />
                 </span>
                 <div className="min-w-0 flex-1">
@@ -140,29 +164,31 @@ export default function SheetHeaderCard({
                         /* Tiêu đề lấy từ DÒNG 1 của file Excel gốc (vd "Bảng chi tiết tồn kho ATW") */
                         <div className="space-y-4">
                             {header?.sheetTitle && (
-                                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2">
-                                    <FileSpreadsheet size={16} className="shrink-0 text-emerald-600" />
-                                    <span className="text-[11px] font-medium uppercase tracking-wide text-emerald-700">
+                                <div className={`flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2 ${tone.chip}`}>
+                                    <FileSpreadsheet size={16} className={`shrink-0 ${tone.chipIcon}`} />
+                                    <span className={`text-[11px] font-medium uppercase tracking-wide ${tone.chipText}`}>
                                         Tiêu đề sheet gốc
                                     </span>
-                                    <span className="text-sm font-bold text-emerald-900">{header.sheetTitle}</span>
+                                    <span className={`text-sm font-bold ${tone.chipValue}`}>{header.sheetTitle}</span>
                                 </div>
                             )}
                             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                            <Field icon={FileSpreadsheet} label="Tên file gốc" value={header?.fileName} />
-                            <Field icon={User} label="Người nhập" value={header?.importedBy} />
-                            <Field icon={Clock} label="Thời gian nhập" value={fmtDateTime(header?.importedAt)} />
+                            <Field icon={FileSpreadsheet} label="Tên file gốc" value={header?.fileName} iconCls={tone.field} />
+                            <Field icon={User} label="Người nhập" value={header?.importedBy} iconCls={tone.field} />
+                            <Field icon={Clock} label="Thời gian nhập" value={fmtDateTime(header?.importedAt)} iconCls={tone.field} />
                             <Field
                                 icon={Database}
                                 label="Tổng số bản ghi"
                                 value={totalRecords != null ? `${totalRecords} dòng` : null}
+                                iconCls={tone.field}
                             />
-                            <Field icon={Tag} label="Dự án / Build" value={projectLine} />
-                            <Field icon={FileSpreadsheet} label="Bảng dữ liệu" value={header?.tableName} mono />
+                            <Field icon={Tag} label="Dự án / Build" value={projectLine} iconCls={tone.field} />
+                            <Field icon={FileSpreadsheet} label="Bảng dữ liệu" value={header?.tableName} mono iconCls={tone.field} />
                             <Field
                                 icon={Database}
                                 label="Số cột"
                                 value={header?.columnCount != null ? `${header.columnCount} cột` : null}
+                                iconCls={tone.field}
                             />
                             {header?.description && (
                                 <div className="sm:col-span-2 lg:col-span-3 xl:col-span-4">

@@ -4,8 +4,9 @@ import { isDateColumn } from '../components/warehouse/warehouseConfig';
 
 /**
  * useWarehouseRows — nạp dữ liệu 1 sheet kho theo trang từ SQL Server
- * (server-side pagination + tìm kiếm LIKE + sắp xếp theo cột) và quản lý các state
- * liên quan: dữ liệu, danh sách cột, cột mở rộng, phân trang, tìm kiếm, sắp xếp.
+ * (server-side pagination + tìm kiếm LIKE + sắp xếp theo cột + lọc đa cột kiểu Excel)
+ * và quản lý các state liên quan: dữ liệu, danh sách cột, cột mở rộng, phân trang,
+ * tìm kiếm, sắp xếp, bộ lọc.
  *
  * @param {{source: string, onLoaded?: (res: Object) => void}} opts
  *        onLoaded được gọi sau mỗi lần tải THÀNH CÔNG (để trang cha reset trạng thái đang sửa).
@@ -14,7 +15,9 @@ import { isDateColumn } from '../components/warehouse/warehouseConfig';
  *   loading: boolean, error: string|null,
  *   page: number, setPage: Function, totalPages: number, totalRows: number,
  *   search: string, setSearch: Function, debouncedSearch: string,
- *   sort: {by: string, dir: 'asc'|'desc'}, handleSort: (col: string) => void,
+ *   sort: {by: string, dir: 'asc'|'desc'}, handleSort: (col: string, dir?: 'asc'|'desc') => void,
+ *   filters: Object, setColumnFilter: (col: string, values: string[]) => void,
+ *   clearColumnFilter: (col?: string) => void, activeFilterCount: number,
  *   refresh: () => void
  * }}
  */
@@ -32,6 +35,10 @@ export default function useWarehouseRows({ source, onLoaded }) {
     const [debouncedSearch, setDebouncedSearch] = useState('');
     // Sắp xếp server-side: by = tên cột SQL, dir = 'asc' | 'desc'
     const [sort, setSort] = useState({ by: '', dir: 'asc' });
+    // Bộ lọc đa cột kiểu Excel: { Vendor: ['Foxconn','LG Chem'], Build: ['MP'] }
+    // (server-side: WHERE col IN (...) — đúng toàn bộ dataset, không chỉ trang hiện tại)
+    const [filters, setFilters] = useState({});
+    const activeFilterCount = Object.keys(filters).length;
     // Tăng số này để buộc bảng xem (phân trang) tải lại sau khi Data Grid lưu
     const [refreshTick, setRefreshTick] = useState(0);
 
@@ -46,21 +53,51 @@ export default function useWarehouseRows({ source, onLoaded }) {
     const refresh = useCallback(() => setRefreshTick((t) => t + 1), []);
 
     /**
-     * Click header cột: đổi cột -> sắp xếp mặc định; click lại cùng cột -> đảo chiều.
+     * Sort 1 cột. Hai kiểu gọi:
+     *  - Click header cột: handleSort(col) -> đổi cột => mặc định; click lại cùng cột => đảo chiều.
+     *  - Popover Filter & Sort: handleSort(col, 'asc'|'desc') -> set ĐÚNG hướng người dùng chọn
+     *    (không toggle, vì "A->Z" phải luôn cho tăng dần kể cả khi cột đang sort sẵn).
      * Mặc định của CỘT NGÀY là GIẢM DẦN (ngày mới nhất lên đầu — đúng thói quen xem dữ liệu kho);
      * các cột khác mặc định TĂNG DẦN.
      * @param {string} col — tên cột SQL
+     * @param {'asc'|'desc'} [dir] — hướng tường minh từ popover (bỏ trống = hành vi toggle)
      */
-    const handleSort = useCallback((col) => {
+    const handleSort = useCallback((col, dir) => {
         // Đặt lại trang 1 NGAY trong cùng 1 batch với setSort:
         // React gộp 2 lần setState -> 1 lần render -> chỉ 1 request.
         // (Nếu reset page bằng useEffect riêng sẽ phát 2 request, bảng load 2 lần -> cảm giác giật.)
         setPage(1);
-        setSort((prev) => (
-            prev.by === col
+        setSort((prev) => {
+            if (dir === 'asc' || dir === 'desc') return { by: col, dir };
+            return prev.by === col
                 ? { by: col, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
-                : { by: col, dir: isDateColumn(col) ? 'desc' : 'asc' }
-        ));
+                : { by: col, dir: isDateColumn(col) ? 'desc' : 'asc' };
+        });
+    }, []);
+
+    /**
+     * Đặt bộ lọc 1 cột (từ popover Excel): values rỗng/null → xoá lọc cột đó.
+     * Về trang 1 ngay trong cùng batch để chỉ phát 1 request.
+     */
+    const setColumnFilter = useCallback((col, values) => {
+        setPage(1);
+        setFilters((prev) => {
+            const next = { ...prev };
+            if (Array.isArray(values) && values.length) next[col] = values;
+            else delete next[col];
+            return next;
+        });
+    }, []);
+
+    /** Xoá lọc 1 cột (truyền col) hoặc toàn bộ (không truyền). */
+    const clearColumnFilter = useCallback((col) => {
+        setPage(1);
+        setFilters((prev) => {
+            if (!col) return {};
+            const next = { ...prev };
+            delete next[col];
+            return next;
+        });
     }, []);
 
     // Debounce từ khóa tìm kiếm 400ms
@@ -70,10 +107,20 @@ export default function useWarehouseRows({ source, onLoaded }) {
     }, [search]);
 
     // Reset về trang 1 khi đổi nguồn dữ liệu hoặc từ khóa tìm kiếm.
-    // (Khi sort, việc reset trang đã được làm ngay trong handleSort để tránh phát 2 request.)
+    // (Khi sort/filter, việc reset trang đã được làm ngay trong handleSort/setColumnFilter để tránh phát 2 request.)
     useEffect(() => {
+        // Reset về trang 1 là setState có chủ đích khi source/từ khóa đổi (đúng 1 lần, không cascade vô hạn).
+        // eslint-disable-next-line react-hooks/set-state-in-effect
         setPage(1);
     }, [source, debouncedSearch]);
+
+    // Đổi sheet → xoá cả sort + filter (ngữ cảnh cột khác nhau)
+    useEffect(() => {
+        // Đổi sheet → reset sort/filter là cố ý, chạy đúng 1 lần mỗi lần source đổi.
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setSort({ by: '', dir: 'asc' });
+        setFilters({});
+    }, [source]);
 
     // Load dữ liệu của trang hiện tại từ SQL Server
     useEffect(() => {
@@ -91,6 +138,8 @@ export default function useWarehouseRows({ source, onLoaded }) {
             setCustomColumns([]);
         }
 
+        // Bật loading + xoá lỗi cũ NGAY khi bắt đầu request — cần setState đồng bộ trong effect theo chủ đích.
+        // eslint-disable-next-line react-hooks/set-state-in-effect
         setLoading(true);
         setError(null);
 
@@ -100,6 +149,7 @@ export default function useWarehouseRows({ source, onLoaded }) {
             search: debouncedSearch,
             sortBy: sort.by,
             sortDir: sort.dir,
+            filters,
             signal: controller.signal,
         })
             .then((res) => {
@@ -126,7 +176,7 @@ export default function useWarehouseRows({ source, onLoaded }) {
             .finally(() => { if (!controller.signal.aborted) setLoading(false); });
 
         return () => controller.abort();
-    }, [source, page, debouncedSearch, sort.by, sort.dir, refreshTick]);
+    }, [source, page, debouncedSearch, sort.by, sort.dir, filters, refreshTick]);
 
     return {
         tableData,
@@ -143,6 +193,10 @@ export default function useWarehouseRows({ source, onLoaded }) {
         debouncedSearch,
         sort,
         handleSort,
+        filters,
+        setColumnFilter,
+        clearColumnFilter,
+        activeFilterCount,
         refresh,
     };
 }

@@ -1,14 +1,3 @@
--- ================================================================
--- add_data_audit_logs.sql
--- Nhật ký thao tác dữ liệu (Audit Log) cho kho & các bảng nghiệp vụ:
---   Ai đã sửa / sửa khi nào / làm gì (INSERT-UPDATE-DELETE-BULK_UPDATE) /
---   dữ liệu trước & sau (changes_json) / địa chỉ IP.
---
--- Idempotent: chạy lại nhiều lần vẫn an toàn.
--- LƯU Ý: Backend tự tạo bảng này khi khởi động
---        (services/auditLogService.ensureAuditLogsSchema) -> file này TUỲ CHỌN,
---        chủ yếu để DBA quản lý/khôi phục thủ công.
--- ================================================================
 USE FACA_DB;
 GO
 
@@ -17,13 +6,13 @@ IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'data_audit_logs')
 BEGIN
     CREATE TABLE dbo.data_audit_logs (
         audit_id         BIGINT IDENTITY(1,1) PRIMARY KEY,
-        table_name       VARCHAR(100)  NOT NULL,   -- VD: Staging_SBN27, Staging_SheetMeta
-        record_id        VARCHAR(100)  NOT NULL,   -- ID/PK bản ghi bị tác động
-        action_type      VARCHAR(20)   NOT NULL,   -- INSERT | UPDATE | DELETE | BULK_UPDATE
-        changed_by       INT           NULL,       -- user_id thực hiện
-        changed_by_name  NVARCHAR(100) NULL,       -- full_name (fallback email) để tra nhanh
+        table_name       VARCHAR(100)  NOT NULL,  
+        record_id        VARCHAR(100)  NOT NULL,   
+        action_type      VARCHAR(20)   NOT NULL,   
+        changed_by       INT           NULL,       
+        changed_by_name  NVARCHAR(100) NULL,      
         changed_at       DATETIME      NOT NULL CONSTRAINT DF_data_audit_logs_changed_at DEFAULT (GETDATE()),
-        changes_json     NVARCHAR(MAX) NULL,       -- VD: [{"field":"Qty","old":"10","new":"15"}]
+        changes_json     NVARCHAR(MAX) NULL,      
         ip_address       VARCHAR(45)   NULL
     );
 END

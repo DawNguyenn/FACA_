@@ -20,7 +20,11 @@ import '../styles/Pages.css';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
+// Nhãn danh mục theo category_code (mã mới Electrical/Optical/Mechanical + mã cũ LOI_*)
 const CATEGORY_LABEL_KEYS = {
+    Electrical: 'header.catElectrical',
+    Optical: 'header.catOptical',
+    Mechanical: 'header.catMechanical',
     LOI_DIEN: 'header.catElectrical',
     LOI_QUANG: 'header.catOptical',
     LOI_CO: 'header.catMechanical',
@@ -357,14 +361,15 @@ const SlideSearchPage = () => {
         <div className="min-h-screen bg-[#F8FAFC]">
             <div className="mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6">
                 <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                        <h1 className="flex items-center gap-2.5 text-xl font-extrabold text-slate-900 sm:text-2xl">
-                            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#C00000] text-white shadow-sm">
-                                <Presentation size={20} />
-                            </span>
-                            <span>{t('pages.slideTitle')}</span>
-                        </h1>
-                        <p className="mt-1.5 max-w-3xl text-sm text-slate-500">{t('pages.slideSubtitle')}</p>
+                    <div className="flex min-w-0 items-start gap-2.5">
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#C00000] text-white shadow-sm">
+                            <Presentation size={20} />
+                        </span>
+                        {/* Cột chữ: tiêu đề + phụ đề CÙNG mép trái -> phụ đề luôn nằm dưới chữ tiêu đề */}
+                        <div className="min-w-0">
+                            <h1 className="text-xl font-extrabold text-slate-900 sm:text-2xl">{t('pages.slideTitle')}</h1>
+                            <p className="mt-1.5 max-w-3xl text-sm text-slate-500">{t('pages.slideSubtitle')}</p>
+                        </div>
                     </div>
                     {stats && (
                         <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">

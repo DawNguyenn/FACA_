@@ -5,8 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node src/server.js",
-    "dev": "nodemon src/server.js",
-    "test:smtp": "node scripts/test-smtp.js"
+    "dev": "nodemon src/server.js"
   },
   "keywords": [],
   "author": "",
@@ -24,7 +23,7 @@
     "mssql": "^12.7.0",
     "multer": "^2.3.0",
     "node-cron": "^4.6.0",
-    "nodemailer": "^10.0.10",
+    "nodemailer": "^10.1.0",
     "pizzip": "^3.3.0",
     "xlsx": "^0.18.5",
     "xmldom": "^0.6.0"

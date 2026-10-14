@@ -1,14 +1,16 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Table2, AlertTriangle, Search } from 'lucide-react';
+import { Eye, Table2, AlertTriangle, Search } from 'lucide-react';
 import { getPaginatedInventory } from '../services/inventoryService';
 import Skeleton from '../components/common/Skeleton';
 import WarehousePagination from '../components/warehouse/WarehousePagination';
+import RecordDetailModal from '../components/warehouse/RecordDetailModal';
 
 export default function InventoryLotsPage() {
   const [page, setPage] = useState(1);
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
+  const [detailLot, setDetailLot] = useState(null);
   const limit = 50;
 
   // Phân trang phía server: /api/inventory/list?page&limit&search
@@ -110,6 +112,7 @@ export default function InventoryLotsPage() {
                   <th className="px-4 py-3 font-semibold text-right">Lỗi IQA</th>
                   <th className="px-4 py-3 font-semibold text-right">Tồn kho</th>
                   <th className="px-4 py-3 font-semibold text-center">DRI</th>
+                  <th className="px-4 py-3 font-semibold text-center">Chi tiết</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -155,6 +158,16 @@ export default function InventoryLotsPage() {
                     <td className="px-4 py-3 text-center text-slate-600">
                       {lot.DRI || '-'}
                     </td>
+                    <td className="px-4 py-3 text-center">
+                      <button
+                        type="button"
+                        onClick={() => setDetailLot(lot)}
+                        title={`Xem đầy đủ (${Object.keys(lot || {}).length} cột)`}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-300 text-slate-500 transition hover:border-emerald-500 hover:text-emerald-600"
+                      >
+                        <Eye size={14} />
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -172,6 +185,17 @@ export default function InventoryLotsPage() {
         loading={isLoading}
         onPageChange={setPage}
       />
+
+      {/* Modal chi tiết bản ghi: render TOÀN BỘ trường/cột, cuộn max-h-[70vh] */}
+      {detailLot && (
+        <RecordDetailModal
+          record={detailLot}
+          columns={Object.keys(detailLot)}
+          title={`Chi tiết lô ${detailLot.LotCode || `#${detailLot.InventoryLotID || ''}`}`}
+          subtitle={`InventoryLots · ${detailLot.ProjectName || ''} ${detailLot.BuildCode || ''}`.trim()}
+          onClose={() => setDetailLot(null)}
+        />
+      )}
     </div>
   );
 }

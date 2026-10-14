@@ -356,6 +356,99 @@
     background-color: #f3f4f6;
 }
 
+/* ================================================================
+   Mục Ngôn ngữ trong User Dropdown Menu (dưới Xin cấp quyền, trên Sign Out)
+   Thiết kế kiểu "segmented control": khung pill nền xám nhạt, nút
+   đang chọn nổi bật đỏ có bóng — rõ trạng thái hơn và đều tay hơn.
+   ================================================================ */
+.popover-language-block {
+    padding: 6px 12px 10px;
+}
+
+.popover-language-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 0 8px;
+    color: #374151;
+    font-size: 0.82rem;
+    font-weight: 500;
+}
+
+.popover-language-title svg {
+    color: #9ca3af;
+    flex-shrink: 0;
+}
+
+/* Khóm chứa 3 nút — nền xám nhạt, bo tròn, tạo cảm giác 1 bộ điều khiển */
+.popover-language-options {
+    display: flex;
+    gap: 4px;
+    padding: 3px;
+    background-color: #f1f3f5;
+    border-radius: 999px;
+}
+
+.popover-language-option {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 26px;
+    padding: 5px 4px;
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    color: #4b5563;
+    cursor: pointer;
+    transition: background-color 0.18s ease, border-color 0.18s ease,
+        color 0.18s ease, box-shadow 0.18s ease, transform 0.1s ease;
+    line-height: 1;
+}
+
+.popover-language-option:hover {
+    background-color: #ffffff;
+    border-color: #e5e7eb;
+    color: #c00000;
+}
+
+/* Nhấn xuống nhẹ khi click cho cảm giác "có phản hồi" */
+.popover-language-option:active {
+    transform: scale(0.96);
+}
+
+/* Vòng focus cho người dùng bàn phím */
+.popover-language-option:focus-visible {
+    outline: 2px solid #c00000;
+    outline-offset: 2px;
+}
+
+.popover-language-option.active {
+    background-color: #c00000;
+    border-color: #c00000;
+    color: #ffffff;
+    box-shadow: 0 1px 3px rgba(192, 0, 0, 0.35);
+}
+
+/* Cờ ép cùng cỡ chữ & canh giữa theo hàng chữ cho đều 3 nút */
+.popover-language-flag {
+    font-size: 0.8rem;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+}
+
+@media (max-width: 480px) {
+    .popover-language-option {
+        font-size: 0.66rem;
+        gap: 3px;
+    }
+}
+
 /* Nút Sign In khi chưa đăng nhập */
 .signin-link {
     display: inline-flex;

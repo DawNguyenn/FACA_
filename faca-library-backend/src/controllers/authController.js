@@ -9,6 +9,15 @@ exports.register = async (req, res) => {
     const { email, password, full_name, department, language } = req.body;
     const VALID_LANGUAGES = ['vi', 'en', 'ko'];
 
+    // Server-side validation: chỉ chấp nhận email nội bộ của công ty (đuôi @lginnotek.com)
+    const INTERNAL_EMAIL_REGEX = /^[^\s@]+@lginnotek\.com$/i;
+    if (typeof email !== 'string' || !INTERNAL_EMAIL_REGEX.test(email.trim())) {
+        return res.status(400).json({
+            success: false,
+            message: 'Chỉ chấp nhận đăng ký tài khoản bằng email nội bộ @lginnotek.com'
+        });
+    }
+
     try {
         const pool = await poolPromise;
 
@@ -233,8 +242,9 @@ exports.getMe = async (req, res) => {
 };
 
 // 4. Quên mật khẩu (POST /api/auth/forgot-password)
-// Sinh mã OTP 6 số, lưu SHA256 hash vào bảng password_resets (hết hạn sau 5 phút)
-// rồi gửi email chứa mã OTP tới người dùng (xem mailer.js → sendOtpEmail)
+// Sinh mã OTP 6 số, lưu SHA256 hash vào bảng password_resets (hết hạn sau 3 phút),
+// rồi GỬI OTP qua Gmail SMTP (utils/mailer.js). BẢO MẬT: TUYỆT ĐỐI không trả
+// OTP về client (JSON) — chỉ trả thông báo chung. Mã chỉ đến hộp thư người dùng.
 exports.forgotPassword = async (req, res) => {
     const { email } = req.body;
 
@@ -251,18 +261,22 @@ exports.forgotPassword = async (req, res) => {
             .input('email', sql.VarChar, email.trim())
             .query('SELECT user_id, email, full_name, password_hash FROM dbo.users WHERE email = @email');
 
-        // Trả về message chung để tránh dò email tồn tại trong hệ thống
-        const GENERIC_MESSAGE = 'Nếu email của bạn tồn tại trong hệ thống, chúng tôi đã gửi mã OTP đặt lại mật khẩu. Vui lòng kiểm tra hộp thư (kể cả mục Spam).';
-
+        // Email không tồn tại → báo rõ để người dùng tự khắc phục.
         if (result.recordset.length === 0) {
-            return res.json({ success: true, message: GENERIC_MESSAGE });
+            return res.status(404).json({
+                success: false,
+                message: 'Email không tồn tại trong hệ thống.'
+            });
         }
 
         const user = result.recordset[0];
 
         // Tài khoản Azure AD (không có mật khẩu nội bộ) → không đặt lại được
         if (!user.password_hash) {
-            return res.json({ success: true, message: GENERIC_MESSAGE });
+            return res.status(400).json({
+                success: false,
+                message: 'Tài khoản này chỉ đăng nhập qua Microsoft (Azure AD), không thể đặt lại mật khẩu.'
+            });
         }
 
         // Sinh mã OTP 6 chữ số và lưu SHA256 hash vào DB (không lưu mã gốc)
@@ -270,7 +284,14 @@ exports.forgotPassword = async (req, res) => {
         const otp = crypto.randomInt(0, 1000000).toString().padStart(6, '0');
         const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
 
-        // Vô hiệu hóa các OTP cũ của user này, rồi tạo OTP mới (expires 5 phút)
+        // Hiệu lực OTP: 3 phút (mặc định), đổi qua env OTP_TTL_SECONDS
+        const OTP_TTL_SECONDS = parseInt(process.env.OTP_TTL_SECONDS || '180', 10);
+        const OTP_TTL_MINUTES = Math.round(OTP_TTL_SECONDS / 60);
+
+        // Vô hiệu hóa OTP cũ của user này, rồi tạo OTP mới (chỉ dùng 1 lần).
+        // expires_at tính TRÊN SQL SERVER (DATEADD + GETDATE()) để đồng bộ đồng hồ
+        // với điều kiện expires_at > GETDATE() ở bước reset (tránh lỗi timezone
+        // do driver mssql mặc định useUTC=true).
         await pool.request()
             .input('user_id', sql.Int, user.user_id)
             .query('DELETE FROM dbo.password_resets WHERE user_id = @user_id');
@@ -278,60 +299,31 @@ exports.forgotPassword = async (req, res) => {
         await pool.request()
             .input('user_id', sql.Int, user.user_id)
             .input('token_hash', sql.VarChar, otpHash)
+            .input('ttl_seconds', sql.Int, OTP_TTL_SECONDS)
             .query(`
                 INSERT INTO dbo.password_resets (user_id, token_hash, expires_at, created_at, attempts)
-                VALUES (@user_id, @token_hash, DATEADD(MINUTE, 5, GETDATE()), GETDATE(), 0)
+                VALUES (@user_id, @token_hash, DATEADD(SECOND, @ttl_seconds, GETDATE()), GETDATE(), 0)
             `);
 
-        // Gửi email chứa mã OTP — mailer.js tự động chọn chế độ:
-        //   - MAIL_DELIVERY_MODE=queue (mặc định): xếp hàng gửi bất đồng bộ + retry,
-        //     API trả response ngay nên không bao giờ treo/hang khi SMTP chậm.
-        //   - MAIL_DELIVERY_MODE=sync: gửi đồng bộ toàn bộ chuỗi fallback
-        //     (SMTP 587 → 465 → 2525 → REST API), thất bại tất cả mới trả 500.
-        try {
-            const { sendOtpEmail } = require('./mailer');
-            console.log(`📧 [ForgotPassword] Bắt đầu gửi OTP tới ${user.email} (user_id=${user.user_id})...`);
-            const mailResult = await sendOtpEmail(user.email, otp);
-            console.log('[ForgotPassword] Kết quả gửi OTP:', JSON.stringify({
-                success: mailResult && mailResult.success,
-                queued: mailResult && mailResult.queued,
-                jobId: mailResult && mailResult.jobId,
-                provider: mailResult && mailResult.provider,
-                // Chi tiết từng provider đã thử (mã lỗi/mã response — không lộ nội dung thư)
-                attempts: mailResult && mailResult.attempts
-                    ? mailResult.attempts.map((a) => ({
-                        provider: a.provider,
-                        code: a.code,
-                        responseCode: a.responseCode,
-                        ms: a.ms,
-                        message: a.message
-                    }))
-                    : undefined
-            }));
+        // Gửi mã OTP đến hộp thư Gmail của người dùng qua SMTP.
+        const { sendOtpEmail } = require('../utils/mailer');
+        console.log(`📧 [ForgotPassword] Đang gửi OTP tới ${user.email} (user_id=${user.user_id})...`);
+        const mailResult = await sendOtpEmail(user.email, otp, OTP_TTL_MINUTES);
 
-            // sendOtpEmail không throw mà trả về { success, message, ... }
-            if (mailResult && mailResult.success === false) {
-                console.error('❌ [ForgotPassword] Gửi OTP thất bại trên TẤT CẢ provider:',
-                    JSON.stringify(mailResult.attempts || [], null, 2));
-                throw new Error(mailResult.message || 'Gửi email thất bại');
-            }
-            console.log(mailResult && mailResult.queued
-                ? `📧 [ForgotPassword] OTP đã vào hàng đợi (job #${mailResult.jobId})`
-                : `📧 [ForgotPassword] OTP đã gửi qua ${mailResult.provider}`);
-        } catch (mailError) {
-            console.error('❌ [ForgotPassword] Lỗi gửi email đặt lại mật khẩu:');
-            console.error(' • message:', mailError && mailError.message);
-            console.error(' • code:', mailError && mailError.code);
-            console.error(' • responseCode:', mailError && mailError.responseCode);
-            console.error(' • response:', mailError && mailError.response);
-            console.error(' • stack:', mailError && mailError.stack);
-            return res.status(500).json({
+        if (!mailResult.success) {
+            console.error('❌ [ForgotPassword] Gửi email OTP thất bại:', mailResult.message);
+            return res.status(502).json({
                 success: false,
-                message: 'Không thể gửi email đặt lại mật khẩu. Vui lòng thử lại sau.'
+                message: 'Không thể gửi email mã xác thực. Vui lòng thử lại sau.'
             });
         }
 
-        return res.json({ success: true, message: GENERIC_MESSAGE });
+        // BẢO MẬT: KHÔNG trả mã OTP về client — chỉ trả thông báo chung.
+        return res.json({
+            success: true,
+            message: 'Mã xác thực OTP đã được gửi đến email của bạn. Vui lòng kiểm tra hộp thư.'
+        });
+
 
     } catch (error) {
         console.error('Lỗi ForgotPassword:', error);
@@ -344,8 +336,8 @@ exports.forgotPassword = async (req, res) => {
 
 // 5. Đặt lại mật khẩu (POST /api/auth/reset-password)
 // Body: { email, password, otp }  HOẶC  { email, password, token }
-//  - otp  : mã OTP 6 số gửi qua email (hiệu lực 5 phút)
-//  - token: token trong link email (hiệu lực 15 phút)
+//  - otp  : mã OTP 6 số trả trực tiếp trên UI (hiệu lực 3 phút)
+//  - token: token trong link email (hiệu lực 15 phút, tương thích ngược)
 // Sai quá 5 lần → hủy OTP, người dùng phải yêu cầu lại.
 exports.resetPassword = async (req, res) => {
     const { email, password } = req.body;

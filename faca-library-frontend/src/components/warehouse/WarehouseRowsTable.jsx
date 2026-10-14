@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, History, Loader2, Pencil, Plus, Save, X } from 'lucide-react';
-import { displayValue, isDateColumn } from './warehouseConfig';
+import { AlertTriangle, Eye, History, Loader2, Pencil, Plus, Save, X } from 'lucide-react';
+import { displayValue } from './warehouseConfig';
+import RecordDetailModal from './RecordDetailModal';
+import ColumnSortHeader from './ColumnSortHeader';
 
 /**
  * WarehouseRowsTable — bảng xem dữ liệu của 1 sheet (phân trang phía server).
@@ -15,7 +17,9 @@ import { displayValue, isDateColumn } from './warehouseConfig';
  *   showAddRow: boolean, newRowValues: Object, onNewRowValueChange: (col: string, v: string) => void,
  *   onSaveNewRow: () => void, onCancelAddRow: () => void,
  *   onStartEdit: (row: Object) => void, onCancelEdit: () => void, onSaveEdit: (rowId: number|string) => void,
- *   sortBy: string, sortDir: 'asc'|'desc', onSort: (col: string) => void
+ *   sortBy: string, sortDir: 'asc'|'desc', onSort: (col: string, dir?: 'asc'|'desc') => void,
+ *   sourceKey: string, filters: Object, onApplyFilter: (col: string, values: string[]|null) => void,
+ *   onClearFilter: (col?: string) => void
  * }} props
  */
 export default function WarehouseRowsTable({
@@ -43,12 +47,25 @@ export default function WarehouseRowsTable({
     sortDir = 'asc',
     onSort,
     onShowHistory,
+    onShowDetail,
+    sourceKey = '',
+    filters = {},
+    onApplyFilter,
+    onClearFilter,
 }) {
     // Giữ bảng luôn mounted khi đang tải lại (sort / phân trang / tìm kiếm):
     // chỉ làm mờ nhẹ, KHÔNG unmount -> chiều cao trang không đổi -> không giật layout.
     const hasRows = rows.length > 0;
     // Chỉ hiện khối "Đang tải" khi CHƯA có dữ liệu (lần đầu vào trang hoặc vừa đổi sheet).
     const showInitialLoading = loading && !hasRows;
+    // Bản ghi đang mở modal chi tiết (Record Detail Modal) — render TOÀN BỘ trường/cột.
+    const [detailRow, setDetailRow] = useState(null);
+    const openDetail = (row) => {
+        if (typeof onShowDetail === 'function') onShowDetail(row);
+        else setDetailRow(row);
+    };
+    // Cột đang mở popover Filter & Sort kiểu Excel (null = đóng)
+    const [menuCol, setMenuCol] = useState(null);
 
     return (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -88,36 +105,24 @@ export default function WarehouseRowsTable({
                                 <th className="sticky left-0 z-10 w-10 border border-slate-300 bg-[#17375E] px-2 py-2.5 text-center text-xs font-semibold text-white">
                                     #
                                 </th>
-                                {allColumns.map((col) => {
-                                    const isSorted = sortBy === col;
-                                    return (
-                                        <th key={col} className="border border-slate-300 bg-[#17375E] px-1.5 py-2 text-center text-xs font-bold whitespace-nowrap text-white">
-                                            <button
-                                                type="button"
-                                                onClick={() => onSort && onSort(col)}
-                                                title={
-                                                    isSorted
-                                                        ? (sortDir === 'asc'
-                                                            ? 'Đang sắp xếp tăng dần — bấm để giảm dần'
-                                                            : 'Đang sắp xếp giảm dần — bấm để tăng dần')
-                                                        : (isDateColumn(col)
-                                                            ? 'Bấm để sắp xếp theo NGÀY (mới nhất lên đầu)'
-                                                            : 'Bấm để sắp xếp theo cột này')
-                                                }
-                                                className={`inline-flex items-center gap-1 rounded px-2 py-1 transition hover:bg-white/15 ${isSorted ? 'bg-white/20' : ''}`}
-                                            >
-                                                <span>{labelFor(col)}</span>
-                                                {isSorted ? (
-                                                    sortDir === 'asc'
-                                                        ? <ArrowUp className="h-3 w-3 shrink-0" />
-                                                        : <ArrowDown className="h-3 w-3 shrink-0" />
-                                                ) : (
-                                                    <ArrowUpDown className="h-3 w-3 shrink-0 opacity-40" />
-                                                )}
-                                            </button>
-                                        </th>
-                                    );
-                                })}
+                                {allColumns.map((col) => (
+                                    <th key={col} className="border border-slate-300 bg-[#17375E] px-1.5 py-2 text-center text-xs font-bold whitespace-nowrap text-white relative">
+                                        {/* Header Sort (+ Filter & Sort popover) — component dùng chung ColumnSortHeader */}
+                                        <ColumnSortHeader
+                                            column={col}
+                                            label={labelFor(col)}
+                                            sortBy={sortBy}
+                                            sortDir={sortDir}
+                                            onSort={onSort}
+                                            source={sourceKey}
+                                            filters={filters}
+                                            onApplyFilter={onApplyFilter}
+                                            onClearFilter={onClearFilter}
+                                            menuOpen={menuCol === col}
+                                            onMenuToggle={(next) => setMenuCol(next ? col : null)}
+                                        />
+                                    </th>
+                                ))}
                                 <th className="border border-slate-300 bg-[#17375E] px-3 py-2.5 text-center text-xs font-bold whitespace-nowrap text-white">
                                     Thao tác
                                 </th>
@@ -205,6 +210,15 @@ export default function WarehouseRowsTable({
                                                 </button>
                                             ) : null)}
 
+                                            {/* Xem chi tiết toàn bộ trường/cột của bản ghi (Record Detail Modal) */}
+                                            {!isEditing && (
+                                                <button onClick={() => openDetail(row)}
+                                                    title={`Xem đầy đủ (${allColumns.length} cột)`}
+                                                    className="flex h-7 w-7 items-center justify-center rounded border border-slate-300 text-slate-500 transition hover:border-emerald-500 hover:text-emerald-600">
+                                                    <Eye size={14} />
+                                                </button>
+                                            )}
+
                                             {/* Lịch sử chỉnh sửa của riêng bản ghi này */}
                                             {!isEditing && onShowHistory && (
                                                 <button onClick={() => onShowHistory(row)}
@@ -227,6 +241,18 @@ export default function WarehouseRowsTable({
                 để tránh nhấp nháy khi API trả về nhanh (cảm giác mượt hơn khi bấm sort). */}
             {hasRows && loading && !error && <LoadingChip />}
             </div>
+
+            {/* Modal chi tiết bản ghi: render TOÀN BỘ trường/cột, cuộn max-h-[70vh] */}
+            {detailRow && (
+                <RecordDetailModal
+                    record={detailRow}
+                    columns={allColumns}
+                    labelFor={labelFor}
+                    title={`Chi tiết bản ghi #${detailRow.StagingID ?? rowOffset + rows.indexOf(detailRow) + 1}`}
+                    subtitle={`${activeSource.label} · ${activeSource.table}`}
+                    onClose={() => setDetailRow(null)}
+                />
+            )}
         </div>
     );
 }

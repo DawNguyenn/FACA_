@@ -12,12 +12,16 @@ const { sql } = require('../config/db');
 // ============================================================================
 //  Nhật ký bulk chi tiết (row-level diff) — dùng cho audit log.
 //  Snapshot được chụp TRƯỚC khi DELETE/UPDATE/TRUNCATE để giữ giá trị cũ.
-//  Trần kích thước: tối đa 50 dòng/loại, 12 trường/dòng, 200 ký tự/giá trị,
+//  Trần kích thước: tối đa 50 dòng/loại, 200 ký tự/giá trị,
 //  tổng cộng không quá 100 change — số lượng CHÍNH XÁC luôn được giữ trong
 //  summary (inserted_count / updated_count / deleted_count).
+//  KHÔNG giới hạn số trường/cột trên mỗi dòng (từng là 12 + dòng tóm tắt
+//  "… (+N trường khác)" khiến Record Detail Modal chỉ thấy 12-13 cột).
+//  Snapshot phải giữ TRỌN VEN mọi cột (25+ cột) để modal chi tiết render
+//  đầy đủ qua Object.entries(record) + vùng cuộn max-h-[70vh].
 // ============================================================================
 const AUDIT_MAX_ROWS_PER_TYPE = 50;
-const AUDIT_MAX_FIELDS_PER_ROW = 12;
+const AUDIT_MAX_FIELDS_PER_ROW = 200;
 const AUDIT_MAX_VALUE_LEN = 200;
 const AUDIT_MAX_CHANGES = 100;
 
@@ -35,17 +39,14 @@ function auditValue(value) {
     return s.length > AUDIT_MAX_VALUE_LEN ? s.slice(0, AUDIT_MAX_VALUE_LEN) + '…' : s;
 }
 
-/** Gói gọn object dòng: bỏ null/rỗng + giới hạn số trường. */
+/** Gói gọn object dòng: bỏ null/rỗng, giữ TRỌN VEN mọi trường/cột (không slice, không tóm tắt "…"). */
 function auditRowData(row) {
     const data = {};
-    let kept = 0;
     for (const [key, value] of Object.entries(row || {})) {
         if (AUDIT_SKIP_COLS.has(String(key).toLowerCase())) continue;
         const v = auditValue(value);
         if (v === '') continue;
-        if (kept >= AUDIT_MAX_FIELDS_PER_ROW) { data['…'] = `(+${Object.keys(row).length - kept} trường khác)`; break; }
         data[key] = v;
-        kept += 1;
     }
     return data;
 }
@@ -128,13 +129,14 @@ function buildBulkAuditDetail({ mode, columnNames, insertedRows = [], deletedRow
     }));
     if (insertedRows.length > AUDIT_MAX_ROWS_PER_TYPE) truncated = true;
 
-    // UPDATE: chỉ ghi dòng có field đổi thật (dòng gửi lên nhưng không đổi -> bỏ qua chi tiết)
+    // UPDATE: chỉ ghi dòng có field đổi thật (dòng gửi lên nhưng không đổi -> bỏ qua chi tiết).
+    // Giữ TRỌN VEN mọi field đổi (không slice) để modal chi tiết đủ 25+ cột.
     const shownUpdates = mode === 'replace' ? [] : changedDiffs.slice(0, AUDIT_MAX_ROWS_PER_TYPE);
     for (const d of shownUpdates) {
         push({
             type: 'UPDATE',
             row_identifier: d.row_identifier,
-            fields: d.fields.slice(0, AUDIT_MAX_FIELDS_PER_ROW),
+            fields: d.fields,
         });
     }
     if (changedDiffs.length > AUDIT_MAX_ROWS_PER_TYPE) truncated = true;

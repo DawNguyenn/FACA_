@@ -41,6 +41,8 @@ const {
     listAuditLogsHandler,
     listAuditTablesHandler,
     restoreAuditLogHandler,
+    deleteAuditLogHandler,
+    distinctColumnValuesHandler,
 } = require('../controllers/stagingDataController');
 
 /**
@@ -78,7 +80,7 @@ router.get('/builds', authMiddleware, getBuildsPaginated);
  * SQL-Centric: SELECT + LIKE search + OFFSET/FETCH pagination.
  * Dữ liệu được BULK INSERT thủ công vào bảng staging.
  */
-// 14 nguồn khớp 14 bảng staging (sql/create_staging_split_tables.sql):
+// 14 nguồn khớp 14 bảng staging (sql/FACA_Warehouse_Setup.sql):
 //   8 sheet dự án NPI:   /sbn27 /clo27 /sca27 /pdx27 /psm27 /atw /reno27 /chs
 //   3 sheet NVL:         /tray /cap /smt
 //   NVL HTCC-SMT:        /htcc
@@ -101,6 +103,12 @@ router.get('/tongton', authMiddleware, listStagingTongTon);
 
 // Danh muc sheet dong + tao/xoa sheet (dat TRUOC route /:source generic)
 router.get('/sources', authMiddleware, listSourcesHandler);
+
+/**
+ * GET /api/warehouse/:source/distinct/:column — giá trị độc bản 1 cột cho menu Filter kiểu Excel.
+ * Đặt TRƯỚC route '/:source' generic để không bị bắt nhầm "distinct" là tên sheet.
+ */
+router.get('/:source/distinct/:column', authMiddleware, distinctColumnValuesHandler);
 
 /**
  * Inline editing trên dữ liệu staging — CHỈ Admin (role_id=1) và Warehouse (role_id=4):
@@ -131,6 +139,8 @@ router.get('/audit-logs/tables', authMiddleware, listAuditTablesHandler);
 router.get('/audit-logs', authMiddleware, listAuditLogsHandler);
 // Khôi phục dữ liệu từ nhật ký — CHỈ Admin (rollback DELETE/UPDATE đơn theo StagingID)
 router.post('/audit-logs/:id/restore', authMiddleware, requireRoles([1]), restoreAuditLogHandler);
+// Xóa 1 bản ghi nhật ký — CHỈ Admin (dọn log thừa/hỏng; không đụng dữ liệu bảng staging)
+router.delete('/audit-logs/:id', authMiddleware, requireRoles([1]), deleteAuditLogHandler);
 router.post('/:source/bulk-save', authMiddleware, warehouseEditor, bulkSaveHandler);
 router.get('/:source', authMiddleware, listStagingGeneric);
 router.put('/:source/rows/:id', authMiddleware, warehouseEditor, updateStagingRowHandler);

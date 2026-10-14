@@ -22,7 +22,8 @@ import {
  *
  * Toàn bộ logic sửa trực tiếp ô + đồng bộ SQL Server nằm trong WarehouseDataGrid;
  * trang này giữ thanh Tìm kiếm (lọc trực tiếp trên bảng nhập liệu) + Dropdown chọn Sheet
- * + quản lý sheet (tạo / xoá).
+ * + quản lý sheet (tạo / xoá). Bảng nhập liệu còn hỗ trợ sắp xếp client-side khi
+ * click tiêu đề cột (component dùng chung ColumnSortHeader với bảng xem).
  */
 export default function WarehouseEditPage() {
     // ===== Trạng thái UI chung =====

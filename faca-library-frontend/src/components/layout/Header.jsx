@@ -3,15 +3,16 @@ import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
     Cpu, FileText, Package, LayoutDashboard, LogOut, LogIn, UserCircle, User,
-    Menu, X, ShieldCheck, Search, Loader, ChevronDown,
-    KeyRound, FileSpreadsheet, Boxes, Pencil, History
+    Menu, X, ShieldCheck, Search, Loader, ChevronDown, Languages,
+    KeyRound, Pencil, History, Layers
 } from 'lucide-react';
 import axios from 'axios';
 import { canEditWarehouseUser } from '../../services/authUtils';
+import { LANGUAGES } from '../../i18n';
 import '../../styles/Header.css';
 
 const Header = () => {
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const navigate = useNavigate();
     const location = useLocation();
     const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -19,6 +20,15 @@ const Header = () => {
     const [openDropdown, setOpenDropdown] = useState(null); 
     const [searchQuery, setSearchQuery] = useState('');
     const [pendingRequests, setPendingRequests] = useState(0);
+
+    // Đổi ngôn ngữ nhanh ngay trong User Dropdown Menu (đồng bộ Profile/localStorage/DB)
+    const handleQuickLanguage = (code) => {
+        if (code && code !== i18n.language) i18n.changeLanguage(code);
+        if (code) {
+            localStorage.setItem('app_language', code);
+            localStorage.setItem('language', code);
+        }
+    };
 
     // Thông tin người dùng lấy từ Backend API
     const [user, setUser] = useState(null);
@@ -128,14 +138,25 @@ const Header = () => {
             { label: t('header.slideSearch'), to: '/search', icon: Search },
         ],
         warehouse: [
-            { label: t('header.warehouseExcel'), to: '/warehouse', icon: FileSpreadsheet },
-            { label: t('header.warehouseLots'), to: '/warehouse/inventory-lots', icon: Boxes },
-            // Nhật ký & lịch sử chỉnh sửa — mọi user đã đăng nhập đều xem được
-            { label: t('header.auditLog'), to: '/warehouse/audit', icon: History },
+            { label: t('header.warehouseExcel'), to: '/warehouse', icon: Package },
             // Edit Warehouse — RBAC: chỉ Admin (role 1) & Warehouse (role 4); các role khác ẩn hẳn khỏi dropdown
             ...(canEditWh
                 ? [{ label: t('header.editWarehouse'), to: '/warehouse/edit', icon: Pencil }]
                 : []),
+            // Quản lý Lab (chỉ xem) — mọi role đăng nhập đều thấy
+            { label: t('header.labView'), to: '/lab-view', icon: Package },
+            // Chỉnh sửa dữ liệu Lab — 13 sheet Lab (CHS Y26 ... PDX thừa), dùng chung quyền Edit Warehouse
+            ...(canEditWh
+                ? [{ label: t('header.labManagement'), to: '/lab-management', icon: Pencil }]
+                : []),
+            // Leftover Y26-Y27 (chỉ xem) — mô phỏng giao diện Quản lý kho, mọi role đăng nhập đều thấy
+            { label: t('header.leftoverView'), to: '/leftover-view', icon: Package },
+            // Chỉnh sửa Leftover Y26-Y27 — bảng Excel-like thêm/sửa/xoá dòng, dùng chung quyền Edit Warehouse
+            ...(canEditWh
+                ? [{ label: t('header.leftoverManagement'), to: '/leftover-management', icon: Pencil }]
+                : []),
+            // Inventory Lots — đặt cuối cùng
+            { label: t('header.warehouseLots'), to: '/warehouse/inventory-lots', icon: Layers },
         ],
         admin: [
             { label: t('header.adminUsers'), to: '/admin/users', icon: ShieldCheck },
@@ -145,6 +166,9 @@ const Header = () => {
                 icon: KeyRound,
                 badge: pendingRequests > 0 ? pendingRequests : null,
             },
+            // Nhật ký & lịch sử chỉnh sửa — đặt ngay dưới "Quản lý yêu cầu cấp quyền".
+            // Mọi user đã đăng nhập đều xem được (icon History = lịch sử).
+            { label: t('header.auditLog'), to: '/warehouse/audit', icon: History },
         ],
     };
 
@@ -209,7 +233,7 @@ const Header = () => {
 
                     {/* Kho NPI & Vat tu */}
                     <div
-                        className={`nav-item nav-dropdown ${location.pathname.startsWith('/warehouse') ? 'active' : ''}`}
+                        className={`nav-item nav-dropdown ${(location.pathname.startsWith('/warehouse') || location.pathname.startsWith('/lab-management') || location.pathname.startsWith('/leftover')) && location.pathname !== '/warehouse/audit' ? 'active' : ''}`}
                         onClick={() => toggleDropdown('warehouse')}
                         aria-expanded={openDropdown === 'warehouse'}
                     >
@@ -231,7 +255,7 @@ const Header = () => {
                     {/* Menu Admin */}
                     {isAdmin && (
                         <div
-                            className={`nav-item nav-dropdown ${location.pathname.startsWith('/admin') ? 'active' : ''}`}
+                            className={`nav-item nav-dropdown ${location.pathname.startsWith('/admin') || location.pathname === '/warehouse/audit' ? 'active' : ''}`}
                             onClick={() => toggleDropdown('admin')}
                             aria-expanded={openDropdown === 'admin'}
                         >
@@ -319,6 +343,28 @@ const Header = () => {
                                         <KeyRound size={16} />
                                         <span>{t('header.requestRole')}</span>
                                     </button>
+                                    {/* Mục Ngôn ngữ: chuyển nhanh vi/en/ko ngay trong menu, dưới Xin cấp quyền */}
+                                    <div className="popover-language-block">
+                                        <div className="popover-language-title">
+                                            <Languages size={16} />
+                                            <span>{t('common.language')}</span>
+                                        </div>
+                                        <div className="popover-language-options" role="group" aria-label="Language / Ngôn ngữ / 언어">
+                                            {LANGUAGES.map((lang) => (
+                                                <button
+                                                    key={lang.code}
+                                                    type="button"
+                                                    className={`popover-language-option ${i18n.language === lang.code ? 'active' : ''}`}
+                                                    onClick={() => handleQuickLanguage(lang.code)}
+                                                    title={lang.label}
+                                                >
+                                                    <span className="popover-language-flag">{lang.flag}</span>
+                                                    <span>{lang.code.toUpperCase()}</span>
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                    <hr />
                                     <button className="popover-logout-btn" onClick={handleLogout}>
                                         <LogOut size={16} />
                                         <span>{t('common.signOut')}</span>

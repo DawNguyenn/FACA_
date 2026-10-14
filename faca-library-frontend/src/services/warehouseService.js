@@ -26,14 +26,15 @@ const sendJSON = async (method, url, body) => {
 export const fetchWarehouseSources = () => getJSON('/warehouse/sources');
 
 /**
- * GET /warehouse/:source?page&limit&search&sortBy&sortDir — dữ liệu 1 trang của sheet (SQL Server).
+ * GET /warehouse/:source?page&limit&search&sortBy&sortDir&filters — dữ liệu 1 trang của sheet (SQL Server).
  * @param {string} source — key sheet (vd 'sbn27')
- * @param {{page?: number, limit?: number, search?: string, sortBy?: string, sortDir?: 'asc'|'desc', signal?: AbortSignal}} opts
+ * @param {{page?: number, limit?: number, search?: string, sortBy?: string, sortDir?: 'asc'|'desc', filters?: Object, signal?: AbortSignal}} opts
+ *        filters — bộ lọc đa cột kiểu Excel { Vendor: ['Foxconn'], Build: ['MP'] }
  * @returns {Promise<{success, columns, customColumns, data, pagination, message}>}
  */
 export const fetchWarehouseRows = (
     source,
-    { page = 1, limit = PAGE_LIMIT, search = '', sortBy = '', sortDir = '', signal } = {},
+    { page = 1, limit = PAGE_LIMIT, search = '', sortBy = '', sortDir = '', filters = null, signal } = {},
 ) => {
     const params = new URLSearchParams({
         page: String(page),
@@ -45,8 +46,27 @@ export const fetchWarehouseRows = (
         params.set('sortBy', sortBy);
         params.set('sortDir', sortDir === 'desc' ? 'desc' : 'asc');
     }
+    // Bộ lọc đa cột kiểu Excel — backend parse JSON + whitelist cột
+    if (filters && Object.keys(filters).length) params.set('filters', JSON.stringify(filters));
     // `signal` cho phép huỷ request đang chờ khi người dùng bấm sort / đổi trang / gõ tìm kiếm liên tục
     return getJSON(`/warehouse/${source}?${params.toString()}`, { signal });
+};
+
+/**
+ * GET /warehouse/:source/distinct/:column — giá trị độc bản của 1 cột (kèm số dòng)
+ * để dựng menu Filter kiểu Excel (checkbox + search + Select All).
+ * @param {string} source — key sheet
+ * @param {string} column — tên cột SQL
+ * @param {{search?: string, filters?: Object}} opts — search lọc LIKE; filters là bộ lọc
+ *        các cột KHÁC đang active (backend tự loại cột hiện tại)
+ * @returns {Promise<{success, column, values: Array<{value: string, count: number}>}>}
+ */
+export const fetchDistinctColumnValues = (source, column, { search = '', filters = null } = {}) => {
+    const params = new URLSearchParams();
+    if (search) params.set('search', search);
+    if (filters && Object.keys(filters).length) params.set('filters', JSON.stringify(filters));
+    const qs = params.toString();
+    return getJSON(`/warehouse/${encodeURIComponent(source)}/distinct/${encodeURIComponent(column)}${qs ? `?${qs}` : ''}`);
 };
 
 /**
@@ -103,6 +123,7 @@ export const updateSheetMeta = (source, meta) =>
 export default {
     fetchWarehouseSources,
     fetchWarehouseRows,
+    fetchDistinctColumnValues,
     updateWarehouseRow,
     createWarehouseRow,
     createWarehouseColumn,

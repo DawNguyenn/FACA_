@@ -162,16 +162,17 @@ try {
 
 
 // ==========================================
-// 4. KIỂM TRA SMTP KHI KHỞI ĐỘNG (tùy chọn, không chặn)
+// 4. KIỂM TRA SMTP (Gmail) KHI KHỞI ĐỘNG (tùy chọn, không chặn)
 // ==========================================
-// Log chi tiết mã response / TLS handshake để chẩn đoán lỗi gửi OTP trong
-// mạng nội bộ (firewall/proxy doanh nghiệp). Chạy `npm run test:smtp` để
-// chẩn đoán đầy đủ hơn (raw SMTP + DNS SPF/DKIM/DMARC + REST HTTPS 443).
-try {
-  const { verifyOnStartup } = require('./controllers/mailer');
-  verifyOnStartup(); // fire-and-forget — bên trong đã try/catch toàn bộ
-} catch (error) {
-  console.warn('⚠️  Không khởi động được kiểm tra SMTP:', error.message);
+// Xác minh kết nối Gmail SMTP để chẩn đoán sớm lỗi gửi OTP quên mật khẩu.
+// Fire-and-forget — bên trong đã try/catch toàn bộ, không làm sập server.
+if (process.env.SMTP_VERIFY_ON_STARTUP !== '0') {
+  try {
+    const { verifyConnection } = require('./utils/mailer');
+    verifyConnection();
+  } catch (error) {
+    console.warn('⚠️  Không khởi động được kiểm tra SMTP:', error.message);
+  }
 }
 
 // ==========================================

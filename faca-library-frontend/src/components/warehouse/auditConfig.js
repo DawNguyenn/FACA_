@@ -3,20 +3,34 @@
  * (Tách file .js để component & hook cùng dùng mà không vi phạm rule react-refresh)
  */
 
-/** Nhãn + màu badge cho từng hành động. */
+/** Nhãn + màu badge cho từng hành động (kể cả khởi tạo IMPORT/CREATE để timeline bản ghi không trống). */
 export const ACTION_META = {
     INSERT: { label: 'Thêm mới', cls: 'bg-emerald-100 text-emerald-700 ring-emerald-200' },
+    CREATE: { label: 'Thêm mới', cls: 'bg-emerald-100 text-emerald-700 ring-emerald-200' },
+    IMPORT: { label: 'Nhập từ Excel', cls: 'bg-indigo-100 text-indigo-700 ring-indigo-200' },
     UPDATE: { label: 'Cập nhật', cls: 'bg-sky-100 text-sky-700 ring-sky-200' },
     DELETE: { label: 'Xóa', cls: 'bg-red-100 text-red-700 ring-red-200' },
     BULK_UPDATE: { label: 'Lưu hàng loạt', cls: 'bg-violet-100 text-violet-700 ring-violet-200' },
+    BULK_SAVE: { label: 'Lưu hàng loạt', cls: 'bg-violet-100 text-violet-700 ring-violet-200' },
     RESTORE: { label: 'Khôi phục', cls: 'bg-teal-100 text-teal-700 ring-teal-200' },
 };
 export const DEFAULT_ACTION_META = { label: 'Khác', cls: 'bg-slate-100 text-slate-600 ring-slate-200' };
 
 export const getActionMeta = (actionType) => ACTION_META[actionType] || DEFAULT_ACTION_META;
 
-/** Danh sách hành động dùng cho bộ lọc. */
-export const ACTION_OPTIONS = Object.keys(ACTION_META).map((k) => ({ value: k, label: ACTION_META[k].label }));
+/**
+ * Danh sách hành động dùng cho bộ lọc — liệt kê TƯỜNG MINH để không trùng nhãn:
+ *  - INSERT được ghi kèm CREATE (cùng 1 lần thêm dòng) -> chỉ giữ INSERT.
+ *  - Bulk-save được backend normalize về BULK_UPDATE -> chỉ giữ BULK_UPDATE.
+ *  - IMPORT là log khởi tạo từng dòng khi import Excel -> không đưa vào bộ lọc.
+ */
+export const ACTION_OPTIONS = [
+    { value: 'INSERT', label: 'Thêm mới' },
+    { value: 'UPDATE', label: 'Cập nhật' },
+    { value: 'DELETE', label: 'Xóa' },
+    { value: 'BULK_UPDATE', label: 'Lưu hàng loạt' },
+    { value: 'RESTORE', label: 'Khôi phục' },
+];
 
 /** Múi giờ cố định cho mọi timestamp audit (backend lưu UTC, hiển thị ICT). */
 const AUDIT_TZ = 'Asia/Ho_Chi_Minh';

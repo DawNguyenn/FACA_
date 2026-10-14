@@ -13,8 +13,19 @@ const FOCUSABLE_SELECTOR =
  *  - Tự động focus phần tử đầu tiên khi mở, trả focus về nơi cũ khi đóng.
  *  - Khoá scroll body khi modal đang mở.
  *  - role="dialog", aria-modal="true".
+ *
+ * @param {{children: React.ReactNode, onClose?: Function, size?: 'sm'|'md'|'lg'|'xl'}} props
+ *   size — độ rộng panel: sm (max-w-md), md (mặc định, max-w-lg),
+ *   lg (max-w-2xl, dùng cho Record Detail 13+ trường), xl (max-w-4xl).
  */
-export default function ModalShell({ children, onClose }) {
+const SIZE_CLS = {
+    sm: 'max-w-md',
+    md: 'w-full max-w-lg sm:max-w-md',
+    lg: 'w-full max-w-2xl',
+    xl: 'w-full max-w-4xl',
+};
+
+export default function ModalShell({ children, onClose, size = 'md' }) {
     const panelRef = useRef(null);
     const previousActiveRef = useRef(null);
 
@@ -62,7 +73,7 @@ export default function ModalShell({ children, onClose }) {
                 tabIndex={-1}
                 role="dialog"
                 aria-modal="true"
-                className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl outline-none sm:max-w-md"
+                className={`${SIZE_CLS[size] || SIZE_CLS.md} rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl outline-none`}
             >
                 {children}
             </div>

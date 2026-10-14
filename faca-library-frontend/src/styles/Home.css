@@ -51,11 +51,288 @@
     color: #cbd5e1;
 }
 
-/* ====== KPI Stats Bar ====== */
+/* ====== Hero Slider (vùng banner động phía trên Stat Card) ====== */
+.home-hero {
+    position: relative;
+    overflow: hidden;
+    /* Bỏ padding trên/trái/phải để slider full-bleed phủ kín nền;
+       chỉ giữ padding dưới cho khối Stat Card. */
+    padding: 0 0 2.5rem;
+}
+
+/* Slider chiếm full chiều rộng + chiều cao vùng banner, min 320px cho thoáng */
+.home-hero-slider {
+    position: relative;
+    width: 100%;
+    min-height: 320px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: 3rem 2.5rem 3.25rem;
+    outline: none;
+    overflow: hidden;
+}
+
+.home-hero-bg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+    opacity: 0;
+    transition: opacity 0.8s ease;
+    pointer-events: none;
+}
+
+.home-hero-bg.is-active {
+    opacity: 1;
+}
+
+.home-hero-bg--faca {
+    background:
+        radial-gradient(420px 220px at 82% 20%, rgba(96, 165, 250, 0.22), transparent 70%),
+        radial-gradient(360px 200px at 12% 85%, rgba(192, 0, 0, 0.18), transparent 70%),
+        linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+}
+
+.home-hero-bg--lab {
+    background:
+        radial-gradient(420px 220px at 82% 20%, rgba(251, 113, 133, 0.22), transparent 70%),
+        radial-gradient(360px 200px at 12% 85%, rgba(192, 0, 0, 0.16), transparent 70%),
+        linear-gradient(135deg, #2a1620 0%, #0f172a 100%);
+}
+
+.home-hero-bg--warehouse {
+    background:
+        radial-gradient(420px 220px at 82% 20%, rgba(52, 211, 153, 0.22), transparent 70%),
+        radial-gradient(360px 200px at 12% 85%, rgba(192, 0, 0, 0.14), transparent 70%),
+        linear-gradient(135deg, #10231d 0%, #0f172a 100%);
+}
+
+.home-hero-grid-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    object-fit: cover;
+    background-image:
+        linear-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+    background-size: 36px 36px;
+    mask-image: radial-gradient(70% 90% at 50% 20%, #000 30%, transparent 100%);
+}
+
+/* Lớp phủ tối giúp chữ luôn sắc nét trên mọi slide */
+.home-hero-shade {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    background: linear-gradient(to right, rgba(2, 6, 23, 0.92) 0%, rgba(15, 23, 42, 0.7) 45%, transparent 100%);
+}
+
+.home-hero-slide {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 2rem;
+    width: 100%;
+    min-height: 240px;
+    padding-bottom: 0.5rem;
+}
+
+.home-hero-copy {
+    position: relative;
+    z-index: 1;
+    max-width: 620px;
+    /* Lùi khối chữ vào trong ~56px để tách khỏi nút mũi tên trái */
+    padding-left: 3.5rem;
+}
+
+.home-hero-anim {
+    animation: home-hero-rise 0.6s ease both;
+}
+
+.home-hero-anim--d1 {
+    animation-delay: 0.08s;
+}
+
+.home-hero-anim--d2 {
+    animation-delay: 0.16s;
+}
+
+@keyframes home-hero-rise {
+    from {
+        opacity: 0;
+        transform: translateY(14px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+/* Minh họa công nghệ: glow + drop-shadow nổi trên nền tối */
+.home-hero-art {
+    --hero-accent: #60a5fa;
+    --hero-glow: rgba(96, 165, 250, 0.55);
+    position: relative;
+    z-index: 1;
+    width: 220px;
+    height: 220px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    filter: drop-shadow(0 18px 42px var(--hero-glow)) drop-shadow(0 4px 14px rgba(0, 0, 0, 0.6));
+    animation: home-hero-float 5s ease-in-out infinite;
+}
+
+@keyframes home-hero-float {
+    0%, 100% {
+        transform: translateY(0);
+    }
+    50% {
+        transform: translateY(-10px);
+    }
+}
+
+.home-hero-art-halo {
+    position: absolute;
+    inset: 6%;
+    border-radius: 50%;
+    background: radial-gradient(circle, var(--hero-glow) 0%, transparent 65%);
+    opacity: 0.35;
+    filter: blur(6px);
+}
+
+.home-hero-art-ring {
+    position: absolute;
+    border-radius: 50%;
+    border: 1px dashed color-mix(in srgb, var(--hero-accent) 60%, transparent);
+    opacity: 0.5;
+}
+
+.home-hero-art-ring--1 {
+    inset: 0;
+    animation: home-hero-spin 24s linear infinite;
+}
+
+.home-hero-art-ring--2 {
+    inset: 12%;
+    animation: home-hero-spin 18s linear infinite reverse;
+}
+
+@keyframes home-hero-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+.home-hero-svg {
+    position: relative;
+    z-index: 1;
+    width: 78%;
+    height: 78%;
+}
+
+.home-hero-art-chip {
+    position: absolute;
+    right: 2%;
+    bottom: 6%;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 46px;
+    height: 46px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    color: #fff;
+    backdrop-filter: blur(6px);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45), 0 0 18px var(--hero-glow);
+}
+
+/* Mũi tên + dots điều hướng thủ công — gọn sát mép trong khung banner */
+.home-hero-arrow {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.25s ease, background-color 0.25s ease;
+}
+
+.home-hero-slider:hover .home-hero-arrow,
+.home-hero-slider:focus-within .home-hero-arrow {
+    opacity: 1;
+}
+
+.home-hero-arrow:hover {
+    background: rgba(255, 255, 255, 0.18);
+}
+
+.home-hero-arrow--prev {
+    left: 14px;
+}
+
+.home-hero-arrow--next {
+    right: 14px;
+}
+
+.home-hero-dots {
+    position: absolute;
+    left: 6rem;
+    bottom: 1rem;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 0;
+}
+
+.home-hero-dot {
+    width: 22px;
+    height: 6px;
+    border-radius: 999px;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+    background: rgba(255, 255, 255, 0.25);
+    transition: background-color 0.3s ease, width 0.3s ease;
+}
+
+.home-hero-dot.is-active {
+    width: 34px;
+    background: #fff;
+    box-shadow: 0 0 12px rgba(255, 255, 255, 0.6);
+}
+
+/* ====== KPI Stats Bar — độc lập nửa dưới, không bị slider phía trên ảnh hưởng ====== */
 .home-stats {
+    position: relative;
+    z-index: 1;
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 1rem;
+    margin: 0 2.5rem;
     padding-top: 1.75rem;
     border-top: 1px solid rgba(255, 255, 255, 0.12);
 }
@@ -112,7 +389,7 @@
 
 .home-features-grid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(3, 1fr);
     gap: 1.25rem;
 }
 
@@ -180,7 +457,24 @@
     }
 
     .home-hero {
-        padding: 2rem 1.5rem;
+        padding: 0 0 1.5rem;
+    }
+
+    .home-hero-slider {
+        min-height: 280px;
+        padding: 2rem 1.5rem 3rem;
+    }
+
+    .home-hero-copy {
+        padding-left: 0;
+    }
+
+    .home-hero-dots {
+        left: 1.5rem;
+    }
+
+    .home-stats {
+        margin: 0 1.5rem;
     }
 
     .home-stats {
@@ -190,10 +484,27 @@
     .home-features-grid {
         grid-template-columns: 1fr;
     }
+
+    .home-hero-slide {
+        min-height: 0;
+    }
+
+    .home-hero-art {
+        display: none;
+    }
+
+    .home-hero-arrow {
+        display: none;
+    }
 }
 
 @media (min-width: 769px) and (max-width: 1024px) {
     .home-features-grid {
-        grid-template-columns: 1fr;
+        grid-template-columns: repeat(2, 1fr);
+    }
+
+    .home-hero-art {
+        width: 170px;
+        height: 170px;
     }
 }

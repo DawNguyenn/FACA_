@@ -7,11 +7,14 @@ import Home from './pages/Home';
 import AdminDashboard from './pages/admin/AdminDashboard';
 import AdminRoleRequests from './pages/admin/AdminRoleRequestsPage';
 import ProfilePage from './pages/Profile';
-import IssuesPage from './pages/IssuesPage';
 import ErrorReportsPage from './pages/ErrorReportsPage';
 import RoleRequestPage from './pages/RoleRequestPage';
 import WarehouseExcelViewer from './pages/WarehouseExcelViewer';
 import WarehouseEditPage from './pages/WarehouseEditPage';
+import LabView from './pages/LabView';
+import LabManagement from './pages/LabManagement';
+import LeftoverView from './pages/LeftoverView';
+import LeftoverManagement from './pages/LeftoverManagement';
 import InventoryLotsPage from './pages/InventoryLotsPage';
 import AuditLogPage from './pages/AuditLogPage';
 import SlideSearchPage from './pages/SlideSearchPage';
@@ -59,14 +62,14 @@ const AdminRoute = ({ children }) => {
 
 // Component bảo vệ Route "Edit Warehouse" (chỉ Admin & Warehouse được phép).
 // Người dùng không có quyền (vd User) cố tình vào URL trực tiếp sẽ bị chuyển hướng
-// về trang xem dữ liệu kho (Read-only) thay vì báo 403.
-const WarehouseEditRoute = ({ children }) => {
+// về trang xem dữ liệu (Read-only) tương ứng thay vì báo 403.
+const WarehouseEditRoute = ({ children, redirectTo = '/warehouse' }) => {
     const token = localStorage.getItem('token');
     if (!token) {
         return <Navigate to="/login" replace />;
     }
     if (!canEditWarehouse()) {
-        return <Navigate to="/warehouse" replace />;
+        return <Navigate to={redirectTo} replace />;
     }
     return children;
 };
@@ -145,19 +148,7 @@ function App() {
                     }
                 />
 
-                {/* Quản lý Lỗi (lọc category theo query ?category_id=) */}
-                <Route
-                    path="/issues"
-                    element={
-                        <ProtectedRoute>
-                            <MainLayout>
-                                <IssuesPage />
-                            </MainLayout>
-                        </ProtectedRoute>
-                    }
-                />
-
-                {/* Quản lý Lỗi: thư viện báo cáo PowerPoint quét từ OneDrive (?category=LOI_DIEN|LOI_QUANG|LOI_CO) */}
+                {/* Quản lý Lỗi: thư viện báo cáo PowerPoint quét từ OneDrive (?category=Electrical|Optical|Mechanical) */}
                 <Route
                     path="/issues/reports"
                     element={
@@ -200,6 +191,54 @@ function App() {
                         <WarehouseEditRoute>
                             <MainLayout>
                                 <WarehouseEditPage />
+                            </MainLayout>
+                        </WarehouseEditRoute>
+                    }
+                />
+
+                {/* Dữ liệu Lab — bảng chỉ xem 13 sheet Lab (mọi role đăng nhập, dùng chung API Warehouse) */}
+                <Route
+                    path="/lab-view"
+                    element={
+                        <ProtectedRoute>
+                            <MainLayout>
+                                <LabView />
+                            </MainLayout>
+                        </ProtectedRoute>
+                    }
+                />
+
+                {/* Chỉnh sửa dữ liệu Lab — bảng nhập liệu 13 sheet Lab (chỉ Admin & Warehouse, dùng chung API Warehouse) */}
+                <Route
+                    path="/lab-management"
+                    element={
+                        <WarehouseEditRoute redirectTo="/lab-view">
+                            <MainLayout>
+                                <LabManagement />
+                            </MainLayout>
+                        </WarehouseEditRoute>
+                    }
+                />
+
+                {/* Leftover Y26-Y27 — bảng chỉ xem sheet Leftover (mọi role đăng nhập, dùng chung API Warehouse) */}
+                <Route
+                    path="/leftover-view"
+                    element={
+                        <ProtectedRoute>
+                            <MainLayout>
+                                <LeftoverView />
+                            </MainLayout>
+                        </ProtectedRoute>
+                    }
+                />
+
+                {/* Chỉnh sửa Leftover Y26-Y27 — bảng nhập liệu Excel-like (chỉ Admin & Warehouse, dùng chung API Warehouse) */}
+                <Route
+                    path="/leftover-management"
+                    element={
+                        <WarehouseEditRoute redirectTo="/leftover-view">
+                            <MainLayout>
+                                <LeftoverManagement />
                             </MainLayout>
                         </WarehouseEditRoute>
                     }

@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Save, Loader, User, Pencil, Languages, Link, ShieldCheck } from 'lucide-react';
+import { Save, Loader, User, Pencil, Link, ShieldCheck } from 'lucide-react';
 import { getMyProfile, updateMyProfile } from '../services/profileService';
 import { useToast } from '../components/common/ToastProvider';
 import { LANGUAGES } from '../i18n';
@@ -16,11 +16,6 @@ const applyLanguage = (code) => {
         localStorage.setItem('app_language', code);
         localStorage.setItem('language', code);
     }
-};
-
-const languageLabel = (code) => {
-    const lang = LANGUAGES.find((l) => l.code === code);
-    return lang ? `${lang.flag} ${lang.label}` : code;
 };
 
 // Tên vai trò dự phòng khi API/cache không trả về role_name.
@@ -294,13 +289,7 @@ const ProfilePage = () => {
                                 <span className="profile-view-label">{t('profile.department')}</span>
                                 <p className="profile-view-value">{formData.department || '—'}</p>
                             </div>
-                            <div className="profile-view-row">
-                                <span className="profile-view-label">{t('profile.language')}</span>
-                                <p className="profile-view-value">
-                                    <Languages size={14} style={{ verticalAlign: '-2px', marginRight: 6 }} />
-                                    {languageLabel(formData.language)}
-                                </p>
-                            </div>
+                            {/* Đã chuyển chọn nhanh ngôn ngữ vào User Dropdown Menu (Header) nên ẩn dòng NGÔN NGỮ ở card xem — vẫn giữ trong form sửa để đồng bộ DB */}
                         </div>
                         <div className="profile-actions profile-actions-center">
                             <button type="button" className="profile-edit-btn" onClick={handleEdit}>

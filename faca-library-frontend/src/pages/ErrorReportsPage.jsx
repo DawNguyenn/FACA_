@@ -10,23 +10,26 @@ import '../styles/Pages.css';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
-// Danh mục lỗi — tương ứng category_code trong dbo.PresentationReports (do scannerService phân loại)
+// Danh mục lỗi — tương ứng category_code trong dbo.PresentationReports (do scannerService phân loại).
+// Tên danh mục là tiếng Anh (Electrical / Optical / Mechanical) và trùng với giá trị query ?category=
 const CATEGORIES = [
-    { code: 'LOI_DIEN', labelKey: 'header.catElectrical', icon: Zap },
-    { code: 'LOI_QUANG', labelKey: 'header.catOptical', icon: Eye },
-    { code: 'LOI_CO', labelKey: 'header.catMechanical', icon: Wrench },
+    { code: 'Electrical', label: 'Electrical', icon: Zap },
+    { code: 'Optical', label: 'Optical', icon: Eye },
+    { code: 'Mechanical', label: 'Mechanical', icon: Wrench },
 ];
 
-// Nhãn hiển thị trên từng thẻ báo cáo
-const CATEGORY_LABEL_KEYS = {
-    LOI_DIEN: 'header.catElectrical',
-    LOI_QUANG: 'header.catOptical',
-    LOI_CO: 'header.catMechanical',
-    KHAC: 'pages.catOther',
+// Nhãn hiển thị trên từng thẻ báo cáo (kèm mã cũ LOI_* cho dữ liệu cache trước khi sync lại)
+const CATEGORY_LABELS = {
+    Electrical: 'Electrical',
+    Optical: 'Optical',
+    Mechanical: 'Mechanical',
+    LOI_DIEN: 'Electrical',
+    LOI_QUANG: 'Optical',
+    LOI_CO: 'Mechanical',
 };
 
 /**
- * Thư viện báo cáo lỗi PowerPoint (EE / OE / ME).
+ * Thư viện báo cáo lỗi PowerPoint (Electrical / Optical / Mechanical).
  * Dữ liệu lấy từ GET /api/reports (cache bảng PresentationReports).
  * Click thẻ → mở THẲNG file .pptx trên trình duyệt (sharepoint_web_url = PowerPoint Online, ?web=1);
  * nút "Mở bằng PowerPoint" → mở bằng ứng dụng PowerPoint Desktop (powerpoint_app_url = ms-powerpoint:...).
@@ -35,7 +38,9 @@ const ErrorReportsPage = () => {
     const { t } = useTranslation();
     const toast = useToast();
     const [searchParams, setSearchParams] = useSearchParams();
-    const category = searchParams.get('category') || 'ALL';
+    // Đọc query ?category= (Electrical / Optical / Mechanical); thiếu hoặc 'All' = xem tất cả
+    const rawCategory = searchParams.get('category') || 'All';
+    const category = CATEGORIES.some((cat) => cat.code === rawCategory) ? rawCategory : 'All';
     const search = searchParams.get('search') || '';
 
     const [reports, setReports] = useState([]);
@@ -79,7 +84,7 @@ const ErrorReportsPage = () => {
         const timer = setTimeout(() => {
             if (searchInput.trim() === search) return;
             const next = {};
-            if (category !== 'ALL') next.category = category;
+            if (category !== 'All') next.category = category;
             if (searchInput.trim()) next.search = searchInput.trim();
             setSearchParams(next, { replace: true });
         }, 400);
@@ -87,10 +92,11 @@ const ErrorReportsPage = () => {
         return () => clearTimeout(timer);
     }, [searchInput, search, category, setSearchParams]);
 
-    // Chuyển tab danh mục (giữ nguyên từ khóa tìm kiếm hiện tại)
+    // Chuyển tab danh mục (giữ nguyên từ khóa tìm kiếm hiện tại).
+    // 'All' → xóa query param category; nếu không xóa được thì đặt ?category=All.
     const changeCategory = (code) => {
         const next = {};
-        if (code !== 'ALL') next.category = code;
+        if (code !== 'All') next.category = code;
         if (search) next.search = search;
         setSearchParams(next);
     };
@@ -139,18 +145,20 @@ const ErrorReportsPage = () => {
 
     return (
         <div className="issues-page">
-            <h1 className="issues-title">
-                {currentCat ? <currentCat.icon size={22} /> : <Presentation size={22} />}
-                <span>{t('pages.reportsTitle')}{currentCat ? ` - ${t(currentCat.labelKey)}` : ''}</span>
-            </h1>
-            <p className="reports-subtitle">{t('pages.reportsSubtitle')}</p>
+            <div className="reports-head">
+                <h1 className="issues-title">
+                    {currentCat ? <currentCat.icon size={22} /> : <Presentation size={22} />}
+                    <span>{t('pages.reportsTitle')}{currentCat ? ` - ${currentCat.label}` : ''}</span>
+                </h1>
+                <p className="reports-subtitle">{t('pages.reportsSubtitle')}</p>
+            </div>
 
             <div className="reports-toolbar">
-                {/* Tab lọc theo danh mục lỗi: Tất cả / Lỗi điện / Lỗi quang / Lỗi cơ */}
+                {/* Tab lọc theo danh mục: All / Electrical / Optical / Mechanical */}
                 <div className="issues-filters">
                     <button
-                        className={`issues-filter-chip ${category === 'ALL' ? 'active' : ''}`}
-                        onClick={() => changeCategory('ALL')}
+                        className={`issues-filter-chip ${category === 'All' ? 'active' : ''}`}
+                        onClick={() => changeCategory('All')}
                     >
                         <Layers size={14} />
                         <span>{t('pages.allCategories')}</span>
@@ -162,7 +170,7 @@ const ErrorReportsPage = () => {
                             onClick={() => changeCategory(cat.code)}
                         >
                             <cat.icon size={14} />
-                            <span>{t(cat.labelKey)}</span>
+                            <span>{cat.label}</span>
                         </button>
                     ))}
                 </div>
@@ -219,7 +227,7 @@ const ErrorReportsPage = () => {
                                 <ExternalLink size={15} className="report-card-icon" />
                             </div>
                             <div className="issue-card-meta">
-                                <span className="issue-chip">{t(CATEGORY_LABEL_KEYS[report.category_code] || 'pages.catOther')}</span>
+                                <span className="issue-chip">{CATEGORY_LABELS[report.category_code] || t('pages.catOther')}</span>
                                 {report.project_name && <span className="issue-chip">{report.project_name}</span>}
                                 {report.file_size_mb != null && (
                                     <span className="issue-chip">{report.file_size_mb} MB</span>

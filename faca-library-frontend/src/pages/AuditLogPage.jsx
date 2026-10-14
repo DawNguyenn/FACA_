@@ -4,8 +4,9 @@ import { History, RefreshCw, Filter, X, Plus, Pencil, Trash2, Save, RotateCcw } 
 import useAuditLogs from '../hooks/useAuditLogs';
 import AuditLogTable from '../components/warehouse/AuditLogTable';
 import RestoreConfirmModal from '../components/warehouse/RestoreConfirmModal';
+import DeleteLogModal from '../components/warehouse/DeleteLogModal';
 import WarehousePagination from '../components/warehouse/WarehousePagination';
-import { ACTION_OPTIONS, ACTION_META, getActionMeta } from '../components/warehouse/auditConfig';
+import { ACTION_OPTIONS } from '../components/warehouse/auditConfig';
 import { isAdmin } from '../services/authUtils';
 
 const PAGE_LIMIT = 20;
@@ -33,6 +34,8 @@ export default function AuditLogPage() {
     const [recordInput, setRecordInput] = useState(filters.recordId);
     // Modal khôi phục dữ liệu từ nhật ký (chỉ Admin)
     const [restoreTarget, setRestoreTarget] = useState(null);
+    // Modal xóa bản ghi nhật ký (chỉ Admin) — { log } đang chọn
+    const [deleteTarget, setDeleteTarget] = useState(null);
     const canRestore = isAdmin();
 
     const params = {
@@ -64,15 +67,29 @@ export default function AuditLogPage() {
         setSearchParams({}, { replace: true });
     };
 
+    // Thẻ thống kê — liệt kê TƯỜNG MINH để không bị trùng nhãn:
+    //  - Backend ghi song song INSERT + CREATE cho cùng 1 lần thêm 1 dòng
+    //    -> dùng max() thay vì cộng để không nhân đôi số thao tác.
+    //  - Backend normalize BULK_SAVE -> BULK_UPDATE khi lưu, nhưng vẫn cộng dồn
+    //    cả 2 cho chắc dữ liệu log cũ.
+    //  - Không hiện thẻ "Nhập từ Excel" (log IMPORT là log khởi tạo từng dòng, trùng số liệu).
     const summaryCards = [
         { label: 'Tổng thao tác', value: summary?.total ?? 0, cls: 'bg-slate-100 text-slate-700', Icon: History },
-        ...Object.keys(ACTION_META).map((action) => ({
-            label: getActionMeta(action).label,
-            value: summary?.byAction?.[action] ?? 0,
-            cls: getActionMeta(action).cls,
-            Icon: action === 'INSERT' ? Plus : action === 'UPDATE' ? Pencil
-                : action === 'DELETE' ? Trash2 : action === 'RESTORE' ? RotateCcw : Save,
-        })),
+        {
+            label: 'Thêm mới',
+            value: Math.max(summary?.byAction?.INSERT ?? 0, summary?.byAction?.CREATE ?? 0),
+            cls: 'bg-emerald-100 text-emerald-700',
+            Icon: Plus,
+        },
+        { label: 'Cập nhật', value: summary?.byAction?.UPDATE ?? 0, cls: 'bg-sky-100 text-sky-700', Icon: Pencil },
+        { label: 'Xóa', value: summary?.byAction?.DELETE ?? 0, cls: 'bg-red-100 text-red-700', Icon: Trash2 },
+        {
+            label: 'Lưu hàng loạt',
+            value: (summary?.byAction?.BULK_UPDATE ?? 0) + (summary?.byAction?.BULK_SAVE ?? 0),
+            cls: 'bg-violet-100 text-violet-700',
+            Icon: Save,
+        },
+        { label: 'Khôi phục', value: summary?.byAction?.RESTORE ?? 0, cls: 'bg-teal-100 text-teal-700', Icon: RotateCcw },
     ];
 
     return (
@@ -177,6 +194,7 @@ export default function AuditLogPage() {
                         loading={isLoading}
                         canRestore={canRestore}
                         onRestore={(log, changeIndex) => setRestoreTarget({ log, changeIndex })}
+                        onDelete={canRestore ? (log) => setDeleteTarget(log) : null}
                     />
                     <WarehousePagination
                         page={pagination.page}
@@ -197,6 +215,18 @@ export default function AuditLogPage() {
                     onClose={() => setRestoreTarget(null)}
                     onRestored={() => {
                         setRestoreTarget(null);
+                        refetch();
+                    }}
+                />
+            )}
+
+            {/* Modal xác nhận xóa bản ghi nhật ký (chỉ Admin) */}
+            {deleteTarget && (
+                <DeleteLogModal
+                    log={deleteTarget}
+                    onClose={() => setDeleteTarget(null)}
+                    onDeleted={() => {
+                        setDeleteTarget(null);
                         refetch();
                     }}
                 />

@@ -153,10 +153,20 @@
 /* ================================================================
    ErrorReportsPage — Thư viện báo cáo lỗi PowerPoint (EE / OE / ME)
    ================================================================ */
+.reports-head {
+    margin: 0 0 18px;
+}
+
+.reports-head .issues-title {
+    margin: 0 0 8px;
+}
+
 .reports-subtitle {
-    margin: -12px 0 18px;
+    margin: 0;
     font-size: 0.85rem;
     color: #6b7280;
+    /* Lùi qua phải để nằm đúng dưới chữ tiêu đề (icon 22px + gap 10px) */
+    padding-left: 32px;
 }
 
 .reports-toolbar {

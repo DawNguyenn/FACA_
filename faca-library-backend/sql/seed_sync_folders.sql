@@ -1,17 +1,3 @@
-/* ============================================================
-   seed_sync_folders.sql — Cấu hình thư mục OneDrive cần quét cho tính năng
-   "Thư viện báo cáo lỗi PowerPoint" (EE / OE / ME).
-
-   Bảng liên quan (đã có sẵn trong FACA_DB):
-     - dbo.SyncFolders        : danh sách thư mục dự án cần quét (is_active = 1)
-     - dbo.PresentationReports: cache file PowerPoint sau khi quét
-
-   Script idempotent — chạy lại nhiều lần không nhân bản dữ liệu.
-   Chạy:
-     sqlcmd -S DAWNGUYENN -U sa -P <password> -d FACA_DB -i sql\seed_sync_folders.sql
-   Lưu ý: Backend cũng tự seed dòng mặc định khi bảng SyncFolders chưa có dòng active
-   (xem services/scannerService.js → ensureSyncFoldersSeed), nên script này là tùy chọn.
-   ============================================================ */
 USE FACA_DB;
 GO
 
@@ -25,12 +11,6 @@ BEGIN
     VALUES (
         N'PSM27_Library',
         N'C:\Users\laptop\OneDrive - vnua.edu.vn\PSM27_Library',
-        -- ✅ URL THƯ MỤC TRỰC TIẾP của dự án trên OneDrive for Business (KHÔNG phải trang chủ OneDrive),
-        --    nhờ đó scanner mới ghép được đường dẫn file con → click là mở thẳng file .pptx.
-        --    Alias phải là tài khoản OneDrive đang đồng bộ trên máy (671279_sv_vnua_edu_vn).
-        --    Nếu để sai, scanner vẫn tự suy ra link trực tiếp từ SHAREPOINT_TENANT_BASE trong .env.
-        --    Lưu ý: các thư mục con là thư mục được chia sẻ (shortcut) cần khai báo thêm ánh xạ
-        --    trong bảng dbo.SyncFolderMappings (xem sql/add_sync_folder_mappings.sql).
         N'https://vnuaeduvn-my.sharepoint.com/personal/671279_sv_vnua_edu_vn/Documents/PSM27_Library',
         1
     );

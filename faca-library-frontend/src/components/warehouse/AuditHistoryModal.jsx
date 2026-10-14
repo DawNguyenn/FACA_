@@ -3,10 +3,17 @@ import { History, X } from 'lucide-react';
 import ModalShell from '../admin/ModalShell';
 import Skeleton from '../common/Skeleton';
 import { fetchRecordHistory } from '../../services/auditLogService';
-import { formatAuditDate, getActionMeta, parseChanges, truncateValue } from './auditConfig';
+import { formatAuditDate, getActionMeta, parseChangeDetail } from './auditConfig';
+import { ChangeDetail } from './AuditLogTable';
 
 /**
  * AuditHistoryModal — lịch sử chỉnh sửa của MỘT bản ghi cụ thể.
+ * Render Y HỆT trang Lịch sử chỉnh sửa (AuditLogPage → ChangeDetail):
+ *  diff → bảng Trước/Sau · row (INSERT/DELETE/IMPORT/CREATE) → key-value ·
+ *  bulk → chip thống kê + list từng dòng · restore → badge + bảng.
+ * (Trước đây modal dùng parseChanges() thô nên payload bulk granular
+ *  {action_type, summary, changes, truncated} bị hiện thành 4 dòng
+ *  action_type/summary/changes/truncated như ảnh chụp.)
  *
  * @param {{tableName: string, recordId: string|number, onClose: Function}} props
  */
@@ -19,6 +26,24 @@ export default function AuditHistoryModal({ tableName, recordId, onClose }) {
     });
 
     const logs = data?.logs || [];
+
+    /**
+     * Log bulk granular (record_id='*') chứa nhiều dòng — chỉ giữ lại change
+     * của đúng bản ghi đang xem (Row #StagingID) để modal tập trung,
+     * vẫn render bằng BulkDetail y hệt trang lịch sử.
+     */
+    const scopedLog = (log) => {
+        const detail = parseChangeDetail(log.changes_json);
+        if (detail.kind !== 'bulk' || !Array.isArray(detail.changes)) return log;
+        const tag = `#${String(recordId).trim()}`;
+        const re = new RegExp(`#${String(recordId).trim()}\\b`);
+        const matched = detail.changes.filter((c) => re.test(String((c && c.row_identifier) || '')));
+        if (!matched.length) return log;
+        return {
+            ...log,
+            changes_json: { summary: detail.summary, changes: matched, truncated: detail.truncated, _scoped: tag },
+        };
+    };
 
     return (
         <ModalShell onClose={onClose}>
@@ -55,7 +80,6 @@ export default function AuditHistoryModal({ tableName, recordId, onClose }) {
                     <ol className="space-y-3">
                         {logs.map((log) => {
                             const meta = getActionMeta(log.action_type);
-                            const changes = parseChanges(log.changes_json);
                             return (
                                 <li key={log.audit_id} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
                                     <div className="flex flex-wrap items-center gap-2">
@@ -67,25 +91,11 @@ export default function AuditHistoryModal({ tableName, recordId, onClose }) {
                                         </span>
                                         <span className="text-xs text-slate-400">{formatAuditDate(log.changed_at)}</span>
                                     </div>
-                                    {changes.length > 0 && (
-                                        <ul className="mt-2 space-y-1">
-                                            {changes.slice(0, 10).map((c, i) => (
-                                                <li key={`${log.audit_id}-${i}`} className="flex flex-wrap items-center gap-1.5 text-xs">
-                                                    <span className="font-mono font-semibold text-slate-700">{c.field}</span>
-                                                    <span className="max-w-[180px] truncate rounded bg-red-50 px-1.5 py-0.5 font-mono text-red-700 line-through">
-                                                        {truncateValue(c.old, 40) || '(trống)'}
-                                                    </span>
-                                                    <span className="text-slate-400">→</span>
-                                                    <span className="max-w-[180px] truncate rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-emerald-700">
-                                                        {truncateValue(c.new, 40) || '(trống)'}
-                                                    </span>
-                                                </li>
-                                            ))}
-                                            {changes.length > 10 && (
-                                                <li className="text-[11px] text-slate-400">+{changes.length - 10} thay đổi khác…</li>
-                                            )}
-                                        </ul>
-                                    )}
+                                    {/* Render Y HỆT trang Lịch sử chỉnh sửa — không hiện 4 dòng
+                                        action_type/summary/changes/truncated thô nữa */}
+                                    <div className="mt-2">
+                                        <ChangeDetail log={scopedLog(log)} />
+                                    </div>
                                 </li>
                             );
                         })}

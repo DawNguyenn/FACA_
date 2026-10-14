@@ -1,5 +1,5 @@
 import { Fragment, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, History, Maximize2, RotateCcw, User } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, History, Maximize2, RotateCcw, Trash2, User } from 'lucide-react';
 import Skeleton from '../common/Skeleton';
 import ModalShell from '../admin/ModalShell';
 import {
@@ -39,14 +39,15 @@ function DiffTable({ entries }) {
     );
 }
 
-/** Số cột tối đa hiển thị trực tiếp trước khi buộc mở Modal "Xem đầy đủ". */
-const FULL_VIEW_MIN_COLUMNS = 10;
-
-/**
- * Bảng key-value 2 cột: Tên trường (đậm) | Giá trị — hiển thị TRỌN vẹn
+/** Bảng key-value 2 cột: Tên trường (đậm) | Giá trị — hiển thị TRỌN vẹn
  * (break-all / pre-wrap, không truncate) để dữ liệu dòng bị xóa không bị cắt xén.
+ * Lọc bỏ mục tóm tắt legacy "…" / "(+N trường khác)" của log cũ (trước fix backend
+ * AUDIT_MAX_FIELDS_PER_ROW=12) để bảng luôn đếm đúng 25 cột dữ liệu thật.
  */
 function KeyValueTable({ entries }) {
+    const visible = (entries || []).filter(
+        (e) => e && String(e.field || '').trim() !== '…' && !/trường khác/i.test(String(e.field || '')),
+    );
     return (
         <table className="w-full overflow-hidden rounded-lg border border-slate-200 text-xs">
             <thead className="bg-slate-100 text-[11px] uppercase tracking-wide text-slate-500">
@@ -56,7 +57,7 @@ function KeyValueTable({ entries }) {
                 </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
-                {entries.map((e, i) => (
+                {visible.map((e, i) => (
                     <tr key={`${e.field}-${i}`}>
                         <td className="bg-slate-50 px-3 py-1.5 align-top font-mono font-bold break-words text-slate-700">{e.field}</td>
                         <td className="px-3 py-1.5 align-top font-mono text-slate-800">
@@ -74,20 +75,29 @@ function KeyValueTable({ entries }) {
 }
 
 /**
- * DataView — khung xem key-value: bảng bên trong vùng cuộn (max-h),
- * quá FULL_VIEW_MIN_COLUMNS cột thì có nút "Xem đầy đủ (N cột)" mở Modal
- * chứa toàn bộ dữ liệu (dùng cho snapshot dòng trong BulkDetail / log đơn).
+ * DataView — khung xem key-value: render TOÀN BỘ entries (Object.entries(record)),
+ * KHÔNG slice/limit, KHÔNG rút gọn bằng "..." hay "(+N trường khác)".
+ * Bảng nằm trong vùng cuộn max-h + overflow-y-auto; nút "Xem đầy đủ (N cột)"
+ * mở Modal render toàn bộ danh sách key-value với max-h-[70vh].
+ * (Dùng cho snapshot dòng trong BulkDetail / log đơn — vd 13 trường SBN27.)
  */
 function DataView({ entries, columnLabel = 'cột' }) {
     const [showFull, setShowFull] = useState(false);
-    const total = entries.length;
+    // Bỏ mục tóm tắt legacy "…" để đếm đúng số cột dữ liệu thật (đủ 25 cột)
+    const visible = (entries || []).filter(
+        (e) => e && String(e.field || '').trim() !== '…' && !/trường khác/i.test(String(e.field || '')),
+    );
+    const total = visible.length;
     return (
         <div>
-            <div className="max-h-44 overflow-y-auto rounded-lg border border-slate-200">
-                <KeyValueTable entries={entries} />
+            <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200">
+                <KeyValueTable entries={visible} />
             </div>
-            {total > FULL_VIEW_MIN_COLUMNS && (
-                <div className="mt-1 flex justify-end">
+            {total > 0 && (
+                <div className="mt-1 flex items-center justify-between gap-2">
+                    <p className="text-[11px] text-slate-400">
+                        Hiển thị đầy đủ {total} {columnLabel}
+                    </p>
                     <button
                         type="button"
                         onClick={() => setShowFull(true)}
@@ -98,12 +108,12 @@ function DataView({ entries, columnLabel = 'cột' }) {
                 </div>
             )}
             {showFull && (
-                <ModalShell onClose={() => setShowFull(false)}>
+                <ModalShell size="lg" onClose={() => setShowFull(false)}>
                     <p className="text-sm font-bold text-slate-900">
                         Xem đầy đủ — {total} {columnLabel}
                     </p>
-                    <div className="mt-3 max-h-[60vh] overflow-y-auto rounded-xl border border-slate-200">
-                        <KeyValueTable entries={entries} />
+                    <div className="mt-3 max-h-[70vh] overflow-y-auto rounded-xl border border-slate-200">
+                        <KeyValueTable entries={visible} />
                     </div>
                     <div className="mt-4 flex justify-end">
                         <button
@@ -152,8 +162,8 @@ function BulkDetail({ detail, restoredIdx = [], onRestoreRow = null }) {
                     )}
                 </div>
             )}
-            <ul className="space-y-1.5">
-                {changes.slice(0, 6).map((ch, i) => {
+            <ul className="max-h-[50vh] space-y-1.5 overflow-y-auto pr-1">
+                {changes.map((ch, i) => {
                     const meta = BULK_TYPE_META[ch.type] || { label: ch.type, cls: 'bg-slate-100 text-slate-600 ring-slate-200' };
                     return (
                         <li key={`${ch.row_identifier}-${i}`} className="rounded-lg border border-slate-200 bg-white p-2">
@@ -204,9 +214,9 @@ function BulkDetail({ detail, restoredIdx = [], onRestoreRow = null }) {
                     );
                 })}
             </ul>
-            {(truncated || changes.length > 6) && (
+            {truncated && (
                 <p className="text-[11px] text-slate-400">
-                    +{Math.max(0, changes.length - 6)} thay đổi khác{truncated ? ' (log đã bị cắt bớt)' : ''}…
+                    Log đã bị cắt bớt ở phía server — danh sách trên là toàn bộ dữ liệu hiện có.
                 </p>
             )}
         </div>
@@ -218,7 +228,7 @@ function BulkDetail({ detail, restoredIdx = [], onRestoreRow = null }) {
  * diff → bảng Trước/Sau · row → key-value · bulk → chip + list ·
  * restore → badge "từ log #id" + bảng · raw → pre · empty → "—".
  */
-export function ChangeDetail({ log, maxEntries = 40, onRestoreRow = null }) {
+export function ChangeDetail({ log, onRestoreRow = null }) {
     const detail = parseChangeDetail(log.changes_json);
     switch (detail.kind) {
         case 'empty':
@@ -231,10 +241,10 @@ export function ChangeDetail({ log, maxEntries = 40, onRestoreRow = null }) {
             );
         case 'diff':
             return detail.entries.length ? (
-                <DiffTable entries={detail.entries.slice(0, maxEntries)} />
+                <DiffTable entries={detail.entries} />
             ) : <span className="text-xs text-slate-400">—</span>;
         case 'row':
-            return <DataView entries={detail.entries.slice(0, maxEntries)} />;
+            return <DataView entries={detail.entries} />;
         case 'bulk':
             return (
                 <BulkDetail
@@ -260,8 +270,8 @@ export function ChangeDetail({ log, maxEntries = 40, onRestoreRow = null }) {
                         <RotateCcw size={11} /> Khôi phục từ #{detail.sourceId}
                     </span>
                     {detail.mode === 'DELETE'
-                        ? <DataView entries={(detail.row || []).slice(0, maxEntries)} />
-                        : <DiffTable entries={(detail.entries || []).slice(0, maxEntries)} />}
+                        ? <DataView entries={detail.row || []} />
+                        : <DiffTable entries={detail.entries || []} />}
                 </div>
             );
         default:
@@ -272,11 +282,12 @@ export function ChangeDetail({ log, maxEntries = 40, onRestoreRow = null }) {
 /**
  * AuditLogTable — bảng nhật ký chỉnh sửa dữ liệu.
  * Mỗi dòng có thể mở rộng để xem chi tiết Before/After (bảng key-value).
+ * Admin: hiện cột "Thao tác" với nút Xóa từng dòng (mở modal xác nhận).
  *
  * @param {{logs: Array, loading?: boolean, canRestore?: boolean,
- *          onRestore?: Function}} props
+ *          onRestore?: Function, onDelete?: Function}} props
  */
-export default function AuditLogTable({ logs = [], loading = false, canRestore = false, onRestore = null }) {
+export default function AuditLogTable({ logs = [], loading = false, canRestore = false, onRestore = null, onDelete = null }) {
     const [expandedId, setExpandedId] = useState(null);
 
     if (loading) {
@@ -318,6 +329,7 @@ export default function AuditLogTable({ logs = [], loading = false, canRestore =
                             <th className="px-4 py-3 font-semibold">Bảng / Bản ghi</th>
                             <th className="px-4 py-3 font-semibold">Người thực hiện</th>
                             <th className="px-4 py-3 font-semibold">IP</th>
+                            {onDelete && <th className="px-4 py-3 text-right font-semibold">Thao tác</th>}
                         </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -368,10 +380,23 @@ export default function AuditLogTable({ logs = [], loading = false, canRestore =
                                             </span>
                                         </td>
                                         <td className="px-4 py-3 font-mono text-xs text-slate-500">{log.ip_address || '—'}</td>
+                                        {onDelete && (
+                                            <td className="px-4 py-3 text-right">
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => { e.stopPropagation(); onDelete(log); }}
+                                                    title="Xóa bản ghi nhật ký này (chỉ Admin)"
+                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50"
+                                                >
+                                                    <Trash2 size={13} />
+                                                    Xóa
+                                                </button>
+                                            </td>
+                                        )}
                                     </tr>
                                     {open && (
                                         <tr className="bg-slate-50/70">
-                                            <td colSpan={6} className="px-4 py-3">
+                                            <td colSpan={onDelete ? 7 : 6} className="px-4 py-3">
                                                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                                                     <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                                                         Chi tiết thay đổi

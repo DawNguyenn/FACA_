@@ -1,6 +1,6 @@
 /**
  * scannerService.js — Quét file PowerPoint (.ppt / .pptx) từ các thư mục OneDrive local
- * được cấu hình trong dbo.SyncFolders, phân loại lỗi (EE / OE / ME) rồi cache vào
+ * được cấu hình trong dbo.SyncFolders, phân loại lỗi (Electrical / Optical / Mechanical / Other) rồi cache vào
  * dbo.PresentationReports để giao diện "Quản lý Lỗi" tra cứu nhanh.
  *
  * Luồng: SyncFolders (is_active = 1) → quét đệ quy folder_path → phân loại category_code
@@ -17,10 +17,11 @@
  *
  * Ghi chú kỹ thuật:
  *  - Chỉ dùng module `fs`/`path` có sẵn của Node (không cần thêm thư viện glob).
- *  - So khớp từ khóa trên chuỗi đã BỎ DẤU tiếng Việt + tách token, nên cả
- *    "Lỗi điện", "Loi_Dien" và "LOI DIEN" đều nhận diện giống nhau.
- *  - Từ khóa ngắn (ee, oe, me, co, uv, gap...) chỉ so khớp theo TOKEN (nguyên từ)
- *    để tránh bắt nhầm các từ tiếng Anh như "config", "copy", "company" → LOI_CO.
+ *  - So khớp từ khóa danh mục trên chuỗi đã BỎ DẤU tiếng Việt + chuẩn hoá ký tự
+ *    (gạch dưới / gạch ngang / ngoặc / chấm → khoảng trắng) nên cả
+ *    "APS_Trimming", "APS Trimming" và "aps-trimming" đều nhận diện giống nhau.
+ *  - Danh mục là Electrical / Optical / Mechanical / Other; báo cáo không khớp
+ *    từ khóa của 3 nhóm chính (hoặc khớp từ khóa nhóm Other) → 'Other'.
  *  - Bảng PresentationReports.folder_id có FK tới SyncFolders.folder_id nên folder
  *    luôn được bảo đảm tồn tại trước khi insert report.
  */
@@ -35,31 +36,43 @@ const SLIDE_EXTENSIONS = ['.ppt', '.pptx'];
 const MAX_SCAN_DEPTH = 12;
 
 // Danh mục lỗi hợp lệ (khớp với filter của GET /api/reports)
-const CATEGORY_CODES = ['LOI_DIEN', 'LOI_QUANG', 'LOI_CO', 'KHAC'];
+const CATEGORY_CODES = ['Electrical', 'Optical', 'Mechanical', 'Other'];
 
 /**
- * Bộ từ khóa nhận diện danh mục lỗi.
- *  - tokens: so khớp nguyên từ (an toàn cho các từ khóa ngắn, dễ trùng)
- *  - words : so khớp chuỗi con (các từ dài, ít khả năng trùng)
- * Thứ tự mảng = thứ tự ưu tiên khi phân loại (EE → OE → ME).
+ * Bộ từ khóa nhận diện từng danh mục — so khớp CHUỖI CON (không phân biệt hoa/thường)
+ * trên tên file / đường dẫn (sau khi chuẩn hoá: bỏ dấu tiếng Việt, gạch dưới / gạch ngang /
+ * ngoặc tròn / chấm → khoảng trắng, nên cả "APS_Trimming", "APS Trimming" hay "aps-trimming"
+ * đều nhận diện giống nhau).
+ * Báo cáo khớp từ khóa nhóm Other (Check Laser Setting, Flare, VCM Calibration...)
+ * HOẶC không khớp từ khóa nào của 3 nhóm chính → 'Other' (chỉ hiển thị ở tab "Tất cả").
  */
-const CATEGORY_RULES = [
-    {
-        code: 'LOI_DIEN',
-        tokens: ['ee', 'dien', 'esd'],
-        words: ['short', 'voltage', 'power', 'circuit', 'soldering', 'capacitor', 'ldo', 'ovp', 'pmic', 'overheat'],
-    },
-    {
-        code: 'LOI_QUANG',
-        tokens: ['oe', 'quang', 'uv'],
-        words: ['lens', 'optical', 'blur', 'sensor', 'laser', 'cmos'],
-    },
-    {
-        code: 'LOI_CO',
-        tokens: ['me', 'co', 'gap'],
-        words: ['mechanical', 'housing', 'crack', 'screw', 'mold', 'vibration', 'warp'],
-    },
-];
+const CATEGORY_KEYWORDS = {
+    Electrical: [
+        'Standby Current', 'DriverIC I2C', 'Image Capture', 'Sensor I2C',
+        'AFVDD Minimum Voltage', 'DSNU', 'OPEN', 'Temporal Noise',
+        'Module Voltage Fail', 'Defective Line', 'DCR', 'SHORT','EE',
+    ],
+    Mechanical: [
+        'APS Single Test', 'APS Trimming', 'APS_VCM_UMMA_MAX',
+        'APS_Z_ESTIMATION', 'APS', 'VCM','ME',
+    ],
+    Optical: [
+        'Black Dot', 'DP BlackDot(D50)', 'LCB', 'DP',
+        'WhiteDot(D50)', 'WhiteDot(Dark)', 'WhiteDot','OE',
+    ],
+    Other: [
+        'Check Laser Setting', 'Dark Circular Shade', 'Dark Share', 'Relative Uniformity',
+        'SuperMacro AF Margin', 'Vcmpoly', 'VCM Abnormal Sweep', 'VCM Calibration',
+        'Flare', 'SFR SuperMacro Up',
+    ],
+};
+
+// Thứ tự ưu tiên phân loại: từ khóa nhóm Other được ưu tiên TRƯỚC các nhóm chính.
+// Một số từ khóa Other (VCM Calibration, Vcmpoly, VCM Abnormal Sweep...) chứa từ khóa
+// Mechanical ("VCM"); theo yêu cầu, báo cáo nhóm Other chỉ hiển thị ở tab "Tất cả",
+// nên nếu so khớp Electrical → Mechanical → Optical trước thì chúng sẽ bị gán nhầm
+// vào Mechanical và hiển thị sai ở tab Mechanical.
+const CLASSIFY_ORDER = ['Other', 'Electrical', 'Mechanical', 'Optical'];
 
 // ================= CẤU HÌNH LINK TRỰC TIẾP TỚI FILE POWERPOINT =================
 // Base URL site OneDrive for Business (SharePoint tenant) — dùng để dựng link TRỰC TIẾP:
@@ -109,22 +122,40 @@ const normalizeText = (value = '') =>
         .trim();
 
 /**
+ * So khớp CHUỖI CON một văn bản (tên file / đường dẫn / tiêu đề...) với danh mục.
+ * Không phân biệt hoa/thường; category rỗng hoặc 'All' luôn khớp.
+ * @param {string} text — văn bản cần kiểm tra
+ * @param {string} category — 'Electrical' | 'Mechanical' | 'Optical' | 'Other' | 'All'
+ * @returns {boolean}
+ */
+const matchesCategory = (text = '', category = 'All') => {
+    if (!category || category === 'All') return true;
+
+    const keywords = CATEGORY_KEYWORDS[category];
+    if (!keywords) return false;
+
+    const normalizedText = normalizeText(text);
+    return keywords.some((keyword) => normalizedText.includes(normalizeText(keyword)));
+};
+
+/**
  * Phân loại danh mục lỗi dựa trên tên file và tên thư mục chứa nó.
+ * So khớp theo CATEGORY_KEYWORDS (Other ưu tiên trước, rồi Electrical → Mechanical → Optical);
+ * không khớp từ khóa nào → 'Other'.
  * @param {string} text — thường là relative_path của file
- * @returns {'LOI_DIEN'|'LOI_QUANG'|'LOI_CO'|'KHAC'}
+ * @returns {'Electrical'|'Optical'|'Mechanical'|'Other'}
  */
 const classifyCategory = (text = '') => {
     const normalized = normalizeText(text);
-    if (!normalized) return 'KHAC';
+    if (!normalized) return 'Other';
 
-    const padded = ` ${normalized} `;
-    const tokens = new Set(normalized.split(' '));
-
-    for (const rule of CATEGORY_RULES) {
-        if (rule.tokens.some((token) => tokens.has(token))) return rule.code;
-        if (rule.words.some((word) => padded.includes(word))) return rule.code;
+    for (const code of CLASSIFY_ORDER) {
+        const matched = (CATEGORY_KEYWORDS[code] || []).some((keyword) =>
+            normalized.includes(normalizeText(keyword))
+        );
+        if (matched) return code;
     }
-    return 'KHAC';
+    return 'Other';
 };
 
 /** Đổi dấu \ thành / (đường dẫn Windows → dạng dùng được cho URL). */
@@ -618,7 +649,7 @@ async function scanPresentations({ folderId = null } = {}) {
         inserted: 0,
         updated: 0,
         removed: 0,
-        categoryCounts: { LOI_DIEN: 0, LOI_QUANG: 0, LOI_CO: 0, KHAC: 0 },
+        categoryCounts: { Electrical: 0, Optical: 0, Mechanical: 0, Other: 0 },
         folders: [],
         warnings: [],
     };
@@ -730,6 +761,7 @@ module.exports = {
     scanPresentations,
     ensureSyncFoldersSeed,
     classifyCategory,
+    matchesCategory,
     buildSharePointUrl,
     buildDirectPowerPointUrls,
     resolveDirectPrefix,
@@ -742,6 +774,7 @@ module.exports = {
     SHAREPOINT_TENANT_BASE,
     MAPPINGS_TABLE,
     CATEGORY_CODES,
+    CATEGORY_KEYWORDS,
     DEFAULT_SYNC_FOLDER,
 };
 

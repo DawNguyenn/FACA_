@@ -54,4 +54,15 @@ export const restoreAuditLog = async (auditId, body = {}) => {
     return data;
 };
 
-export default { fetchAuditLogs, fetchAuditTables, fetchRecordHistory, restoreAuditLog };
+/**
+ * DELETE /warehouse/audit-logs/:id — xóa 1 bản ghi nhật ký (CHỈ Admin).
+ * Chỉ xóa dòng log, không đụng tới dữ liệu bảng staging.
+ * @param {number} auditId
+ * @returns {Promise<{success, message, auditId}>}
+ */
+export const deleteAuditLog = async (auditId) => {
+    const { data } = await apiClient.delete(`${BASE}/${auditId}`);
+    return data;
+};
+
+export default { fetchAuditLogs, fetchAuditTables, fetchRecordHistory, restoreAuditLog, deleteAuditLog };

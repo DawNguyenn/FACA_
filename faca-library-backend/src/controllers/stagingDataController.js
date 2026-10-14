@@ -4,7 +4,7 @@ const {
     getSheetMeta, upsertSheetMeta, buildSheetHeader, resolveUserName, toDateOrNull,
 } = require('../services/sheetMetaService');
 const {
-    writeAuditLogSafe, diffValues, listAuditLogs,
+    writeAuditLogSafe, diffValues, listAuditLogs, getRecordHistory,
     listAuditTables, getAuditSummary, getClientIp,
     AUDIT_TABLE, ensureAuditLogsSchema,
 } = require('../services/auditLogService');
@@ -89,6 +89,21 @@ const TONG_TON_COLUMNS = [
     'Tong_ton', 'Bill', 'IV',
 ];
 
+// 13 nhóm Lab dùng chung 1 bộ 18 cột chuẩn (Lab_CHS_Y26 ... Lab_PDX_Extra).
+// Mỗi nhóm là 1 SourceKey tiền tố "lab_" đăng ký trong dbo.Staging_Sources
+// (migration sql/FACA_Lab_Master_Setup.sql) -> dùng chung toàn bộ API CRUD của
+// stagingDataController (resolveSource ưu tiên registry DB nên chạy ngay
+// không cần restart). Khai báo hard-code ở đây để fallback khi chưa chạy
+// migration registry vẫn liệt kê đủ 13 nhóm trong GET /warehouse/sources.
+const LAB_COLUMNS = [
+    'STT', 'Sample_Type', 'Model', 'Barcode', 'VCM_ID',
+    'Config', 'Process_Stage', 'Failure_Type', 'Error_No', 'Received_Date',
+    'Receiver', 'Analysis_Status', 'DRI_FA', 'Delivery_Date', 'Time_Hour',
+    'Current_Symptom', 'Return_Date', 'Note',
+];
+
+const LAB_ORDER = 'Received_Date DESC, STT';
+
 const NPI_ORDER = 'Change_Date DESC, Lot_ID, Model, Material';
 
 const STAGING_SOURCES = {
@@ -111,6 +126,21 @@ const STAGING_SOURCES = {
     sparepart: { table: 'dbo.Staging_SparePart', orderBy: 'Receiving_Date DESC, Part_No, Po_No', columns: SPARE_PART_COLUMNS },
     // ---- 1 sheet Tổng tồn ----
     tongton: { table: 'dbo.Staging_TongTon', orderBy: 'Model, Material, Bill', columns: TONG_TON_COLUMNS },
+    // ---- 13 nhóm Lab (13 bảng dbo.Lab_*, mỗi bảng 18 cột chuẩn LAB_COLUMNS) ----
+    // SourceKey tiền tố "lab_" để frontend tách dropdown Quản lý Lab khỏi dropdown Kho.
+    lab_chs_y26:   { table: 'dbo.Lab_CHS_Y26',   orderBy: LAB_ORDER, columns: LAB_COLUMNS },
+    lab_reno_y26:  { table: 'dbo.Lab_RENO_Y26',  orderBy: LAB_ORDER, columns: LAB_COLUMNS },
+    lab_bos_y26:   { table: 'dbo.Lab_BOS_Y26',   orderBy: LAB_ORDER, columns: LAB_COLUMNS },
+    lab_atw_y26:   { table: 'dbo.Lab_ATW_Y26',   orderBy: LAB_ORDER, columns: LAB_COLUMNS },
+    lab_pdx_y26:   { table: 'dbo.Lab_PDX_Y26',   orderBy: LAB_ORDER, columns: LAB_COLUMNS },
+    lab_sbn_y27:   { table: 'dbo.Lab_SBN_Y27',   orderBy: LAB_ORDER, columns: LAB_COLUMNS },
+    lab_pdx_y27:   { table: 'dbo.Lab_PDX_Y27',   orderBy: LAB_ORDER, columns: LAB_COLUMNS },
+    lab_chs_y_y27: { table: 'dbo.Lab_CHS_Y_Y27', orderBy: LAB_ORDER, columns: LAB_COLUMNS },
+    lab_sc_a_y27:  { table: 'dbo.Lab_SC_A_Y27',  orderBy: LAB_ORDER, columns: LAB_COLUMNS },
+    lab_clo_y27:   { table: 'dbo.Lab_CLO_Y27',   orderBy: LAB_ORDER, columns: LAB_COLUMNS },
+    lab_psm_y27:   { table: 'dbo.Lab_PSM_Y27',   orderBy: LAB_ORDER, columns: LAB_COLUMNS },
+    lab_reno_y27:  { table: 'dbo.Lab_RENO_Y27',  orderBy: LAB_ORDER, columns: LAB_COLUMNS },
+    lab_pdx_extra: { table: 'dbo.Lab_PDX_Extra', orderBy: LAB_ORDER, columns: LAB_COLUMNS },
 };
 
 // ---- Template clone khi tạo sheet mới qua API (POST /sources) ----
@@ -123,6 +153,7 @@ const SHEET_TEMPLATES = {
     htcc:      { description: 'NVL HTCC-SMT (17 cot: RnD...)', orderBy: NPI_ORDER, columns: HTCC_COLUMNS },
     sparepart: { description: 'SparePart (16 cot: Invoice, PO...)', orderBy: 'Receiving_Date DESC, Part_No, Po_No', columns: SPARE_PART_COLUMNS },
     tongton:   { description: 'Tong ton (12 cot)', orderBy: 'Model, Material, Bill', columns: TONG_TON_COLUMNS },
+    lab:       { description: 'Lab (18 cot: Sample_Type, Barcode, VCM_ID, Process_Stage...)', orderBy: LAB_ORDER, columns: LAB_COLUMNS },
     blank:     { description: 'Trang (chi StagingID — tu them cot sau)', orderBy: 'StagingID DESC', columns: [] },
 };
 
@@ -163,13 +194,38 @@ async function getRegistrySource(pool, sourceKey) {
 /**
  * Resolve source: uu tien registry DB (sheet dong), fallback STAGING_SOURCES hard-code.
  * Nho vay sheet moi tao qua API chay duoc ngay ma khong can restart/sua code.
+ * LƯU Ý quan trọng (fix thiếu cột ở Record Detail Modal):
+ *  - Bản hard-code NPI_COLUMNS (23 cột) có thể LỖI THỜI so với schema thật trong SQL
+ *    (vd bảng đã ALTER thêm 2 cột mới → tổng 25 cột).
+ *  - Nên khi fallback hard-code, luôn thử đọc sys.columns THẬT của bảng để lấy đủ
+ *    25+ cột; chỉ dùng hard-code khi sys query thất bại (bảng chưa tồn tại).
  */
+async function getLiveTableColumns(pool, table) {
+    try {
+        const tbl = String(table || '').replace(/^dbo\./i, '');
+        if (!tbl) return null;
+        const rs = await pool.request()
+            .input('TableName', sql.NVarChar(128), tbl)
+            .query(`SELECT c.name AS ColumnName FROM sys.columns c
+                    JOIN sys.tables t ON t.object_id = c.object_id
+                    WHERE t.name = @TableName AND c.name <> 'StagingID'
+                    ORDER BY c.column_id;`);
+        if (rs.recordset && rs.recordset.length) return rs.recordset.map((c) => c.ColumnName);
+        return null;
+    } catch { return null; }
+}
+
 async function resolveSource(pool, sourceKey) {
     const fromDb = await getRegistrySource(pool, sourceKey);
     if (fromDb) return fromDb;
     const builtin = STAGING_SOURCES[sourceKey];
     if (!builtin) return null;
-    return { key: sourceKey, label: sourceKey, table: builtin.table, orderBy: builtin.orderBy, columns: builtin.columns, isBuiltIn: true };
+    // Union cột live trong DB với hard-code để không bao giờ thiếu cột mới (đủ 25 cột)
+    const live = await getLiveTableColumns(pool, builtin.table);
+    const merged = live && live.length
+        ? [...live, ...builtin.columns.filter((c) => !live.some((l) => String(l).toLowerCase() === String(c).toLowerCase()))]
+        : builtin.columns;
+    return { key: sourceKey, label: sourceKey, table: builtin.table, orderBy: builtin.orderBy, columns: merged, isBuiltIn: true };
 }
 
 /**
@@ -220,6 +276,48 @@ const DATE_COL_RE = /(?:^|[_ ])date$|Date$/;
 
 /** Cột có phải cột ngày không */
 const isDateCol = (col) => DATE_COL_RE.test(String(col));
+
+/**
+ * Parse bộ lọc đa cột kiểu Excel từ query `filters` (JSON).
+ * Client gửi: filters = JSON.stringify({ Vendor: ['Foxconn','LG Chem'], Build: ['MP'] })
+ * Trả về object { colNameGoc: [giaTriChuanHoa] } — chỉ giữ cột thuộc whitelist.
+ * @param {string} raw — chuỗi JSON từ req.query.filters
+ * @param {string[]} whitelist — danh sách cột hợp lệ (đúng casing DB)
+ */
+const parseColumnFilters = (raw, whitelist) => {
+    if (!raw) return {};
+    let obj = null;
+    try { obj = JSON.parse(String(raw)); } catch { return {}; }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+    const lower = new Map(whitelist.map((c) => [String(c).toLowerCase(), c]));
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+        const col = lower.get(String(k).toLowerCase());
+        if (!col || !Array.isArray(v)) continue;
+        // GIỮ NGUYÊN giá trị rỗng '' (checkbox "(Trống)") — buildColumnFilterSql chuẩn hoá
+        // NULL/rỗng trong DB về '' nên IN ('') sẽ khớp đúng dòng trống. Vẫn dedup + giới hạn 500.
+        const vals = [...new Set(v.map((x) => String(x ?? '').trim()))].slice(0, 500);
+        if (vals.length) out[col] = vals;
+    }
+    return out;
+};
+
+/**
+ * Dựng mệnh đề WHERE cho bộ lọc đa cột (so sánh theo chuỗi đã trim + press NULL).
+ * NULL/rỗng trong DB được chuẩn hoá thành '' để khớp checkbox "(Trống)".
+ * Dùng parameter hoá từng giá trị — tên cột đã qua whitelist nên an toàn.
+ */
+const buildColumnFilterSql = (filters, req) => {
+    const cols = Object.keys(filters || {});
+    if (!cols.length) return '';
+    const parts = cols.map((col, ci) => {
+        const vals = filters[col];
+        const placeholders = vals.map((_, vi) => `@F${ci}_${vi}`).join(', ');
+        vals.forEach((val, vi) => { req.input(`F${ci}_${vi}`, sql.NVarChar(400), val); });
+        return `COALESCE(LTRIM(RTRIM(CAST([${col}] AS NVARCHAR(400)))), '') IN (${placeholders})`;
+    });
+    return ` AND (${parts.join(' AND ')})`;
+};
 
 /**
  * Biểu thức SQL quy đổi 1 cột ngày dạng chuỗi về kiểu `date`.
@@ -291,13 +389,18 @@ const listStaging = (sourceKey) => async (req, res) => {
             ? ` AND (${allColumns.map((c) => `[${c}] LIKE @Search`).join(' OR ')})`
             : '';
 
+        // Bộ lọc đa cột kiểu Excel: ?filters={"Vendor":["Foxconn"],"Build":["MP"]}
+        const columnFilters = parseColumnFilters(req.query.filters, allColumns);
+
         // 1. Đếm tổng số dòng (theo bộ lọc) để phân trang
-        const countResult = await pool.request()
-            .input('Search', sql.NVarChar(255), `%${search}%`)
+        const countReq = pool.request()
+            .input('Search', sql.NVarChar(255), `%${search}%`);
+        const columnFilterSql = buildColumnFilterSql(columnFilters, countReq);
+        const countResult = await countReq
             .query(`
                 SELECT COUNT(*) AS TotalCount
                 FROM ${source.table}
-                WHERE 1 = 1${searchFilter};
+                WHERE 1 = 1${searchFilter}${columnFilterSql};
             `);
         const totalRows = countResult.recordset[0].TotalCount;
         const totalPages = Math.max(1, Math.ceil(totalRows / limit));
@@ -320,14 +423,16 @@ const listStaging = (sourceKey) => async (req, res) => {
 
         // 2. Lấy đúng 1 trang dữ liệu từ Database (OFFSET/FETCH)
         const colList = ['[StagingID]', ...allColumns.map((c) => `[${c}]`)].join(', ');
-        const dataResult = await pool.request()
+        const dataReq = pool.request()
             .input('Search', sql.NVarChar(255), `%${search}%`)
             .input('Offset', sql.Int, offset)
-            .input('Limit', sql.Int, limit)
+            .input('Limit', sql.Int, limit);
+        const dataFilterSql = buildColumnFilterSql(columnFilters, dataReq);
+        const dataResult = await dataReq
             .query(`
                 SELECT ${colList}
                 FROM ${source.table}
-                WHERE 1 = 1${searchFilter}
+                WHERE 1 = 1${searchFilter}${dataFilterSql}
                 ORDER BY ${orderBy}
                 OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
             `);
@@ -365,6 +470,60 @@ const listStaging = (sourceKey) => async (req, res) => {
                 : 'Nguồn dữ liệu không hợp lệ.',
             error: process.env.NODE_ENV === 'development' ? error.message : undefined,
         });
+    }
+};
+
+/**
+ * GET /api/warehouse/:source/distinct/:column — danh sách giá trị độc bản của 1 cột
+ * (kèm số dòng) để dựng menu Filter kiểu Excel: checkbox + search + Select All.
+ * Query: ?search= (lọc LIKE trên giá trị) & filters= (JSON bộ lọc các cột KHÁC đang active).
+ * Trả về tối đa 1000 giá trị, xếp theo số dòng giảm dần rồi A-Z.
+ */
+const distinctColumnValuesHandler = async (req, res) => {
+    try {
+        const pool = await poolPromise;
+        const source = await resolveSource(pool, req.params.source);
+        if (!source) return res.status(400).json({ success: false, message: 'Nguon du lieu khong hop le.' });
+        const customCols = await getCustomColumns(pool, req.params.source);
+        const seenCols = new Set();
+        const allColumns = [...source.columns, ...customCols.map((c) => c.ColumnName)].filter((c) => {
+            const key = String(c).toLowerCase();
+            if (seenCols.has(key)) return false;
+            seenCols.add(key);
+            return true;
+        });
+        const col = allColumns.find((c) => String(c).toLowerCase() === String(req.params.column || '').toLowerCase());
+        if (!col || !IDENT_RE.test(col)) {
+            return res.status(400).json({ success: false, message: 'Cot du lieu khong hop le.' });
+        }
+        // Áp dụng search text + bộ lọc các cột KHÁC (giữ nguyên UX Excel: list thu hẹp theo filter ngoài)
+        const search = String(req.query.search || '').trim();
+        const otherFilters = parseColumnFilters(req.query.filters, allColumns);
+        delete otherFilters[col];
+        const filterReq = pool.request()
+            .input('ValSearch', sql.NVarChar(255), `%${search}%`);
+        let filterSql = buildColumnFilterSql(otherFilters, filterReq);
+        if (search) {
+            filterSql += ` AND (COALESCE(LTRIM(RTRIM(CAST([${col}] AS NVARCHAR(400)))), '') LIKE @ValSearch)`;
+        }
+        const result = await filterReq.query(`
+            SELECT TOP 1000
+                COALESCE(LTRIM(RTRIM(CAST([${col}] AS NVARCHAR(400)))), '') AS value,
+                COUNT(*) AS count
+            FROM ${source.table}
+            WHERE 1 = 1${filterSql}
+            GROUP BY COALESCE(LTRIM(RTRIM(CAST([${col}] AS NVARCHAR(400)))), '')
+            ORDER BY COUNT(*) DESC, COALESCE(LTRIM(RTRIM(CAST([${col}] AS NVARCHAR(400)))), '') ASC;
+        `);
+        return res.json({
+            success: true,
+            source: req.params.source,
+            column: col,
+            values: result.recordset.map((r) => ({ value: r.value ?? '', count: r.count })),
+        });
+    } catch (error) {
+        console.error('Lỗi lấy giá trị độc bản:', error);
+        return res.status(500).json({ success: false, message: 'Không lấy được danh sách giá trị: ' + error.message });
     }
 };
 
@@ -522,14 +681,17 @@ const insertStagingRowHandler = async (req, res) => {
         const newId = result.recordset[0].NewStagingID;
 
         // ===== Nhật ký: ghi lại toàn bộ giá trị dòng mới =====
-        await writeAuditLogSafe(pool, {
+        // Ghi song song INSERT + CREATE để modal lịch sử bắt được bản ghi khởi tạo
+        // (trước đây bản ghi import/thêm mới không có log khởi tạo nên báo trống).
+        const createPayload = {
             tableName: auditTableName(source.table),
             recordId: String(newId),
-            actionType: 'INSERT',
             ...(await auditActor(pool, req.user)),
             changes: values,
             ipAddress: getClientIp(req),
-        });
+        };
+        await writeAuditLogSafe(pool, { ...createPayload, actionType: 'INSERT' });
+        await writeAuditLogSafe(pool, { ...createPayload, actionType: 'CREATE' });
 
         return res.status(201).json({ success: true, message: 'Đã thêm dòng mới.', StagingID: newId });
     } catch (error) {
@@ -748,7 +910,11 @@ const createSourceHandler = async (req, res) => {
             return res.status(400).json({ success: false, message: `templateKey khong hop le. Chon 1 trong: ${Object.keys(SHEET_TEMPLATES).join(', ')}` });
         }
         if (!tableName) {
-            tableName = 'Staging_' + rawKey.toUpperCase();
+            // Nhóm Lab (key tiền tố "lab_") -> mặc định bảng dbo.Lab_* cho đồng nhất
+            // với 13 bảng Lab có sẵn; sheet kho giữ quy ước dbo.Staging_*.
+            tableName = rawKey.startsWith('lab_')
+                ? 'Lab_' + rawKey.slice(4).toUpperCase()
+                : 'Staging_' + rawKey.toUpperCase();
         }
         tableName = tableName.replace(/^dbo\./i, '');
         if (!TABLE_NAME_RE.test(tableName)) {
@@ -791,7 +957,7 @@ const createSourceHandler = async (req, res) => {
     } catch (error) {
         console.error('Loi tao sheet moi:', error);
         if (error && error.number === 208) {
-            return res.status(500).json({ success: false, message: 'Chua co bang dbo.Staging_Sources. Hay chay file sql/add_staging_sources_registry.sql truoc.' });
+            return res.status(500).json({ success: false, message: 'Chua co bang dbo.Staging_Sources. Hay chay file sql/FACA_Warehouse_Setup.sql hoac sql/FACA_Lab_Master_Setup.sql truoc.' });
         }
         return res.status(500).json({ success: false, message: 'Khong tao duoc sheet moi: ' + error.message });
     }
@@ -905,6 +1071,34 @@ const bulkSaveHandler = async (req, res) => {
             changes: auditDetail,
             ipAddress: getClientIp(req),
         });
+
+        // Ghi thêm log IMPORT khởi tạo cho từng dòng mới (mode append/replace/sync):
+        // modal lịch sử StagingID đơn lẻ chỉ query record_id='176' nên không thấy log bulk '*'.
+        // Log IMPORT/row giúp bản ghi mới import có timeline khởi tạo ngay (Nhập từ Excel).
+        try {
+            const importedRows = Array.isArray(body.added)
+                ? body.added
+                : (Array.isArray(body.rows) && (mode === 'append' || mode === 'replace') ? body.rows : []);
+            const actor = await auditActor(pool, req.user);
+            const fileName = body.fileName || body.file_name || null;
+            for (const r of (importedRows || []).slice(0, 50)) {
+                const sid = r && (r.StagingID ?? r.stagingId ?? r.STAGINGID);
+                if (sid == null || String(sid).trim() === '') continue;
+                const rowData = { ...r };
+                delete rowData.StagingID; delete rowData.stagingId; delete rowData.STAGINGID;
+                delete rowData.__rid;
+                await writeAuditLogSafe(pool, {
+                    tableName: auditTableName(source.table),
+                    recordId: String(sid),
+                    actionType: 'IMPORT',
+                    ...actor,
+                    changes: { ...(fileName ? { _file: fileName } : {}), ...rowData },
+                    ipAddress: getClientIp(req),
+                });
+            }
+        } catch (importLogErr) {
+            console.warn('[bulk-save] Bỏ qua log IMPORT khởi tạo:', importLogErr.message);
+        }
 
         let message;
         if (mode === 'replace') {
@@ -1033,12 +1227,18 @@ const auditQueryFrom = (query = {}) => ({
 /**
  * GET /api/warehouse/audit-logs
  * Danh sách nhật ký (lọc + phân trang) kèm thống kê nhanh theo hành động.
+ * Khi lọc theo 1 bản ghi cụ thể (tableName + recordId): dùng getRecordHistory()
+ * để bắt thêm log BULK granular (record_id='*' nhưng changes_json chứa Row #id)
+ * và mọi biến thể tên bảng — modal Staging_SBN27 - ID 176 không còn rỗng.
  */
 const listAuditLogsHandler = async (req, res) => {
     try {
         const pool = await poolPromise;
         const q = auditQueryFrom(req.query);
-        const result = await listAuditLogs(pool, q);
+        const isRecordQuery = q.tableName && q.recordId != null && String(q.recordId).trim() !== '';
+        const result = isRecordQuery
+            ? await getRecordHistory(pool, q.tableName, q.recordId, q.limit)
+            : await listAuditLogs(pool, q);
         const summary = await getAuditSummary(pool, q);
         return res.json({ success: true, ...result, summary });
     } catch (error) {
@@ -1437,6 +1637,32 @@ SET IDENTITY_INSERT dbo.${tableName} OFF;`);
     }
 };
 
+/**
+ * DELETE /api/warehouse/audit-logs/:id
+ * Xóa 1 bản ghi nhật ký — CHỈ Admin (role_id=1), dùng để dọn log thừa (CREATE/IMPORT...)
+ * hoặc log lỗi. CHỈ xóa dòng log, KHÔNG đụng tới dữ liệu bảng staging.
+ */
+const deleteAuditLogHandler = async (req, res) => {
+    try {
+        const auditId = parseInt(req.params.id, 10);
+        if (!Number.isInteger(auditId) || auditId <= 0) {
+            return res.status(400).json({ success: false, message: 'Mã nhật ký không hợp lệ.' });
+        }
+        const pool = await poolPromise;
+        await ensureAuditLogsSchema(pool);
+        const result = await pool.request()
+            .input('AuditId', sql.BigInt, auditId)
+            .query(`DELETE FROM ${AUDIT_TABLE} WHERE audit_id = @AuditId;`);
+        if (!result.rowsAffected[0]) {
+            return res.status(404).json({ success: false, message: 'Không tìm thấy bản ghi nhật ký.' });
+        }
+        return res.json({ success: true, message: 'Đã xóa bản ghi nhật ký.', auditId });
+    } catch (error) {
+        console.error(`Lỗi xóa nhật ký #${req.params.id}:`, error);
+        return res.status(500).json({ success: false, message: 'Không xóa được nhật ký: ' + error.message });
+    }
+};
+
 const listStagingPsm27 = listStaging('psm27');
 const listStagingAtw = listStaging('atw');
 const listStagingReno27 = listStaging('reno27');
@@ -1486,4 +1712,6 @@ module.exports = {
     listAuditLogsHandler,
     listAuditTablesHandler,
     restoreAuditLogHandler,
+    deleteAuditLogHandler,
+    distinctColumnValuesHandler,
 };

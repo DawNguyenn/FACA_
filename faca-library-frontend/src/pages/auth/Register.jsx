@@ -38,6 +38,8 @@ const Register = () => {
             errors.email = t('register.emailRequired');
         } else if (!/\S+@\S+\.\S+/.test(email)) {
             errors.email = t('register.emailInvalid');
+        } else if (!/^[^\s@]+@lginnotek\.com$/i.test(email.trim())) {
+            errors.email = t('register.emailInternalOnly');
         }
 
         // Regex kiểm tra: Tối thiểu 8 ký tự, ít nhất 1 chữ hoa, 1 số và 1 ký tự đặc biệt
@@ -65,11 +67,14 @@ const Register = () => {
             return;
         }
 
+        // Chuẩn hóa email về chữ thường và chỉ chấp nhận email nội bộ @lginnotek.com
+        const normalizedEmail = email.trim().toLowerCase();
+
         setLoading(true);
 
         try {
             const res = await axios.post(`${API_URL}/auth/register`, {
-                email,
+                email: normalizedEmail,
                 password,
                 full_name: fullName,
                 department,
