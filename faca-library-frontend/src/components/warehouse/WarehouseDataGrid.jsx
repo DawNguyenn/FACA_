@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import { DataGrid, SelectColumn } from 'react-data-grid';
 import 'react-data-grid/lib/styles.css';
 import { Loader2, Plus, Trash2, Columns3, Save, RotateCcw, AlertTriangle, Keyboard, X, Search, Filter } from 'lucide-react';
@@ -6,12 +6,14 @@ import axios from 'axios';
 import { useToast } from '../common/ToastProvider';
 import { useQueryClient } from '@tanstack/react-query';
 import ColumnSortHeader from './ColumnSortHeader';
-import { NUMERIC_COLS, isDateColumn } from './warehouseConfig';
+import { isDateColumn, isNumericLikeColumn, naturalCollator, parseSortableNumber } from './warehouseConfig';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
-// Giới hạn số dòng nạp vào grid 1 lần (khớp MAX_ROWS của backend bulk-save)
-const GRID_MAX_ROWS = 5000;
+// Giới hạn số dòng nạp vào grid 1 lần (khớp GRID_MAX_ROWS của backend stagingDataController
+// và MAX_ROWS của bulk-save). React State giữ toàn bộ record In-Memory, DOM chỉ render
+// ~30 dòng viewport nhờ virtualization của react-data-grid.
+const GRID_MAX_ROWS = 20000;
 
 // Kiểu dữ liệu cho cột mới ('' = để backend tự quyết định NVARCHAR(255))
 const DATA_TYPES = [
@@ -32,6 +34,52 @@ const DATA_TYPES = [
 ];
 
 const COL_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * GridTextEditor — ô nhập cho Data Grid theo pattern UNCONTROLLED (state cục bộ):
+ * - Người dùng gõ -> giá trị nằm trong `useState` của editor, ô hiển thị cập nhật tức thì
+ *   KHÔNG cần grid re-render (mỗi keystroke không phải render lại bảng 10.000 dòng).
+ * - Vẫn bắn `onRowChange` mỗi keystroke để đồng bộ vào activePosition.row của react-data-grid,
+ *   nhờ đó MỌI đường commit (Enter / blur / click ra ngoài) đều lưu đúng ký tự cuối cùng.
+ * - Commit on blur/Enter; Escape để react-data-grid tự xử lý (đóng editor, bỏ thay đổi).
+ * - Dirty-tracking theo Cell Delta ({__rid, cột, giá trị mới}) vẫn nằm ở tầng cha
+ *   (originalRowsRef + computeDeltas) — editor này không tự ý đánh dấu dirty.
+ */
+function GridTextEditor({ row, column, onRowChange, onClose }) {
+    const [value, setValue] = useState(() => String(row[column.key] ?? ''));
+
+    const handleChange = (e) => {
+        const next = e.target.value;
+        setValue(next);
+        // Đồng bộ activePosition.row của RDG (không commit rows state — chỉ update bản nháp)
+        onRowChange({ ...row, [column.key]: next });
+    };
+
+    // Blur = commit không focus lại ô (tránh cướp focus khi user đang click sang ô khác)
+    const handleBlur = () => onClose(true, false);
+
+    const handleKeyDown = (e) => {
+        // Chặn bubble lên EditCell (RDG sẽ gọi onClose(true) với row cũ -> mất ký tự cuối)
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            e.stopPropagation();
+            onClose(true, false);
+        }
+        // Escape: để RDG xử lý (onClose() không commit)
+    };
+
+    return (
+        <input
+            autoFocus
+            type="text"
+            value={value}
+            onChange={handleChange}
+            onBlur={handleBlur}
+            onKeyDown={handleKeyDown}
+            style={{ width: '100%', height: '100%', padding: '0 8px', border: '2px solid #217346', fontSize: 13, outline: 'none' }}
+        />
+    );
+}
 
 /**
  * Chuẩn hoá giá trị từ API về chuỗi hiển thị trong ô.
@@ -98,6 +146,14 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
     const [filters, setFilters] = useState({});
     const originalRowsRef = useRef(new Map()); // __rid -> snapshot gốc (dùng để tính delta)
     const ridRef = useRef(1);
+
+    // ===== Tối ưu hiệu năng với ~10.000 dòng =====
+    // deferredSearch: ô tìm kiếm re-render NGAY (urgent), còn việc lọc 10.000 dòng chạy ở
+    // mức ưu tiên thấp hơn -> gõ phím không bị block bởi filter/sort nặng.
+    const deferredSearch = useDeferredValue(search);
+    // isSortPending: bấm sort/lọc -> chạy chuyển hướng (transition) non-blocking; bảng cũ
+    // vẫn hiển thị trong lúc sort, không đóng băng UI thread.
+    const [isSortPending, startSortTransition] = useTransition();
 
     // Giữ tham chiếu mới nhất của props/hàm ngoài để không trigger load lại dữ liệu
     const toastRef = useRef(toast);
@@ -187,29 +243,30 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
     // ===== Định nghĩa cột cho Data Grid =====
     // Handler sort cho header: set hướng tường minh (component ColumnSortHeader đã tính
     // toggle A→Z/Z→A và mặc định cột ngày = 'desc' — giống hệt bảng xem WarehouseRowsTable).
+    // Bọc trong startTransition: sort 10.000 dòng chạy non-blocking (UI thread không bị giữ).
     const handleSort = useCallback((col, dir) => {
-        setSort({ by: col, dir });
+        startSortTransition(() => setSort({ by: col, dir }));
     }, []);
 
     // ===== Lọc theo cột (kiểu Excel) — chỉ áp dụng trên dữ liệu đang nạp =====
     // values = null | undefined => bỏ lọc cột đó; mảng rỗng = không chọn giá trị nào (ẩn hết).
     const handleApplyFilter = useCallback((col, values) => {
-        setFilters((prev) => {
+        startSortTransition(() => setFilters((prev) => {
             const next = { ...prev };
             if (!values) delete next[col];
             else next[col] = values;
             return next;
-        });
+        }));
     }, []);
     const handleClearFilter = useCallback((col) => {
-        setFilters((prev) => {
+        startSortTransition(() => setFilters((prev) => {
             if (!(col in prev)) return prev;
             const next = { ...prev };
             delete next[col];
             return next;
-        });
+        }));
     }, []);
-    const clearAllFilters = useCallback(() => setFilters({}), []);
+    const clearAllFilters = useCallback(() => startSortTransition(() => setFilters({})), []);
 
     // Danh sách cột đang được lọc (bỏ qua cột đã bị xoá khỏi sheet sau khi lọc)
     const activeFilterCols = useMemo(
@@ -253,7 +310,8 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
             .map(([value, count]) => ({ value, count }))
             .sort((a, b) => (isDateColumn(column)
                 ? String(b.value).localeCompare(String(a.value), 'vi')
-                : String(a.value).localeCompare(String(b.value), 'vi', { numeric: true, sensitivity: 'base' })));
+                // naturalCollator dùng chung: sort A→Z thông minh ("2" < "10", "BC999" < "BC1045")
+                : naturalCollator.compare(String(a.value), String(b.value))));
     }, [rows, filters, activeFilterCols]);
 
     const gridColumns = useMemo(() => {
@@ -296,16 +354,8 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
                 // renderEditCell bắt buộc: react-data-grid chỉ mở editor khi cột có
                 // renderEditCell != null (xem isCellEditableUtil trong lib). Không có hàm
                 // này thì setActivePosition(true) / double-click đều không mở ô nhập.
-                renderEditCell: ({ row, column, onRowChange, onClose }) => (
-                    <input
-                        autoFocus
-                        type="text"
-                        value={row[column.key] ?? ''}
-                        onChange={(e) => onRowChange({ ...row, [column.key]: e.target.value })}
-                        onBlur={() => onClose(true, false)}
-                        style={{ width: '100%', height: '100%', padding: '0 8px', border: '2px solid #217346', fontSize: 13, outline: 'none' }}
-                    />
-                ),
+                // Editor theo pattern uncontrolled (state cục bộ) — không re-render grid mỗi keystroke.
+                renderEditCell: (props) => <GridTextEditor {...props} />,
                 renderHeaderCell: () => (
                     <div className="group flex w-full items-center justify-between gap-1" title={`${c.name}${c.dataType ? ` • ${c.dataType}` : ''}`}>
                         {/* Sort + Filter & Sort (popover kiểu Excel) dùng chung component
@@ -346,9 +396,11 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
 
     // ===== Lọc hiển thị theo từ khóa tìm kiếm + BỘ LỌC THEO CỘT + SẮP XẾP (client-side) =====
     // CHỈ lọc/sắp xếp những dòng đang HIỂN THỊ; state `rows` (dữ liệu gốc để lưu) giữ nguyên.
+    // Toàn bộ chạy trong useMemo + deferredSearch (gõ phím không block) và chỉ tính lại khi
+    // rows/columns/search/sort/filters đổi identity.
     const visibleRows = useMemo(() => {
-        // 1) Lọc theo từ khóa tìm kiếm (như cũ)
-        const q = search.trim().toLowerCase();
+        // 1) Lọc theo từ khóa tìm kiếm (dùng deferredSearch để gõ mượt trên 10.000 dòng)
+        const q = deferredSearch.trim().toLowerCase();
         let filtered = q
             ? rows.filter((row) => columns.some((c) => String(row[c.name] ?? '').toLowerCase().includes(q)))
             : rows;
@@ -366,26 +418,30 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
         if (!sort.by) return filtered;
         const col = sort.by;
         const dirMul = sort.dir === 'desc' ? -1 : 1;
-        const isNumeric = NUMERIC_COLS.has(col);
+        // Cột kiểu số (NUMERIC_COLS của Warehouse + STT/*_Qty/*_SL... của Lab) -> so sánh
+        // theo NUMBER: "1" < "2" < "10" thay vì "1" < "10" < "2" (bug sort chuỗi STT).
+        const numeric = isNumericLikeColumn(col);
 
         return [...filtered].sort((a, b) => {
-            if (isNumeric) {
-                const an = Number(String(a[col] ?? '').replace(/[.,\s]/g, ''));
-                const bn = Number(String(b[col] ?? '').replace(/[.,\s]/g, ''));
-                const aEmpty = String(a[col] ?? '').trim() === '' || Number.isNaN(an);
-                const bEmpty = String(b[col] ?? '').trim() === '' || Number.isNaN(bn);
-                if (aEmpty && bEmpty) return 0;
-                // Ô trống / không phải số luôn nằm CUỐI bảng, bất kể hướng sort
-                if (aEmpty) return 1;
-                if (bEmpty) return -1;
-                return (an - bn) * dirMul;
-            }
-            // Ngày (ISO 'yyyy-MM-dd...') so sánh chuỗi đúng thứ tự; chuỗi còn lại so locale vi-VN
             const as = String(a[col] ?? '').trim();
             const bs = String(b[col] ?? '').trim();
-            return as.localeCompare(bs, 'vi', { numeric: true, sensitivity: 'base' }) * dirMul;
+            // Ô trống luôn xuống CUỐI bảng bất kể hướng sort
+            if (!as && !bs) return 0;
+            if (!as) return 1;
+            if (!bs) return -1;
+            if (numeric) {
+                const an = parseSortableNumber(as);
+                const bn = parseSortableNumber(bs);
+                if (an !== null && bn !== null) return (an - bn) * dirMul;
+                // Một bên không phải số -> đẩy xuống cuối (nhất quán với ô trống)
+                if (an !== null) return -1;
+                if (bn !== null) return 1;
+            }
+            // Ngày (ISO 'yyyy-MM-dd...') so sánh chuỗi đúng thứ tự; chuỗi còn lại
+            // naturalCollator dùng chung: "2" < "10", "BC999" < "BC1045" (natural sort order)
+            return naturalCollator.compare(as, bs) * dirMul;
         });
-    }, [rows, columns, search, sort, filters, activeFilterCols]);
+    }, [rows, columns, deferredSearch, sort, filters, activeFilterCols]);
 
     // Báo số liệu (tổng dòng tải về / dòng đang hiển thị / số cột / trạng thái) cho trang cha
     useEffect(() => {
@@ -776,20 +832,27 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
                     </p>
                 </div>
             ) : (
-                <DataGrid
-                    className="rdg-light rounded-xl"
-                    columns={gridColumns}
-                    rows={visibleRows}
-                    rowKeyGetter={(row) => row.__rid}
-                    onRowsChange={handleRowsChange}
-                    onCellClick={handleCellClick}
-                    selectedRows={selectedRows}
-                    onSelectedRowsChange={setSelectedRows}
-                    rowHeight={32}
-                    headerRowHeight={34}
-                    enableVirtualization={rows.length < 2000}
-                    style={{ blockSize: '55vh', '--rdg-font-size': '12.5px' }}
-                />
+                <div className={isSortPending ? 'opacity-70 transition-opacity' : 'transition-opacity'}>
+                    <DataGrid
+                        className="rdg-light rounded-xl"
+                        columns={gridColumns}
+                        rows={visibleRows}
+                        rowKeyGetter={(row) => row.__rid}
+                        onRowsChange={handleRowsChange}
+                        onCellClick={handleCellClick}
+                        selectedRows={selectedRows}
+                        onSelectedRowsChange={setSelectedRows}
+                        rowHeight={32}
+                        headerRowHeight={34}
+                        // Virtualization LUÔN BẬT (mặc định của react-data-grid): chỉ ~30 dòng
+                        // viewport + overscan được render vào DOM. Trước đây code tắt nó khi
+                        // >= 2000 dòng (enableVirtualization={rows.length < 2000}) -> 5.000-10.000
+                        // dòng x 20 cột (~100k node) mount hết vào DOM, đây là NGUYÊN NHÂN CHÍNH
+                        // gây lag. Giữ toàn bộ record trong React State nhưng DOM luôn nhẹ.
+                        enableVirtualization
+                        style={{ blockSize: '55vh', '--rdg-font-size': '12.5px' }}
+                    />
+                </div>
             )}
 
             <p className="mt-2 text-[11px] text-slate-500">

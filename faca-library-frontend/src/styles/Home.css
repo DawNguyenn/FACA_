@@ -111,6 +111,13 @@
         linear-gradient(135deg, #10231d 0%, #0f172a 100%);
 }
 
+.home-hero-bg--leftover {
+    background:
+        radial-gradient(420px 220px at 82% 20%, rgba(16,185,129,0.22), transparent 70%),
+        radial-gradient(360px 200px at 12% 85%, rgba(192,0,0,0.12), transparent 70%),
+        linear-gradient(135deg, #0f172a 0%, #0a0f1a 100%);
+}
+
 .home-hero-grid-overlay {
     position: absolute;
     inset: 0;
@@ -337,6 +344,12 @@
     border-top: 1px solid rgba(255, 255, 255, 0.12);
 }
 
+@media (min-width: 1025px) {
+    .home-stats {
+        grid-template-columns: repeat(4, 1fr);
+    }
+}
+
 .home-stat-item {
     display: flex;
     align-items: center;
@@ -389,8 +402,21 @@
 
 .home-features-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
+    grid-auto-rows: minmax(300px, auto);
     gap: 1.25rem;
+}
+
+@media (min-width: 768px) {
+    .home-features-grid {
+        grid-template-columns: repeat(2, 1fr);
+    }
+}
+
+@media (min-width: 1025px) {
+    .home-features-grid {
+        grid-template-columns: repeat(4, 1fr);
+    }
 }
 
 .home-feature-card {
@@ -405,6 +431,8 @@
     text-decoration: none;
     color: inherit;
     transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
+    /* Equal height cards via grid rows */
+    margin: 0;
 }
 
 .home-feature-card:hover {

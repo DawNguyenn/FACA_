@@ -2,11 +2,11 @@ import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { History, RefreshCw, Filter, X, Plus, Pencil, Trash2, Save, RotateCcw } from 'lucide-react';
 import useAuditLogs from '../hooks/useAuditLogs';
-import AuditLogTable from '../components/warehouse/AuditLogTable';
+import AuditLogTable from '../components/Audit/AuditLogTable';
 import RestoreConfirmModal from '../components/warehouse/RestoreConfirmModal';
 import DeleteLogModal from '../components/warehouse/DeleteLogModal';
 import WarehousePagination from '../components/warehouse/WarehousePagination';
-import { ACTION_OPTIONS } from '../components/warehouse/auditConfig';
+import { ACTION_OPTIONS } from '../components/Audit/auditConfig';
 import { isAdmin } from '../services/authUtils';
 
 const PAGE_LIMIT = 20;

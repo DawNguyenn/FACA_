@@ -5,7 +5,6 @@ import vi from './vi';
 import en from './en';
 import ko from './ko';
 
-// Danh sách ngôn ngữ được hỗ trợ (đồng bộ với backend & cột language trong DB)
 export const LANGUAGES = [
     { code: 'vi', flag: '🇻🇳', label: 'Tiếng Việt' },
     { code: 'en', flag: '🇬🇧', label: 'English' },
@@ -13,7 +12,6 @@ export const LANGUAGES = [
 ];
 
 i18n
-    // Ưu tiên ngôn ngữ đã lưu trong localStorage ('language' do trang Profile quản lý)
     .use(LanguageDetector)
     .use(initReactI18next)
     .init({
@@ -30,12 +28,8 @@ i18n
             caches: ['localStorage'],
         },
         interpolation: { escapeValue: false },
-        // Fallback an toàn cho các phần dùng dictionary thủ công
         returnNull: false,
         returnEmptyString: false,
-        // Lưu ý: key i18n là định danh (vd auth.save) chứ không phải văn bản
-        // tự nhiên nên KHÔNG auto-dịch key. Các chuỗi văn bản chưa khai báo
-        // sẽ được DOM Translator + useSmartTranslate tự động dịch (hybrid).
         parseMissingKeyHandler: (key) => key,
     });
 

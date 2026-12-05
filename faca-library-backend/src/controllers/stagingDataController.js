@@ -9,8 +9,10 @@ const {
     AUDIT_TABLE, ensureAuditLogsSchema,
 } = require('../services/auditLogService');
 
-// Số dòng tối đa nạp 1 lần cho Data Grid nhập liệu (?all=1)
-const GRID_MAX_ROWS = 5000;
+// Số dòng tối đa nạp 1 lần cho Data Grid nhập liệu (?all=1).
+// Nâng từ 5000 -> 20000 để khớp bài toán ~10.000 dòng x 18+ cột (Lab/Warehouse):
+// frontend giữ toàn bộ record trong React State, DOM chỉ render viewport nhờ virtualization.
+const GRID_MAX_ROWS = 20000;
 
 // 8 bảng dự án NPI dùng chung bộ cột (SBN27, CLO27, SC_A_27, PDX27,
 // PSM27, ATW, RENO27, CHS)
@@ -330,16 +332,46 @@ const sqlDateValue = (col) => {
     return `COALESCE(TRY_CONVERT(date, ${v}, 23), TRY_CONVERT(date, ${v}, 101), TRY_CONVERT(date, ${v}, 103), TRY_CONVERT(date, ${v}))`;
 };
 
+// ===== Sort đúng kiểu dữ liệu cho cột SỐ và cột MÃ (fix bug "1, 10, 100, 2") =====
+// Cột kiểu số theo TÊN (khớp với NUMERIC_COLS phía frontend + cột Lab STT/Error_No):
+// STT, STT_pack, Dem_SL, So_pack, RnD, *_Qty, *_SL, *_Ton, *_pack...
+const NUMERIC_SORT_RE = /^(?:STT(?:_pack)?|Error_No|Dem_SL|So_pack|RnD|Tong_ton|Tong_Qty_Ton|Qty_Ton_Kho|Ton_Kho|Qty(?:_Xuat_Hang)?|Shipment_Qty|Pack_Qty|Xuat_\d+_Qty)$|_(?:Qty|SL|pack|Ton)$/i;
+/** Cột kiểu số (sort theo giá trị NUMBER, không so chuỗi NVARCHAR) */
+const isNumericSortCol = (col) => NUMERIC_SORT_RE.test(String(col));
+
+// Cột mã định danh dạng "tiền tố chữ + số" (BC75611438, VCM-1045, LOT-99...):
+// so sánh thuần chuỗi sẽ ra "BC1045" < "BC999" -> sai thứ tự tự nhiên.
+// Match: Barcode, *_ID (VCM_ID, Lot_ID, NO_ID...), *_No (Error_No đã bắt ở numeric), Lot...
+const ID_SORT_RE = /^(?:Barcode|Lot_ID|LotNo|Bill)$|_ID$|^ID$/i;
+/** Cột mã định danh (sort Natural Order xấp xỉ: LEN trước, rồi chuỗi) */
+const isIdSortCol = (col) => ID_SORT_RE.test(String(col));
+
 /**
  * Mệnh đề ORDER BY của 1 cột (tên cột đã qua whitelist).
  * - Cột ngày: dòng trống/không phải ngày luôn xếp CUỐI; phần còn lại so sánh theo GIÁ TRỊ NGÀY
  *   -> DESC = ngày mới nhất lên đầu đúng như mong đợi.
+ * - Cột số (STT, *_Qty...): so sánh theo NUMBER qua TRY_CONVERT (NULL an toàn) ->
+ *   fix bug STT sắp xếp "1, 10, 100, 2" do so chuỗi NVARCHAR.
+ * - Cột mã (Barcode, *_ID...): Natural Order xấp xỉ bằng LEN rồi chuỗi ->
+ *   fix "BC1045" đứng trước "BC999".
  * - Cột khác: so sánh chuỗi như cũ.
  */
 const orderTermsFor = (col, dir) => {
-    if (!isDateCol(col)) return `[${col}] ${dir}`;
-    const dv = sqlDateValue(col);
-    return `CASE WHEN ${dv} IS NULL THEN 1 ELSE 0 END, ${dv} ${dir}, [${col}] ${dir}`;
+    if (isDateCol(col)) {
+        const dv = sqlDateValue(col);
+        return `CASE WHEN ${dv} IS NULL THEN 1 ELSE 0 END, ${dv} ${dir}, [${col}] ${dir}`;
+    }
+    const trimmed = `NULLIF(LTRIM(RTRIM(CAST([${col}] AS NVARCHAR(255)))), '')`;
+    if (isNumericSortCol(col)) {
+        const num = `TRY_CONVERT(FLOAT, ${trimmed})`;
+        // NULL (rỗng / không phải số) luôn xếp CUỐI bất kể hướng sort
+        return `CASE WHEN ${num} IS NULL THEN 1 ELSE 0 END, ${num} ${dir}, [${col}] ${dir}`;
+    }
+    if (isIdSortCol(col)) {
+        // Natural Order xấp xỉ: cùng tiền tố thì chuỗi NGẮN hơn (số nhỏ hơn) đứng trước.
+        return `CASE WHEN ${trimmed} IS NULL THEN 1 ELSE 0 END, LEN(${trimmed}) ${dir}, ${trimmed} ${dir}`;
+    }
+    return `[${col}] ${dir}`;
 };
 
 /**

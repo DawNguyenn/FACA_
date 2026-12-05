@@ -19,46 +19,34 @@ const {
 const IMPORT_ROLES = [1, 4];
 
 // GET /api/inventory
-//  List inventory lots (backing the frontend ['inventoryList'] query)
-//  — mọi user đã đăng nhập đều được xem
 router.get('/', authMiddleware, getInventoryLots);
 
 // POST /api/inventory/import
-//  Upload an Excel file → 202 Accepted immediately, background processing
-//  — chỉ Admin / Warehouse được phép import
 router.post(
     '/import',
     authMiddleware,
     requireRoles(IMPORT_ROLES),
-    upload.single('file'),
     (req, res, next) => {
-        // Custom error handler for multer upload errors
-        // (e.g. file too large, unsupported type)
-        if (req instanceof Error) {
-            return res.status(400).json({
-                success: false,
-                message: req.message || 'Lỗi tải lên tệp.',
-            });
-        }
-        next();
+        upload.single('file')(req, res, (err) => {
+            if (err) {
+                const isSizeLimit = err.code === 'LIMIT_FILE_SIZE';
+                return res.status(400).json({
+                    success: false,
+                    message: isSizeLimit
+                        ? 'Tệp vượt quá giới hạn dung lượng cho phép (tối đa 50MB).'
+                        : err.message || 'Lỗi tải lên tệp.',
+                });
+            }
+            next();
+        });
     },
     importInventory
 );
 
 // GET /api/inventory/import/:importId/status
-//  Poll for import completion (PENDING → SUCCESS / PARTIAL / FAILED)
-router.get(
-    '/import/:importId/status',
-    authMiddleware,
-    getImportStatus
-);
+router.get('/import/:importId/status', authMiddleware, getImportStatus);
 
 // GET /api/inventory/import/:importId/errors
-//  Retrieve failed-row diagnostics from staging
-router.get(
-    '/import/:importId/errors',
-    authMiddleware,
-    getImportErrors
-);
+router.get('/import/:importId/errors', authMiddleware, getImportErrors);
 
 module.exports = router;

@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Eye, Table2, AlertTriangle, Search } from 'lucide-react';
 import { getPaginatedInventory } from '../services/inventoryService';
 import Skeleton from '../components/common/Skeleton';
 import WarehousePagination from '../components/warehouse/WarehousePagination';
 import RecordDetailModal from '../components/warehouse/RecordDetailModal';
+import '../styles/InventoryTransactionsPage.css';
 
 export default function InventoryLotsPage() {
   const [page, setPage] = useState(1);
@@ -14,33 +15,31 @@ export default function InventoryLotsPage() {
   const limit = 50;
 
   // Phân trang phía server: /api/inventory/list?page&limit&search
-  // Debounce search 400ms để không gọi API mỗi lần gõ phím
-  React.useEffect(() => {
-    const t = setTimeout(() => {
+  // Debounce search 400ms để tránh gọi API liên tục khi gõ
+  useEffect(() => {
+    const timer = setTimeout(() => {
       setSearch(searchInput.trim());
       setPage(1);
     }, 400);
-    return () => clearTimeout(t);
+    return () => clearTimeout(timer);
   }, [searchInput]);
 
-  // Truyền tham số phân trang & search vào React Query
   const { data, isLoading, isError } = useQuery({
     queryKey: ['inventoryList', page, search],
     queryFn: () => getPaginatedInventory({ page, limit, search }),
-    keepPreviousData: true,
+    placeholderData: (previousData) => previousData,
     staleTime: 30_000,
   });
 
-  // Backend trả { success, data: lots[], pagination: { currentPage, totalPages, totalRows, limit } }
   const inventoryLots = data?.data ?? [];
   const pagination = data?.pagination ?? {};
   const totalPages = pagination.totalPages ?? 1;
-  const totalRows = pagination.totalRows ?? inventoryLots.length;
+  const totalRows = pagination.totalRows ?? pagination.totalCount ?? inventoryLots.length;
 
   const formatDate = (value) => {
     if (!value) return '-';
     const d = new Date(value);
-    return isNaN(d.getTime()) ? value : d.toLocaleDateString('vi-VN');
+    return Number.isNaN(d.getTime()) ? value : d.toLocaleDateString('vi-VN');
   };
 
   return (
@@ -75,18 +74,29 @@ export default function InventoryLotsPage() {
       {/* Bảng dữ liệu */}
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         {isLoading ? (
-          /* Skeleton bảng khi đang tải (thay cho spinner) */
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-sm">
               <thead>
                 <tr className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                  {['Lot Code', 'Dự án / Build', 'Vật liệu', 'Ngày nhận', 'Nhập', 'Lỗi IQA', 'Tồn kho', 'DRI'].map((h) => (
-                    <th key={h} className="px-4 py-3 font-semibold">{h}</th>
+                  {[
+                    'Lot Code',
+                    'Dự án / Build',
+                    'Vật liệu',
+                    'Ngày nhận',
+                    'Nhập',
+                    'Lỗi IQA',
+                    'Tồn kho',
+                    'DRI',
+                    'Chi tiết',
+                  ].map((h) => (
+                    <th key={h} className="px-4 py-3 font-semibold">
+                      {h}
+                    </th>
                   ))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                <Skeleton variant="table-row" rows={6} cols={8} />
+                <Skeleton variant="table-row" rows={6} cols={9} />
               </tbody>
             </table>
           </div>
@@ -176,7 +186,7 @@ export default function InventoryLotsPage() {
         )}
       </div>
 
-      {/* Thanh phân trang: Trang 1/6 • Tổng số: 278 bản ghi • 50 dòng/trang */}
+      {/* Thanh phân trang */}
       <WarehousePagination
         page={page}
         totalPages={totalPages}
@@ -186,7 +196,7 @@ export default function InventoryLotsPage() {
         onPageChange={setPage}
       />
 
-      {/* Modal chi tiết bản ghi: render TOÀN BỘ trường/cột, cuộn max-h-[70vh] */}
+      {/* Modal chi tiết bản ghi */}
       {detailLot && (
         <RecordDetailModal
           record={detailLot}

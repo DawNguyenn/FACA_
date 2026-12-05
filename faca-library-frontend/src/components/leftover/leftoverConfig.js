@@ -24,6 +24,27 @@ export const isLeftoverSource = (key) =>
 /** Nhãn cột: "Part_Number" -> "Part Number" (Leftover chưa có từ điển cột riêng). */
 export const leftoverColumnLabel = (name) => String(name || '').replace(/_/g, ' ');
 
+// Template dự phòng riêng cho modal "Tạo sheet Leftover mới" của trang Quản lý Leftover
+export const LEFTOVER_FALLBACK_TEMPLATES = [
+    { value: 'leftover', label: 'leftover — Sheet Leftover (cấu trúc chuẩn)' },
+    { value: 'blank', label: 'blank — Bảng trống' },
+];
+
+// Fallback dùng khi backend chưa trả templates: định dạng object như API
+// (LeftoverNewModal đọc Object.entries(templates) -> {key: {description, columnCount}}).
+export const LEFTOVER_FALLBACK_TEMPLATES_MAP = {
+    leftover: {
+        description: 'Sheet Leftover (cấu trúc chuẩn)',
+        columnCount: 18,
+        orderBy: 'StagingID DESC',
+    },
+    blank: {
+        description: 'Bảng trống',
+        columnCount: 0,
+        orderBy: 'StagingID DESC',
+    },
+};
+
 // SourceKey hệ thống của Leftover — khóa cố định, không cho xoá nhầm.
 export const LEFTOVER_SYSTEM_KEYS = new Set(LEFTOVER_FALLBACK_SOURCES.map((s) => s.key));
 
@@ -33,5 +54,7 @@ export const LEFTOVER_SYSTEM_KEYS = new Set(LEFTOVER_FALLBACK_SOURCES.map((s) =>
 export const normalizeLeftoverKey = (raw) => {
     const cleaned = String(raw || '').toLowerCase().replace(/[^a-z0-9_]/g, '');
     if (!cleaned) return '';
-    return cleaned.startsWith(LEFTOVER_KEY_PREFIX) ? cleaned : `${LEFTOVER_KEY_PREFIX}_${cleaned}`;
+    return cleaned.startsWith(`${LEFTOVER_KEY_PREFIX}_`)
+        ? cleaned
+        : `${LEFTOVER_KEY_PREFIX}_${cleaned.replace(/^leftover_?/, '')}`;
 };

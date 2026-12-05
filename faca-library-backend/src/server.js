@@ -3,7 +3,7 @@ const cors = require('cors');
 const path = require('path');
 require('dotenv').config();
 
-const { poolPromise } = require('./config/db');
+const { poolPromise, ensureInventoryLotsSchema, ensureInventoryTransactionsSchema, ensureNPISchema, ensureNpiMaterialRequestLogsSchema } = require('./config/db');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -13,8 +13,9 @@ const PORT = process.env.PORT || 5000;
 // ==========================================
 app.use(cors());
 // Body JSON lớn hơn mặc định (100kb) vì Data Grid nhập liệu gửi cả sheet (columns + rows) 1 lần.
-app.use(express.json({ limit: '25mb' }));
-app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+// Nâng 25mb -> 64mb: sheet ~10.000 dòng x 18+ cột (payload replace/append đầy đủ) có thể vượt 25mb.
+app.use(express.json({ limit: '64mb' }));
+app.use(express.urlencoded({ extended: true, limit: '64mb' }));
 
 // Serve ảnh đã upload (avatar...) dưới dạng file tĩnh
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
@@ -29,6 +30,7 @@ const issueRoutes = require('./routes/issueRoutes');
 const authRoutes = require('./routes/authRoutes');
 const userRoutes = require('./routes/userRoutes');
 const adminRoutes = require('./routes/adminRoutes');
+const pickingRequestRoutes = require('./routes/pickingRequestRoutes');
 const uploadRoutes = require('./routes/uploadRoutes');
 const roleRequestRoutes = require('./routes/roleRequestRoutes');
 const inventoryImportRoutes = require('./routes/inventoryImportRoutes');
@@ -37,6 +39,8 @@ const inventoryDataRoutes = require('./routes/warehouseDataRoutes');
 const reportRoutes = require('./routes/reportRoutes');
 const dashboardRoutes = require('./routes/dashboardRoutes');
 const slideRoutes = require('./routes/slideRoutes');
+const npiRequestRoutes = require('./routes/npiRequestRoutes');
+
 
 app.use('/api/issues', issueRoutes);
 app.use('/api/auth', authRoutes);
@@ -44,6 +48,9 @@ app.use('/api/users', userRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/role-requests', roleRequestRoutes);
+app.use('/api/warehouse', pickingRequestRoutes);
+app.use('/api/npi-requests', npiRequestRoutes);
+
 
 // Thư viện báo cáo lỗi PowerPoint (quét file .pptx từ thư mục OneDrive local)
 app.use('/api/reports', reportRoutes);
@@ -150,6 +157,22 @@ async function ensureAuditLogs() {
     }
 }
 ensureAuditLogs();
+
+/**
+ * Kho & NPI schema: InventoryLots (cột R&D), InventoryTransactions (nhật ký)
+ * và các bảng NPI Material Requests. Tự khởi tạo idempotent khi server chạy.
+ */
+async function ensureWarehouseAndNPISchema() {
+    try {
+        await ensureInventoryLotsSchema();
+        await ensureInventoryTransactionsSchema();
+        await ensureNPISchema();
+        await ensureNpiMaterialRequestLogsSchema();
+    } catch (error) {
+        console.warn('⚠️  Bỏ qua kiểm tra schema kho/NPI:', error.message);
+    }
+}
+ensureWarehouseAndNPISchema();
 
 
 // Cron quét chỉ mục slide .pptx tự động (mặc định 15 phút/lần, đổi qua SLIDE_CRON).

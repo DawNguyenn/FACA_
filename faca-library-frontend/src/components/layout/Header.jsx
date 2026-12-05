@@ -4,10 +4,11 @@ import { useTranslation } from 'react-i18next';
 import {
     Cpu, FileText, Package, LayoutDashboard, LogOut, LogIn, UserCircle, User,
     Menu, X, ShieldCheck, Search, Loader, ChevronDown, Languages,
-    KeyRound, Pencil, History, Layers
+    KeyRound, Pencil, History, Layers, ArrowDownToLine, ArrowUpFromLine, ClipboardCheck,
+    ClipboardList, CheckSquare, ArrowLeftRight, FlaskConical
 } from 'lucide-react';
 import axios from 'axios';
-import { canEditWarehouseUser } from '../../services/authUtils';
+import { canEditWarehouseUser, getUserRoleId, ROLE_ID } from '../../services/authUtils';
 import { LANGUAGES } from '../../i18n';
 import '../../styles/Header.css';
 
@@ -17,11 +18,11 @@ const Header = () => {
     const location = useLocation();
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const [isProfileOpen, setIsProfileOpen] = useState(false);
-    const [openDropdown, setOpenDropdown] = useState(null); 
+    const [openDropdown, setOpenDropdown] = useState(null);
+    const [activeWarehouseSubgroup, setActiveWarehouseSubgroup] = useState(null);
     const [searchQuery, setSearchQuery] = useState('');
     const [pendingRequests, setPendingRequests] = useState(0);
 
-    // Đổi ngôn ngữ nhanh ngay trong User Dropdown Menu (đồng bộ Profile/localStorage/DB)
     const handleQuickLanguage = (code) => {
         if (code && code !== i18n.language) i18n.changeLanguage(code);
         if (code) {
@@ -30,13 +31,11 @@ const Header = () => {
         }
     };
 
-    // Thông tin người dùng lấy từ Backend API
     const [user, setUser] = useState(null);
     const [loading, setLoading] = useState(true);
 
     const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
-    // Gọi API lấy thông tin cá nhân
     useEffect(() => {
         const fetchUser = async () => {
             const token = localStorage.getItem('token');
@@ -57,7 +56,6 @@ const Header = () => {
                 }
             } catch (err) {
                 console.error('Không thể xác thực token qua API:', err);
-
                 const cachedUser = localStorage.getItem('user');
                 if (cachedUser) {
                     try {
@@ -75,13 +73,11 @@ const Header = () => {
 
         fetchUser();
 
-        // Lắng nghe sự kiện cập nhật user (từ trang Profile) để refresh ngay lập tức
         const handleUserUpdated = () => fetchUser();
         window.addEventListener('user:updated', handleUserUpdated);
         return () => window.removeEventListener('user:updated', handleUserUpdated);
     }, [API_URL]);
 
-    // Quản trị: Đếm số lượng yêu cầu cấp quyền đang chờ duyệt (pending)
     useEffect(() => {
         const loadPendingCount = async () => {
             const token = localStorage.getItem('token');
@@ -101,7 +97,6 @@ const Header = () => {
         return () => window.removeEventListener('user:updated', onUserUpdated);
     }, [API_URL]);
 
-    // Kiểm tra quyền Admin
     const isAdmin =
         user &&
         (user.RoleId === 1 ||
@@ -111,10 +106,10 @@ const Header = () => {
             user.role === 'admin');
 
     const avatarUrl = user ? (user.avatar_url || user.AvatarUrl || user.avatarUrl) : null;
-
-    // Quyền chỉnh sửa kho (Admin & Warehouse): dùng để hiện/ẩn mục "Edit Warehouse".
-    // Các vai trò khác (User, Staff, Engineer, QA...) KHÔNG thấy mục này.
     const canEditWh = canEditWarehouseUser(user);
+    // Chỉ ADMIN được vào trang duyệt phiếu NPI (R&D PM Confirm)
+    const canConfirmPm =
+        user && getUserRoleId(user) === ROLE_ID.ADMIN;
 
     const handleLogout = () => {
         localStorage.removeItem('token');
@@ -130,33 +125,66 @@ const Header = () => {
         }
     };
 
-    // Danh mục con menu sổ xuống
+    // Cấu trúc nhóm cho "Kho & Vật tư" theo sơ đồ: Kho / Lab / LeftOver
+    const warehouseGroups = [
+        {
+            key: 'kho',
+            title: 'Kho',
+            icon: Package,
+            items: [
+                { label: 'Quản lý kho', to: '/warehouse', icon: Package },
+                ...(canEditWh
+                    ? [{ label: 'Chỉnh sửa dữ liệu kho', to: '/warehouse/edit', icon: Pencil }]
+                    : []),
+                { label: 'Yêu cầu cấp liệu', to: '/warehouse/material-issuance', icon: ArrowUpFromLine },
+                ...(canConfirmPm
+                    ? [{ label: 'Duyệt phiếu NPI', to: '/npi/pm-confirm', icon: ClipboardCheck }]
+                    : []),
+                      ...(canEditWh
+                    ? [{ label: 'Xuất kho NPI ', to: '/npi/warehouse-confirm', icon: Package }]
+                    : []),
+                ...(canEditWh
+                    ? [{ label: 'Lịch sử cấp liệu', to: '/warehouse/stocktake', icon: ClipboardCheck }]
+                    : []),
+                { label: 'Tồn kho', to: '/warehouse/inventory-lots', icon: Layers },
+            ],
+        },
+        {
+            key: 'lab',
+            title: 'Lab',
+            icon: FlaskConical,
+            items: [
+                { label: 'Quản lý lab', to: '/lab-view', icon: FlaskConical },
+                ...(canEditWh
+                    ? [{ label: 'Chỉnh sửa dữ liệu lab', to: '/lab-management', icon: Pencil }]
+                    : []),
+                { label: 'Yêu cầu nhặt mẫu Lab', to: '/warehouse/picking-request', icon: ClipboardList },
+                ...(canEditWh
+                    ? [{ label: t('header.labInbound'), to: '/warehouse/inbound', icon: ArrowDownToLine }]
+                    : []),
+                ...(canEditWh
+                    ? [{ label: 'Quản lý nhặt hàng Lab', to: '/lab-picking-manager', icon: CheckSquare }]
+                    : []),
+                { label: 'Lịch sử xuất nhập Lab', to: '/warehouse/transactions', icon: ArrowLeftRight },
+            ],
+        },
+        {
+            key: 'leftover',
+            title: 'LeftOver',
+            icon: Layers,
+            items: [
+                { label: 'Quản lý LeftOver', to: '/leftover-view', icon: Package },
+                ...(canEditWh
+                    ? [{ label: 'Chỉnh sửa LeftOver', to: '/leftover-management', icon: Pencil }]
+                    : []),
+            ],
+        },
+    ];
+
     const dropdownItems = {
-        // Quản lý Lỗi: thư viện báo cáo FACA + tìm kiếm nội dung bên trong từng slide
         issues: [
             { label: t('header.facaReports'), to: '/issues/reports', icon: FileText },
             { label: t('header.slideSearch'), to: '/search', icon: Search },
-        ],
-        warehouse: [
-            { label: t('header.warehouseExcel'), to: '/warehouse', icon: Package },
-            // Edit Warehouse — RBAC: chỉ Admin (role 1) & Warehouse (role 4); các role khác ẩn hẳn khỏi dropdown
-            ...(canEditWh
-                ? [{ label: t('header.editWarehouse'), to: '/warehouse/edit', icon: Pencil }]
-                : []),
-            // Quản lý Lab (chỉ xem) — mọi role đăng nhập đều thấy
-            { label: t('header.labView'), to: '/lab-view', icon: Package },
-            // Chỉnh sửa dữ liệu Lab — 13 sheet Lab (CHS Y26 ... PDX thừa), dùng chung quyền Edit Warehouse
-            ...(canEditWh
-                ? [{ label: t('header.labManagement'), to: '/lab-management', icon: Pencil }]
-                : []),
-            // Leftover Y26-Y27 (chỉ xem) — mô phỏng giao diện Quản lý kho, mọi role đăng nhập đều thấy
-            { label: t('header.leftoverView'), to: '/leftover-view', icon: Package },
-            // Chỉnh sửa Leftover Y26-Y27 — bảng Excel-like thêm/sửa/xoá dòng, dùng chung quyền Edit Warehouse
-            ...(canEditWh
-                ? [{ label: t('header.leftoverManagement'), to: '/leftover-management', icon: Pencil }]
-                : []),
-            // Inventory Lots — đặt cuối cùng
-            { label: t('header.warehouseLots'), to: '/warehouse/inventory-lots', icon: Layers },
         ],
         admin: [
             { label: t('header.adminUsers'), to: '/admin/users', icon: ShieldCheck },
@@ -166,20 +194,40 @@ const Header = () => {
                 icon: KeyRound,
                 badge: pendingRequests > 0 ? pendingRequests : null,
             },
-            // Nhật ký & lịch sử chỉnh sửa — đặt ngay dưới "Quản lý yêu cầu cấp quyền".
-            // Mọi user đã đăng nhập đều xem được (icon History = lịch sử).
             { label: t('header.auditLog'), to: '/warehouse/audit', icon: History },
         ],
     };
 
     const toggleDropdown = (name) => {
-        setOpenDropdown(openDropdown === name ? null : name);
+        setOpenDropdown((prev) => {
+            const next = prev === name ? null : name;
+            if (name === 'warehouse') {
+                setActiveWarehouseSubgroup(null);
+            }
+            return next;
+        });
+    };
+
+    const toggleWarehouseSubgroup = (e, groupKey) => {
+        e.stopPropagation();
+        setActiveWarehouseSubgroup((prev) => (prev === groupKey ? null : groupKey));
     };
 
     const closeDropdowns = () => {
         setOpenDropdown(null);
+        setActiveWarehouseSubgroup(null);
         setIsMenuOpen(false);
     };
+
+    const isWarehouseSectionActive =
+        (location.pathname.startsWith('/warehouse') ||
+            location.pathname.startsWith('/npi') ||
+            location.pathname.startsWith('/leftover') ||
+            location.pathname.startsWith('/lab-view') ||
+            location.pathname.startsWith('/lab-management') ||
+            location.pathname.startsWith('/lab-picking-manager') ||
+            location.pathname.startsWith('/picking-request')) &&
+        location.pathname !== '/warehouse/audit';
 
     return (
         <header className="main-header">
@@ -210,7 +258,7 @@ const Header = () => {
                         </Link>
                     </div>
 
-                    {/* Quan ly Loi - menu con: Thu vien bao cao FACA + Tim kiem slide */}
+                    {/* Quản lý Lỗi */}
                     <div
                         className={`nav-item nav-dropdown ${location.pathname.startsWith('/issues') || location.pathname === '/search' ? 'active' : ''}`}
                         onClick={() => toggleDropdown('issues')}
@@ -231,23 +279,63 @@ const Header = () => {
                         )}
                     </div>
 
-                    {/* Kho NPI & Vat tu */}
+                    {/* Kho & Vật tư: Ban đầu chỉ hiện 3 mục Kho, Lab, LeftOver; click vào mới bung mục con */}
                     <div
-                        className={`nav-item nav-dropdown ${(location.pathname.startsWith('/warehouse') || location.pathname.startsWith('/lab-management') || location.pathname.startsWith('/leftover')) && location.pathname !== '/warehouse/audit' ? 'active' : ''}`}
+                        className={`nav-item nav-dropdown ${isWarehouseSectionActive ? 'active' : ''}`}
                         onClick={() => toggleDropdown('warehouse')}
                         aria-expanded={openDropdown === 'warehouse'}
                     >
                         <Package size={18} />
-                        <span>{t('header.inventory')}</span>
+                        <span>Kho & Vật tư</span>
                         <ChevronDown size={14} className="nav-chevron" />
                         {openDropdown === 'warehouse' && (
-                            <div className="nav-dropdown-menu" onClick={closeDropdowns}>
-                                {dropdownItems.warehouse.map((item) => (
-                                    <Link key={item.to} to={item.to} className="nav-dropdown-item" onClick={closeDropdowns}>
-                                        <item.icon size={16} />
-                                        <span className="nav-dropdown-label">{item.label}</span>
-                                    </Link>
-                                ))}
+                            <div
+                                className="nav-dropdown-menu nav-dropdown-menu--accordion"
+                                onClick={(e) => e.stopPropagation()}
+                            >
+                                {warehouseGroups.map((group) => {
+                                    const GroupIcon = group.icon;
+                                    const isExpanded = activeWarehouseSubgroup === group.key;
+
+                                    return (
+                                        <div key={group.key} className="nav-subgroup">
+                                            <button
+                                                type="button"
+                                                className={`nav-subgroup-trigger ${isExpanded ? 'is-open' : ''}`}
+                                                onClick={(e) => toggleWarehouseSubgroup(e, group.key)}
+                                                aria-expanded={isExpanded}
+                                            >
+                                                <span className="nav-subgroup-left">
+                                                    <GroupIcon size={15} />
+                                                    <span>{group.title}</span>
+                                                </span>
+                                                <ChevronDown
+                                                    size={14}
+                                                    className={`nav-subgroup-chevron ${isExpanded ? 'rotated' : ''}`}
+                                                />
+                                            </button>
+
+                                            {isExpanded && (
+                                                <div className="nav-subgroup-items">
+                                                    {group.items.map((item) => {
+                                                        const ItemIcon = item.icon;
+                                                        return (
+                                                            <Link
+                                                                key={`${group.key}-${item.to}`}
+                                                                to={item.to}
+                                                                className={`nav-dropdown-item nav-subgroup-item ${location.pathname === item.to ? 'active' : ''}`}
+                                                                onClick={closeDropdowns}
+                                                            >
+                                                                <ItemIcon size={15} />
+                                                                <span className="nav-dropdown-label">{item.label}</span>
+                                                            </Link>
+                                                        );
+                                                    })}
+                                                </div>
+                                            )}
+                                        </div>
+                                    );
+                                })}
                             </div>
                         )}
                     </div>
@@ -343,7 +431,6 @@ const Header = () => {
                                         <KeyRound size={16} />
                                         <span>{t('header.requestRole')}</span>
                                     </button>
-                                    {/* Mục Ngôn ngữ: chuyển nhanh vi/en/ko ngay trong menu, dưới Xin cấp quyền */}
                                     <div className="popover-language-block">
                                         <div className="popover-language-title">
                                             <Languages size={16} />

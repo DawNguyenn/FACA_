@@ -1,7 +1,7 @@
 import { useMemo, useState, useCallback } from 'react';
 import WarehouseToolbar from '../components/warehouse/WarehouseToolbar';
 import SheetHeaderCard from '../components/warehouse/SheetHeaderCard';
-import AuditHistoryModal from '../components/warehouse/AuditHistoryModal';
+import AuditHistoryModal from '../components/Audit/AuditHistoryModal';
 import useSheetHeader from '../hooks/useSheetHeader';
 import WarehouseRowsTable from '../components/warehouse/WarehouseRowsTable';
 import WarehousePagination from '../components/warehouse/WarehousePagination';

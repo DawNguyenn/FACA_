@@ -27,7 +27,7 @@ async function getInventoryList(req, res) {
                FROM dbo.InventoryLots il
                INNER JOIN dbo.Projects p ON p.ProjectId = il.ProjectID
                INNER JOIN dbo.Materials m ON m.MaterialID = il.MaterialID
-               WHERE il.LotCode LIKE @search OR p.ProjectName LIKE @search OR m.MaterialName LIKE @search`
+               WHERE il.Lot_ID LIKE @search OR p.ProjectName LIKE @search OR m.MaterialName LIKE @search`
             : 'SELECT COUNT(*) AS total FROM dbo.InventoryLots';
 
         const countRes = await pool.request()
@@ -38,19 +38,19 @@ async function getInventoryList(req, res) {
         const totalPages = Math.ceil(totalRows / limit);
 
         // Data query with pagination (không dùng TOP chung với OFFSET)
-        // Schema thật: InventoryLots(CreateDate, DRI, không có QualityHoldQty/DRINo),
+        // Schema thật: InventoryLots(LotRecordId, Lot_ID, ReceivedDate, CreatedAt, không có DRI/Remark/CreateDate),
         // Projects.ProjectId, Builds.BuildId, Materials.MaterialID, Vendors.VendorId
-        const dataSql = `SELECT il.InventoryLotID, il.LotCode, il.ReceiveDate, il.ShipmentQty,
-                                il.StockQty, il.IQAScrapQty, il.DRI, il.BillNo, il.InvoiceNo,
-                                il.Remark, il.CreateDate,
+        const dataSql = `SELECT il.LotRecordId AS InventoryLotID, il.Lot_ID AS LotCode, il.ReceivedDate AS ReceiveDate, il.ShipmentQty,
+                                il.StockQty, il.IQAScrapQty, il.BillNo, il.InvoiceNo,
+                                il.CreatedAt AS CreateDate,
                                 p.ProjectName, b.BuildCode, m.MaterialName, v.VendorName
                          FROM dbo.InventoryLots il
                          INNER JOIN dbo.Projects p  ON p.ProjectId  = il.ProjectID
                          INNER JOIN dbo.Builds b    ON b.BuildId    = il.BuildID
                          INNER JOIN dbo.Materials m ON m.MaterialID = il.MaterialID
                          LEFT JOIN dbo.Vendors v    ON v.VendorId   = m.VendorID
-                         ${search ? 'WHERE il.LotCode LIKE @search OR p.ProjectName LIKE @search OR m.MaterialName LIKE @search' : ''}
-                         ORDER BY il.InventoryLotID DESC
+                         ${search ? 'WHERE il.Lot_ID LIKE @search OR p.ProjectName LIKE @search OR m.MaterialName LIKE @search' : ''}
+                         ORDER BY il.LotRecordId DESC
                          OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY`;
 
         const dataReq = pool.request();
@@ -74,10 +74,8 @@ async function getInventoryList(req, res) {
             ShipmentQty: row.ShipmentQty,
             StockQty: row.StockQty,
             IQAScrapQty: row.IQAScrapQty || 0,
-            DRI: row.DRI,
             BillNo: row.BillNo,
             InvoiceNo: row.InvoiceNo,
-            Remark: row.Remark,
             CreateDate: row.CreateDate ? new Date(row.CreateDate).toISOString() : '',
         }));
 

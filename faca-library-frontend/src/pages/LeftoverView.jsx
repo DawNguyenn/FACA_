@@ -1,19 +1,18 @@
 /**
- * LeftoverView — trang "Leftover Y26-Y27" (/leftover-view): CHỈ XEM (read-only).
- * Clone trải nghiệm trang "Quản lý kho" (WarehouseExcelViewer) sang Leftover:
- *  - Dropdown chọn sheet Leftover (tiền tố "leftover") — dùng useLeftoverSources.
+ * LeftoverView — trang "Dữ liệu Leftover" (/leftover-view): CHỈ XEM (read-only) dữ liệu Leftover.
+ * Clone trải nghiệm trang "Quản lý kho" (WarehouseExcelViewer) & LabView sang Leftover:
+ *  - Dropdown chọn các sheet Leftover — dùng useLeftoverSources.
  *  - Bảng dữ liệu CHỈ XEM dùng chung WarehouseRowsTable (sort + filter từng cột,
  *    cột # STT, không có ô tick / nút xóa / thanh Thêm dòng / Lưu).
- *  - Khối metadata dùng chung SheetHeaderCard (accent emerald — giống Kho).
+ *  - Khối metadata dùng chung SheetHeaderCard (accent emerald).
  *
  * Mọi role đăng nhập đều xem được (ProtectedRoute). Chỉnh sửa nằm ở
  * /leftover-management (WarehouseEditRoute — Admin & Warehouse).
  */
 import { useMemo, useState, useCallback } from 'react';
-import { Package } from 'lucide-react';
-import LabToolbar from '../components/lab/LabToolbar';
+import LeftoverToolbar from '../components/leftover/LeftoverToolbar';
 import SheetHeaderCard from '../components/warehouse/SheetHeaderCard';
-import AuditHistoryModal from '../components/warehouse/AuditHistoryModal';
+import AuditHistoryModal from '../components/Audit/AuditHistoryModal';
 import useSheetHeader from '../hooks/useSheetHeader';
 import WarehouseRowsTable from '../components/warehouse/WarehouseRowsTable';
 import WarehousePagination from '../components/warehouse/WarehousePagination';
@@ -23,7 +22,7 @@ import { LEFTOVER_FALLBACK_SOURCES, leftoverColumnLabel } from '../components/le
 import { PAGE_LIMIT } from '../services/warehouseService';
 
 export default function LeftoverView() {
-    // ===== Danh mục sheet Leftover từ backend (GET /warehouse/sources, lọc "leftover") =====
+    // ===== Danh mục các sheet Leftover từ backend (GET /warehouse/sources, lọc "leftover_") =====
     const { sources, source, setSource } = useLeftoverSources();
 
     // ===== Dữ liệu bảng xem (phân trang + tìm kiếm + sắp xếp phía Database) =====
@@ -83,13 +82,11 @@ export default function LeftoverView() {
 
     return (
         <div className="mx-auto max-w-7xl px-4 py-8">
-            {/* Header "Leftover Y26-Y27" + tìm kiếm + badge bản ghi + dropdown sheet + badge chỉ đọc */}
-            <LabToolbar
-                title="Leftover"
+            {/* Header "Dữ liệu Leftover" + tìm kiếm + badge bản ghi + dropdown sheet + badge chỉ đọc */}
+            <LeftoverToolbar
+                title="Dữ liệu Leftover"
                 subtitle="Dữ liệu Leftover"
                 accent="emerald"
-                Icon={Package}
-                showSheetActions={false}
                 activeSource={activeSource}
                 loading={loading}
                 canEdit={false}
@@ -128,18 +125,11 @@ export default function LeftoverView() {
                 onShowHistory={openHistory}
                 sourceKey={source}
                 filters={filters}
-                onApplyFilter={(col, values) => { if (values === null) clearColumnFilter(col); else setColumnFilter(col, values); }}
+                onApplyFilter={(col, values) => {
+                    if (values === null) clearColumnFilter(col);
+                    else setColumnFilter(col, values);
+                }}
                 onClearFilter={clearColumnFilter}
-            />
-
-            {/* Footer phân trang */}
-            <WarehousePagination
-                page={page}
-                totalPages={totalPages}
-                totalRows={totalRows}
-                pageLimit={PAGE_LIMIT}
-                loading={loading}
-                onPageChange={setPage}
             />
 
             {/* Modal lịch sử chỉnh sửa của bản ghi */}
@@ -150,6 +140,16 @@ export default function LeftoverView() {
                     onClose={() => setHistoryTarget(null)}
                 />
             )}
+
+            {/* Footer phân trang */}
+            <WarehousePagination
+                page={page}
+                totalPages={totalPages}
+                totalRows={totalRows}
+                pageLimit={PAGE_LIMIT}
+                loading={loading}
+                onPageChange={setPage}
+            />
         </div>
     );
 }

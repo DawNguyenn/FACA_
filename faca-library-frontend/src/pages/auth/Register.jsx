@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { ShieldCheck, AlertCircle, Cpu, Mail, User, Building, CheckCircle2, FileText, Database } from 'lucide-react';
+import { ShieldCheck, AlertCircle, Cpu, Mail, User, Building, CheckCircle2, FileText, Database, IdCard } from 'lucide-react';
 import axios from 'axios';
 import LanguageSwitcher from '../../components/common/LanguageSwitcher';
 import PasswordInput from '../../components/common/PasswordInput';
@@ -16,6 +16,7 @@ const Register = () => {
     const [password, setPassword] = useState('');
     const [fullName, setFullName] = useState('');
     const [department, setDepartment] = useState('');
+    const [employeeCode, setEmployeeCode] = useState('');
 
     // State lưu lỗi theo từng trường dữ liệu
     const [fieldErrors, setFieldErrors] = useState({});
@@ -25,13 +26,26 @@ const Register = () => {
 
     const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
+    // Định dạng mã nhân viên như VH50534 hoặc KR50534
+    const EMPLOYEE_CODE_REGEX = /^[A-Z]{2,4}[0-9]{4,10}$/;
 
     // Hàm kiểm tra lỗi riêng của trang web
     const validateForm = () => {
         const errors = {};
+        const normalizedEmpCode = employeeCode.trim().toUpperCase();
 
         if (!fullName.trim()) {
             errors.fullName = t('register.fullNameRequired');
+        }
+
+        if (!normalizedEmpCode) {
+            errors.employeeCode = t('register.employeeCodeRequired', {
+                defaultValue: 'Vui lòng nhập mã nhân viên.'
+            });
+        } else if (!EMPLOYEE_CODE_REGEX.test(normalizedEmpCode)) {
+            errors.employeeCode = t('register.employeeCodeInvalid', {
+                defaultValue: 'Mã nhân viên không hợp lệ (ví dụ: VH50534, KR50534).'
+            });
         }
 
         if (!email.trim()) {
@@ -67,8 +81,9 @@ const Register = () => {
             return;
         }
 
-        // Chuẩn hóa email về chữ thường và chỉ chấp nhận email nội bộ @lginnotek.com
+        // Chuẩn hóa dữ liệu trước khi gửi
         const normalizedEmail = email.trim().toLowerCase();
+        const normalizedEmployeeCode = employeeCode.trim().toUpperCase();
 
         setLoading(true);
 
@@ -76,8 +91,9 @@ const Register = () => {
             const res = await axios.post(`${API_URL}/auth/register`, {
                 email: normalizedEmail,
                 password,
-                full_name: fullName,
-                department,
+                full_name: fullName.trim(),
+                department: department.trim(),
+                employee_code: normalizedEmployeeCode,
                 // Gửi kèm ngôn ngữ đang chọn để backend lưu vào cột language của user mới
                 language: localStorage.getItem('app_language') || i18n.language || 'vi',
             });
@@ -88,6 +104,7 @@ const Register = () => {
                 setPassword('');
                 setFullName('');
                 setDepartment('');
+                setEmployeeCode('');
                 setFieldErrors({});
 
                 setTimeout(() => {
@@ -197,6 +214,23 @@ const Register = () => {
                                     />
                                 </div>
                                 {fieldErrors.fullName && <span className="custom-field-error">{fieldErrors.fullName}</span>}
+                            </div>
+
+                            <div className="auth-field-block">
+                                <div className={`auth-input-group ${fieldErrors.employeeCode ? 'input-has-error' : ''}`}>
+                                    <IdCard size={18} color={fieldErrors.employeeCode ? '#c00000' : '#777'} className="auth-input-icon" />
+                                    <input
+                                        type="text"
+                                        maxLength={14}
+                                        placeholder={t('register.employeeCodePlaceholder', {
+                                            defaultValue: 'Mã nhân viên (VD: VH50534, KR50534)'
+                                        })}
+                                        value={employeeCode}
+                                        onChange={handleInputChange(setEmployeeCode, 'employeeCode')}
+                                        className="auth-input"
+                                    />
+                                </div>
+                                {fieldErrors.employeeCode && <span className="custom-field-error">{fieldErrors.employeeCode}</span>}
                             </div>
 
                             <div className="auth-field-block">

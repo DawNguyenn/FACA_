@@ -24,6 +24,15 @@ const AUDIT_MAX_ROWS_PER_TYPE = 50;
 const AUDIT_MAX_FIELDS_PER_ROW = 200;
 const AUDIT_MAX_VALUE_LEN = 200;
 const AUDIT_MAX_CHANGES = 100;
+// Số ID tối đa trong 1 mệnh đề DELETE ... IN (...) để tránh vượt giới hạn parameter SQL Server (~2100).
+const DELETE_CHUNK_SIZE = 500;
+
+/** Chia mảng thành các chunk nhỏ (dùng cho DELETE nhiều ID). */
+const chunkArray = (arr, size) => {
+    const chunks = [];
+    for (let i = 0; i < arr.length; i += size) chunks.push(arr.slice(i, i + size));
+    return chunks;
+};
 
 // Tên cột không phải dữ liệu nghiệp vụ (bỏ khỏi diff để gọn log)
 const AUDIT_SKIP_COLS = new Set(['stagingid']);
@@ -384,8 +393,8 @@ async function bulkSaveData(pool, source, payload) {
         throw badRequest('Lỗi validating cột: ' + errors.join('; '));
     }
 
-    // Kiểm tra số dòng
-    const MAX_ROWS = 5000;
+    // Kiểm tra số dòng — khớp GRID_MAX_ROWS của Data Grid nhập liệu (20000 dòng)
+    const MAX_ROWS = 20000;
     if (rowsToInsert.length > MAX_ROWS) {
         throw badRequest(`Quá nhiều dòng (>${MAX_ROWS} dòng). Vui lòng chia nhỏ hoặc xóa bớt dữ liệu trước khi lưu.`);
     }
@@ -440,17 +449,17 @@ async function bulkSaveData(pool, source, payload) {
 
     // Mode replace: chụp toàn bộ bảng cũ TRƯỚC KHI TRUNCATE (giới hạn để gọn log)
     // + đếm tổng số dòng cũ (để summary.deleted_count chính xác dù snapshot bị cắt trần).
+    // Dùng COUNT(*) OVER() để lấy tổng + snapshot trong 1 vòng quét (giảm 1 round-trip DB).
     let auditReplacedTotal = 0;
     if (mode === 'replace') {
         try {
-            const countRes = await pool.request()
-                .query(`SELECT COUNT(*) AS Cnt FROM ${tableName};`);
-            auditReplacedTotal = countRes.recordset[0] ? countRes.recordset[0].Cnt : 0;
             const colsSql = auditColumnNames.map((c) => `[${c}]`).join(', ');
             const oldAll = await pool.request().query(
-                `SELECT TOP ${AUDIT_MAX_ROWS_PER_TYPE} StagingID${colsSql ? `, ${colsSql}` : ''} FROM ${tableName} ORDER BY StagingID;`
+                `SELECT TOP ${AUDIT_MAX_ROWS_PER_TYPE} StagingID${colsSql ? `, ${colsSql}` : ''}, COUNT(*) OVER() AS TotalCnt FROM ${tableName} ORDER BY StagingID;`
             );
-            auditReplacedRows = oldAll.recordset || [];
+            const rows = oldAll.recordset || [];
+            auditReplacedRows = rows;
+            if (rows.length > 0) auditReplacedTotal = Number(rows[0].TotalCnt || 0);
         } catch (snapErr) {
             console.warn('[bulkSaveService] Không snapshot được bảng cũ (mode replace):', snapErr.message);
         }
@@ -475,52 +484,69 @@ async function bulkSaveData(pool, source, payload) {
                 } catch (snapErr) {
                     console.warn('[bulkSaveService] Không snapshot được dòng sắp xoá:', snapErr.message);
                 }
-                const idList = safeIds.join(',');
-                await pool.request().query(`DELETE FROM ${tableName} WHERE StagingID IN (${idList});`);
-                deletedCount = safeIds.length;
+                // Chunking DELETE để tránh vượt giới hạn parameter SQL Server (~2100) khi xóa hàng ngàn dòng
+                const chunks = chunkArray(safeIds, DELETE_CHUNK_SIZE);
+                let deletedChunk = 0;
+                for (const chunk of chunks) {
+                    await pool.request().query(`DELETE FROM ${tableName} WHERE StagingID IN (${chunk.join(',')});`);
+                    deletedChunk += chunk.length;
+                }
+                deletedCount = deletedChunk;
             }
         }
         // 2. UPDATE — cập nhật các dòng đã thay đổi (theo StagingID)
-        //    Đọc giá trị CŨ trước khi UPDATE để tính diff từng field cho audit.
+        //    Lấy toàn bộ giá trị CŨ trong 1 query (dùng IN) để tránh N+1 query,
+        //    sau đó tra cứu từ Map khi vòng lặp UPDATE từng dòng.
         if (updated.length > 0) {
-            for (const row of updated) {
-                const stagingId = row.StagingID;
-                if (stagingId == null) continue;
-                const sid = parseInt(stagingId, 10);
-                let oldRow = null;
-                try {
-                    const colsSql = auditColumnNames.map((c) => `[${c}]`).join(', ');
-                    const oldRes = await pool.request()
-                        .input('AuditRowId', sql.BigInt, sid)
-                        .query(`SELECT TOP 1 StagingID${colsSql ? `, ${colsSql}` : ''} FROM ${tableName} WHERE StagingID = @AuditRowId;`);
-                    oldRow = oldRes.recordset[0] || null;
-                } catch (snapErr) {
-                    console.warn(`[bulkSaveService] Không snapshot được dòng StagingID=${sid}:`, snapErr.message);
+            const validUpdated = updated.filter((r) => r && r.StagingID != null);
+            if (validUpdated.length > 0) {
+                const oldRowsMap = new Map();
+                const updateIds = validUpdated.map((r) => parseInt(r.StagingID, 10)).filter(id => !isNaN(id));
+                if (updateIds.length > 0) {
+                    try {
+                        const colsSql = auditColumnNames.map((c) => `[${c}]`).join(', ');
+                        const idChunks = chunkArray(updateIds, 500);
+                        for (const chunk of idChunks) {
+                            const snapRes = await pool.request().query(
+                                `SELECT StagingID${colsSql ? `, ${colsSql}` : ''} FROM ${tableName} WHERE StagingID IN (${chunk.join(',')});`
+                            );
+                            for (const r of snapRes.recordset || []) {
+                                oldRowsMap.set(r.StagingID, r);
+                            }
+                        }
+                    } catch (snapErr) {
+                        console.warn('[bulkSaveService] Không snapshot được dòng cũ (mode sync UPDATE):', snapErr.message);
+                    }
                 }
-                const req = pool.request()
-                    .input('StagingID', sql.Int, sid);
-                const setClauses = [];
-                for (const col of bulkCols) {
-                    const v = row[col.name];
-                    const cleanVal = (v === null || v === undefined || v === '') ? null : String(v);
-                    const coerced = coerceValue(cleanVal, col.meta);
-                    setClauses.push(`[${col.name}] = @val_${col.name}`);
-                    req.input(`val_${col.name}`, col.sqlType, coerced);
-                }
-                if (setClauses.length > 0) {
-                    await req.query(`UPDATE ${tableName} SET ${setClauses.join(', ')} WHERE StagingID = @StagingID;`);
-                    updatedCount++;
-                    // Ghi diff chi tiết (so giá trị cũ trong DB với giá trị mới client gửi)
-                    const newRow = { StagingID: sid };
+                for (const row of validUpdated) {
+                    const stagingId = row.StagingID;
+                    const sid = parseInt(stagingId, 10);
+                    const oldRow = oldRowsMap.get(sid) || null;
+                    const req = pool.request()
+                        .input('StagingID', sql.Int, sid);
+                    const setClauses = [];
                     for (const col of bulkCols) {
                         const v = row[col.name];
-                        newRow[col.name] = (v === null || v === undefined || v === '') ? null : String(v);
+                        const cleanVal = (v === null || v === undefined || v === '') ? null : String(v);
+                        const coerced = coerceValue(cleanVal, col.meta);
+                        setClauses.push(`[${col.name}] = @val_${col.name}`);
+                        req.input(`val_${col.name}`, col.sqlType, coerced);
                     }
-                    const fields = diffAuditRow(oldRow || {}, newRow, auditColumnNames);
-                    auditUpdatedDiffs.push({
-                        row_identifier: auditRowLabel(oldRow || newRow, sid),
-                        fields,
-                    });
+                    if (setClauses.length > 0) {
+                        await req.query(`UPDATE ${tableName} SET ${setClauses.join(', ')} WHERE StagingID = @StagingID;`);
+                        updatedCount++;
+                        // Ghi diff chi tiết (so giá trị cũ trong DB với giá trị mới client gửi)
+                        const newRow = { StagingID: sid };
+                        for (const col of bulkCols) {
+                            const v = row[col.name];
+                            newRow[col.name] = (v === null || v === undefined || v === '') ? null : String(v);
+                        }
+                        const fields = diffAuditRow(oldRow || {}, newRow, auditColumnNames);
+                        auditUpdatedDiffs.push({
+                            row_identifier: auditRowLabel(oldRow || newRow, sid),
+                            fields,
+                        });
+                    }
                 }
             }
         }

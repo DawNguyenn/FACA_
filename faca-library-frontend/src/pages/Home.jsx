@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import axios from 'axios';
-import { FileText, Package, BookOpen, Boxes, ArrowRight, FlaskConical } from 'lucide-react';
+import { FileText, Package, BookOpen, Boxes, ArrowRight, FlaskConical, Cpu, Trash2 } from 'lucide-react';
 import HeroSlider from '../components/home/HeroSlider';
 import { fetchWarehouseRows, fetchWarehouseSources } from '../services/warehouseService';
 import { LAB_FALLBACK_SOURCES, isLabSource } from '../components/lab/labConfig';
@@ -104,8 +104,9 @@ const Home = () => {
     // Thong ke nhanh (KPI Stats Bar) — DU LIEU THAT tu backend
     const kpis = [
         { icon: FileText, value: statsLoading ? '...' : formatNumber(stats?.facaReports), label: t('home.kpiReports'), color: '#60a5fa', to: '/issues/reports' },
-        { icon: Package, value: statsLoading ? '...' : formatNumber(stats?.inventoryLots), label: t('home.kpiInventory'), color: '#34d399', to: '/warehouse' },
+        { icon: Cpu, value: statsLoading ? '...' : formatNumber(stats?.inventoryLots), label: t('home.kpiInventory'), color: '#34d399', to: '/warehouse' },
         { icon: FlaskConical, value: labTotal == null ? '...' : formatNumber(labTotal), label: t('home.kpiLab'), color: '#fb7185', to: '/lab-view' },
+        { icon: Package, value: statsLoading ? '...' : formatNumber(stats?.leftoverCount ?? labTotal), label: t('home.kpiLeftover'), color: '#10b981', to: '/leftover-view' },
     ];
 
     // Loi tat tinh nang chinh
@@ -127,6 +128,12 @@ const Home = () => {
             icon: FlaskConical,
             title: t('home.featureLabTitle'),
             desc: t('home.featureLabDesc')
+        },
+        {
+            to: '/leftover-view',
+            icon: Package,
+            title: t('home.featureLeftoverTitle'),
+            desc: t('home.featureLeftoverDesc')
         }
     ];
 

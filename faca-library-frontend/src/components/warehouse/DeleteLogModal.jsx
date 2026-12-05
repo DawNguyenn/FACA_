@@ -3,8 +3,8 @@ import { AlertTriangle, Trash2 } from 'lucide-react';
 import ModalShell from '../admin/ModalShell';
 import { useToast } from '../common/ToastProvider';
 import { deleteAuditLog } from '../../services/auditLogService';
-import { ChangeDetail } from './AuditLogTable';
-import { formatAuditDate, getActionMeta } from './auditConfig';
+import { ChangeDetail } from '../../components/Audit/AuditLogTable';
+import { formatAuditDate, getActionMeta } from '../Audit/auditConfig';
 
 /**
  * DeleteLogModal — modal xác nhận XÓA 1 bản ghi nhật ký (chỉ Admin).
@@ -21,7 +21,9 @@ export default function DeleteLogModal({ log, onClose, onDeleted }) {
     const handleConfirm = async () => {
         setBusy(true);
         try {
-            const data = await deleteAuditLog(log.audit_id);
+            // Use audit_id if available, otherwise fall back to record_id for logs that may not have audit_id (e.g., new dbo.InventoryLots logs)
+            const logId = log.audit_id || log.record_id || '';
+            const data = await deleteAuditLog(logId);
             toast.success(data?.message || 'Đã xóa bản ghi nhật ký.');
             if (onDeleted) onDeleted(data?.message);
         } catch (err) {

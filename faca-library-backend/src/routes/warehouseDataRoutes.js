@@ -12,80 +12,90 @@ const {
 } = require('../controllers/warehouseDataController');
 
 const {
-    listStagingSbn27,
-    listStagingClo27,
-    listStagingSca27,
-    listStagingPdx27,
-    listStagingPsm27,
-    listStagingAtw,
-    listStagingReno27,
-    listStagingChs,
-    listStagingNvlTray,
-    listStagingNvlCap,
-    listStagingNvlSmt,
-    listStagingNvlHtcc,
-    listStagingSparePart,
-    listStagingTongTon,
-    listStagingGeneric,
-    listSourcesHandler,
-    createSourceHandler,
-    deleteSourceHandler,
-    updateStagingRowHandler,
-    insertStagingRowHandler,
-    addStagingColumnHandler,
-    deleteStagingRowHandler,
-    deleteStagingColumnHandler,
-    bulkSaveHandler,
-    getSheetMetaHandler,
-    updateSheetMetaHandler,
-    listAuditLogsHandler,
-    listAuditTablesHandler,
-    restoreAuditLogHandler,
-    deleteAuditLogHandler,
-    distinctColumnValuesHandler,
+  createPickingRequest,
+  getPickingRequests,
+  getPickingRequestById,
+  updatePickingRequest,
+  getInventoryTransactions,
+  deliverPickingRequest,
+  createLabAnalysis,
+} = require('../controllers/pickingRequestController');
+
+const inboundController = require('../controllers/inboundController');
+const outboundController = require('../controllers/outboundController');
+const stocktakeController = require('../controllers/stocktakeController');
+const faCheckoutController = require('../controllers/faCheckoutController');
+const postFaController = require('../controllers/postFaController');
+
+const {
+  listStagingSbn27,
+  listStagingClo27,
+  listStagingSca27,
+  listStagingPdx27,
+  listStagingPsm27,
+  listStagingAtw,
+  listStagingReno27,
+  listStagingChs,
+  listStagingNvlTray,
+  listStagingNvlCap,
+  listStagingNvlSmt,
+  listStagingNvlHtcc,
+  listStagingSparePart,
+  listStagingTongTon,
+  listStagingGeneric,
+  listSourcesHandler,
+  createSourceHandler,
+  deleteSourceHandler,
+  updateStagingRowHandler,
+  insertStagingRowHandler,
+  addStagingColumnHandler,
+  deleteStagingRowHandler,
+  deleteStagingColumnHandler,
+  bulkSaveHandler,
+  getSheetMetaHandler,
+  updateSheetMetaHandler,
+  listAuditLogsHandler,
+  listAuditTablesHandler,
+  restoreAuditLogHandler,
+  deleteAuditLogHandler,
+  distinctColumnValuesHandler,
 } = require('../controllers/stagingDataController');
 
-/**
- * GET /api/warehouse/materials
- * Paginated materials list with optional search.
- */
+const warehouseEditor = requireRoles([1, 4]);
+
+// ================================================================
+// 1. CÁC ROUTE CỐ ĐỊNH / NGHIỆP VỤ KHO & LAB (PHẢI ĐẶT TRƯỚC /:source)
+// ================================================================
+
 router.get('/materials', authMiddleware, getMaterials);
-
-/**
- * GET /api/warehouse/inventory-lots
- * Paginated inventory lots list with optional search.
- */
 router.get('/inventory-lots', authMiddleware, getInventoryLotsPaginated);
-
-/**
- * GET /api/warehouse/projects
- * Paginated projects list with optional search.
- */
 router.get('/projects', authMiddleware, getProjectsPaginated);
-
-/**
- * GET /api/warehouse/vendors
- * Paginated vendors list with optional search.
- */
 router.get('/vendors', authMiddleware, getVendorsPaginated);
-
-/**
- * GET /api/warehouse/builds
- * Paginated builds list with optional search.
- */
 router.get('/builds', authMiddleware, getBuildsPaginated);
 
-/**
- * GET /api/warehouse/:source — hiển thị dữ liệu từ các bảng staging
- * SQL-Centric: SELECT + LIKE search + OFFSET/FETCH pagination.
- * Dữ liệu được BULK INSERT thủ công vào bảng staging.
- */
-// 14 nguồn khớp 14 bảng staging (sql/FACA_Warehouse_Setup.sql):
-//   8 sheet dự án NPI:   /sbn27 /clo27 /sca27 /pdx27 /psm27 /atw /reno27 /chs
-//   3 sheet NVL:         /tray /cap /smt
-//   NVL HTCC-SMT:        /htcc
-//   SparePart:           /sparepart
-//   Tổng tồn:            /tongton
+// Lịch sử giao dịch kho
+router.get('/inventory-transactions', authMiddleware, getInventoryTransactions);
+
+// Yêu cầu nhặt mẫu / cấp hàng Lab (Picking Requests)
+router.post('/picking-request', authMiddleware, createPickingRequest);
+router.get('/picking-requests', authMiddleware, getPickingRequests);
+router.get('/picking-request/:id', authMiddleware, getPickingRequestById);
+router.put('/picking-request/:id', authMiddleware, warehouseEditor, updatePickingRequest);
+router.post('/picking-request/:id/deliver', authMiddleware, deliverPickingRequest);
+router.post('/picking-request/:id/analysis', authMiddleware, createLabAnalysis);
+
+// Nhập kho / Xuất kho / Kiểm kê / FA
+router.post('/inbound', authMiddleware, inboundController.createInboundOrder);
+router.post('/outbound', authMiddleware, outboundController.createOutboundOrder);
+router.get('/outbound/:id', authMiddleware, outboundController.getOutboundStatus);
+router.post('/stocktake', authMiddleware, stocktakeController.createStocktake);
+router.post('/fa-checkout', authMiddleware, faCheckoutController.createFaCheckout);
+router.post('/post-fa', authMiddleware, postFaController.createPostFaUpdate);
+
+// ================================================================
+// 2. 14 NGUỒN STAGING CỐ ĐỊNH & QUẢN LÝ SOURCES / AUDIT LOGS
+// ================================================================
+
 router.get('/sbn27', authMiddleware, listStagingSbn27);
 router.get('/clo27', authMiddleware, listStagingClo27);
 router.get('/sca27', authMiddleware, listStagingSca27);
@@ -101,46 +111,22 @@ router.get('/htcc', authMiddleware, listStagingNvlHtcc);
 router.get('/sparepart', authMiddleware, listStagingSparePart);
 router.get('/tongton', authMiddleware, listStagingTongTon);
 
-// Danh muc sheet dong + tao/xoa sheet (dat TRUOC route /:source generic)
 router.get('/sources', authMiddleware, listSourcesHandler);
-
-/**
- * GET /api/warehouse/:source/distinct/:column — giá trị độc bản 1 cột cho menu Filter kiểu Excel.
- * Đặt TRƯỚC route '/:source' generic để không bị bắt nhầm "distinct" là tên sheet.
- */
-router.get('/:source/distinct/:column', authMiddleware, distinctColumnValuesHandler);
-
-/**
- * Inline editing trên dữ liệu staging — CHỈ Admin (role_id=1) và Warehouse (role_id=4):
- *   PUT    /api/warehouse/:source/rows/:id          — sửa 1 dòng (theo StagingID)
- *   POST   /api/warehouse/:source/rows              — thêm 1 dòng mới
- *   POST   /api/warehouse/:source/columns           — thêm cột mới động (ALTER TABLE + metadata)
- *   DELETE /api/warehouse/:source/rows/:id          — xóa 1 dòng (theo StagingID)
- *   DELETE /api/warehouse/:source/columns/:name     — xóa cột động (chỉ cột custom)
- *   POST   /api/warehouse/:source/bulk-save         — lưu Data Grid (JSON: columns + rows)
- * Sheet moi tao qua POST /sources dung chung cac route generic nay,
- * khong can them route moi trong code.
- */
-const warehouseEditor = requireRoles([1, 4]);
 router.post('/sources', authMiddleware, warehouseEditor, createSourceHandler);
 router.delete('/sources/:source', authMiddleware, warehouseEditor, deleteSourceHandler);
-
-// Metadata HEADER của sheet (thông tin file gốc hiển thị trên đầu bảng dữ liệu kho):
-//   GET /api/warehouse/sources/:source/meta  — xem (mọi user đã đăng nhập)
-//   PUT /api/warehouse/sources/:source/meta  — sửa (chỉ Admin & Warehouse)
 router.get('/sources/:source/meta', authMiddleware, getSheetMetaHandler);
 router.put('/sources/:source/meta', authMiddleware, warehouseEditor, updateSheetMetaHandler);
 
-// Nhật ký & lịch sử chỉnh sửa dữ liệu (Audit Log) — ai đã sửa gì, lúc nào, giá trị trước/sau:
-//   GET /api/warehouse/audit-logs         — danh sách (lọc table/action/ngày/người + phân trang)
-//   GET /api/warehouse/audit-logs/tables  — danh sách bảng có phát sinh nhật ký
-// PHẢI đăng ký TRƯỚC route '/:source' để không bị Express bắt nhầm "audit-logs" là tên sheet.
 router.get('/audit-logs/tables', authMiddleware, listAuditTablesHandler);
 router.get('/audit-logs', authMiddleware, listAuditLogsHandler);
-// Khôi phục dữ liệu từ nhật ký — CHỈ Admin (rollback DELETE/UPDATE đơn theo StagingID)
 router.post('/audit-logs/:id/restore', authMiddleware, requireRoles([1]), restoreAuditLogHandler);
-// Xóa 1 bản ghi nhật ký — CHỈ Admin (dọn log thừa/hỏng; không đụng dữ liệu bảng staging)
 router.delete('/audit-logs/:id', authMiddleware, requireRoles([1]), deleteAuditLogHandler);
+
+// ================================================================
+// 3. CÁC ROUTE ĐỘNG THEO :source (LUÔN ĐỂ CUỐI CÙNG)
+// ================================================================
+
+router.get('/:source/distinct/:column', authMiddleware, distinctColumnValuesHandler);
 router.post('/:source/bulk-save', authMiddleware, warehouseEditor, bulkSaveHandler);
 router.get('/:source', authMiddleware, listStagingGeneric);
 router.put('/:source/rows/:id', authMiddleware, warehouseEditor, updateStagingRowHandler);

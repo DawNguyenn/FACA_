@@ -6,15 +6,52 @@ const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_key_faca_library';
 
 // 1. Đăng ký tài khoản
 exports.register = async (req, res) => {
-    const { email, password, full_name, department, language } = req.body;
-    const VALID_LANGUAGES = ['vi', 'en', 'ko'];
+    const {
+        email,
+        password,
+        full_name,
+        department,
+        language,
+        employee_code,
+        employcode 
+    } = req.body;
 
-    // Server-side validation: chỉ chấp nhận email nội bộ của công ty (đuôi @lginnotek.com)
+    const VALID_LANGUAGES = ['vi', 'en', 'ko'];
+    const EMPLOYEE_CODE_REGEX = /^[A-Z]{2,4}[0-9]{4,10}$/;
+
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const rawEmployeeCode = employee_code !== undefined ? employee_code : employcode;
+    const normalizedEmployeeCode =
+        typeof rawEmployeeCode === 'string' && rawEmployeeCode.trim() !== ''
+            ? rawEmployeeCode.trim().toUpperCase()
+            : null;
+
     const INTERNAL_EMAIL_REGEX = /^[^\s@]+@lginnotek\.com$/i;
-    if (typeof email !== 'string' || !INTERNAL_EMAIL_REGEX.test(email.trim())) {
+    if (!INTERNAL_EMAIL_REGEX.test(normalizedEmail)) {
         return res.status(400).json({
             success: false,
             message: 'Chỉ chấp nhận đăng ký tài khoản bằng email nội bộ @lginnotek.com'
+        });
+    }
+
+    if (!password || typeof password !== 'string' || password.length < 6) {
+        return res.status(400).json({
+            success: false,
+            message: 'Mật khẩu phải có ít nhất 6 ký tự.'
+        });
+    }
+
+    if (!full_name || typeof full_name !== 'string' || !full_name.trim()) {
+        return res.status(400).json({
+            success: false,
+            message: 'Vui lòng nhập họ và tên.'
+        });
+    }
+
+    if (!normalizedEmployeeCode || !EMPLOYEE_CODE_REGEX.test(normalizedEmployeeCode)) {
+        return res.status(400).json({
+            success: false,
+            message: 'Mã nhân viên không hợp lệ (ví dụ hợp lệ: VH50534, KR50534).'
         });
     }
 
@@ -22,32 +59,71 @@ exports.register = async (req, res) => {
         const pool = await poolPromise;
 
         // Kiểm tra email đã tồn tại chưa
-        const checkUser = await pool.request()
-            .input('email', sql.VarChar, email)
+        const checkEmail = await pool.request()
+            .input('email', sql.VarChar(255), normalizedEmail)
             .query('SELECT user_id FROM dbo.users WHERE email = @email');
 
-        if (checkUser.recordset.length > 0) {
-            return res.status(400).json({ 
-                success: false, 
-                message: 'Email này đã được sử dụng.' 
+        if (checkEmail.recordset.length > 0) {
+            return res.status(400).json({
+                success: false,
+                message: 'Email này đã được sử dụng.'
+            });
+        }
+
+        // Kiểm tra employee_code đã tồn tại chưa
+        const checkEmpCode = await pool.request()
+            .input('employee_code', sql.VarChar(50), normalizedEmployeeCode)
+            .query('SELECT user_id FROM dbo.users WHERE employee_code = @employee_code');
+
+        if (checkEmpCode.recordset.length > 0) {
+            return res.status(400).json({
+                success: false,
+                message: 'Mã nhân viên này đã được đăng ký.'
             });
         }
 
         // Mã hóa mật khẩu
         const salt = await bcrypt.genSalt(10);
         const password_hash = await bcrypt.hash(password, salt);
+        const selectedLanguage = VALID_LANGUAGES.includes(language) ? language : 'vi';
+        const normalizedDepartment = typeof department === 'string' && department.trim() !== ''
+            ? department.trim()
+            : null;
 
-        // Thêm user mới vào SQL Server (Mặc định role_id = 2 - Staff)
-        // Lưu ngôn ngữ người dùng chọn trên trang Đăng ký (mặc định 'vi')
+        // Thêm user mới vào SQL Server (Mặc định role_id = 2 - Staff, status = 'active')
         await pool.request()
-            .input('email', sql.VarChar, email)
-            .input('password_hash', sql.VarChar, password_hash)
-            .input('full_name', sql.NVarChar, full_name)
-            .input('department', sql.NVarChar, department || '')
-            .input('language', sql.VarChar, VALID_LANGUAGES.includes(language) ? language : 'vi')
+            .input('email', sql.VarChar(255), normalizedEmail)
+            .input('password_hash', sql.VarChar(255), password_hash)
+            .input('full_name', sql.NVarChar(255), full_name.trim())
+            .input('department', sql.NVarChar(100), normalizedDepartment)
+            .input('language', sql.VarChar(10), selectedLanguage)
+            .input('employee_code', sql.VarChar(50), normalizedEmployeeCode)
+            .input('status', sql.VarChar(20), 'active')
             .query(`
-                INSERT INTO dbo.users (email, password_hash, full_name, department, language, role_id, is_active, created_at)
-                VALUES (@email, @password_hash, @full_name, @department, @language, 2, 1, GETDATE())
+                INSERT INTO dbo.users (
+                    email,
+                    password_hash,
+                    full_name,
+                    department,
+                    language,
+                    employee_code,
+                    role_id,
+                    is_active,
+                    status,
+                    created_at
+                )
+                VALUES (
+                    @email,
+                    @password_hash,
+                    @full_name,
+                    @department,
+                    @language,
+                    @employee_code,
+                    2,
+                    1,
+                    @status,
+                    GETDATE()
+                )
             `);
 
         return res.status(201).json({
@@ -57,9 +133,9 @@ exports.register = async (req, res) => {
 
     } catch (error) {
         console.error('Lỗi Register:', error);
-        return res.status(500).json({ 
-            success: false, 
-            message: 'Lỗi hệ thống, vui lòng thử lại sau.' 
+        return res.status(500).json({
+            success: false,
+            message: 'Lỗi hệ thống, vui lòng thử lại sau.'
         });
     }
 };
@@ -146,7 +222,8 @@ exports.login = async (req, res) => {
                 Email: user.email,
                 RoleId: user.role_id,
                 Department: user.department,
-                language: user.language || 'vi'
+                language: user.language || 'vi',
+                EmployeeCode: user.employee_code || ''
             }
         });
 
@@ -181,6 +258,7 @@ exports.getMe = async (req, res) => {
             .query(`
                 SELECT u.user_id AS UserId,
                        u.full_name AS full_name,
+                       u.employee_code AS employee_code,
                        COALESCE(NULLIF(u.full_name, ''), u.email) AS Username,
                        u.email AS Email,
                        u.role_id AS RoleId,
@@ -225,6 +303,7 @@ exports.getMe = async (req, res) => {
                 department: user.department,
                 avatar_url: user.avatar_url || '',
                 language: user.language || 'vi',
+                employee_code: user.employee_code || '',
                 // Vai trò (lấy từ dbo.roles) để trang cá nhân hiển thị — chỉ xem, không sửa
                 role_id: user.RoleId,
                 role_name: user.role_name || '',

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, forwardRef }
 import { createPortal } from 'react-dom';
 import { ArrowDownAZ, ArrowDownZA, Loader2, Search, X } from 'lucide-react';
 import { fetchDistinctColumnValues } from '../../services/warehouseService';
-import { isDateColumn, NUMERIC_COLS } from './warehouseConfig';
+import { isDateColumn, isNumericLikeColumn } from './warehouseConfig';
 
 export const FILTER_EMPTY_LABEL = '(Trống)';
 
@@ -34,7 +34,8 @@ export default function ColumnFilterMenu(props) {
 
     const isSorted = sortBy === column;
     const isDate = isDateColumn(column);
-    const isNumeric = NUMERIC_COLS.has(column);
+    // isNumericLikeColumn phủ cả STT/Error_No/*_Qty của Lab (không chỉ NUMERIC_COLS kho)
+    const isNumeric = isNumericLikeColumn(column);
     const ascLabel = isDate ? 'Cũ nhất → Mới nhất' : isNumeric ? 'Nhỏ → Lớn' : 'Sắp xếp từ A đến Z';
     const descLabel = isDate ? 'Mới nhất → Cũ nhất' : isNumeric ? 'Lớn → Nhỏ' : 'Sắp xếp từ Z đến A';
 

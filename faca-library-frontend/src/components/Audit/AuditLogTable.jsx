@@ -4,10 +4,52 @@ import Skeleton from '../common/Skeleton';
 import ModalShell from '../admin/ModalShell';
 import {
     formatAuditDate, getActionMeta, isRestorableLog, parseChangeDetail,
-    parseRestoredIndexes, toEntries, truncateValue,
+    parseRestoredIndexes, resolveActorName, resolveIpAddress, toEntries, truncateValue,
 } from './auditConfig';
 
-/** Bảng Trước / Sau (2 cột màu) cho log UPDATE. */
+const LOT_FIELDS = [
+    'StockQty',
+    'ShipmentQty',
+    'DefectQty',
+    'InAnalysisQty',
+    'ScrappedQty',
+    'IQAScrapQty',
+    'DRI',
+    'Remark',
+];
+
+function formatCellValue(val) {
+    if (val === null || val === undefined || val === '') return '';
+    if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+        return String(val);
+    }
+    if (Array.isArray(val)) {
+        return val.map(formatCellValue).filter(Boolean).join(', ');
+    }
+    if (typeof val === 'object') {
+        if (val.LotCode || val.InventoryLotID != null) {
+            const title = val.LotCode
+                ? `${val.LotCode}${val.InventoryLotID != null ? ` (#${val.InventoryLotID})` : ''}`
+                : `Lot #${val.InventoryLotID}`;
+            const stats = LOT_FIELDS
+                .filter((k) => val[k] !== undefined && val[k] !== null && val[k] !== '')
+                .map((k) => `${k}: ${val[k]}`);
+            return stats.length ? `${title} | ${stats.join(', ')}` : title;
+        }
+        try {
+            return JSON.stringify(val);
+        } catch {
+            return '[Object]';
+        }
+    }
+    return String(val);
+}
+
+const isLegacySummaryRow = (entry) => {
+    const f = String(entry?.field || '').trim();
+    return !f || f === '…' || /trường khác/i.test(f);
+};
+
 function DiffTable({ entries }) {
     return (
         <table className="w-full overflow-hidden rounded-lg border border-slate-200 text-xs">
@@ -19,35 +61,32 @@ function DiffTable({ entries }) {
                 </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
-                {entries.map((e, i) => (
-                    <tr key={`${e.field}-${i}`}>
-                        <td className="px-3 py-1.5 font-mono font-semibold text-slate-700">{e.field}</td>
-                        <td className="px-3 py-1.5">
-                            <span className="block truncate rounded bg-red-50 px-1.5 py-0.5 font-mono text-red-700" title={e.old}>
-                                {truncateValue(e.old, 80) || '(trống)'}
-                            </span>
-                        </td>
-                        <td className="px-3 py-1.5">
-                            <span className="block truncate rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-emerald-700" title={e.new}>
-                                {truncateValue(e.new, 80) || '(trống)'}
-                            </span>
-                        </td>
-                    </tr>
-                ))}
+                {entries.map((e, i) => {
+                    const oldStr = formatCellValue(e.old);
+                    const newStr = formatCellValue(e.new);
+                    return (
+                        <tr key={`${e.field}-${i}`}>
+                            <td className="px-3 py-1.5 align-top font-mono font-semibold text-slate-700">{e.field}</td>
+                            <td className="px-3 py-1.5 align-top">
+                                <span className="block whitespace-pre-wrap break-words rounded bg-red-50 px-1.5 py-0.5 font-mono text-red-700" title={oldStr}>
+                                    {oldStr || '(trống)'}
+                                </span>
+                            </td>
+                            <td className="px-3 py-1.5 align-top">
+                                <span className="block whitespace-pre-wrap break-words rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-emerald-700" title={newStr}>
+                                    {newStr || '(trống)'}
+                                </span>
+                            </td>
+                        </tr>
+                    );
+                })}
             </tbody>
         </table>
     );
 }
 
-/** Bảng key-value 2 cột: Tên trường (đậm) | Giá trị — hiển thị TRỌN vẹn
- * (break-all / pre-wrap, không truncate) để dữ liệu dòng bị xóa không bị cắt xén.
- * Lọc bỏ mục tóm tắt legacy "…" / "(+N trường khác)" của log cũ (trước fix backend
- * AUDIT_MAX_FIELDS_PER_ROW=12) để bảng luôn đếm đúng 25 cột dữ liệu thật.
- */
 function KeyValueTable({ entries }) {
-    const visible = (entries || []).filter(
-        (e) => e && String(e.field || '').trim() !== '…' && !/trường khác/i.test(String(e.field || '')),
-    );
+    const visible = (entries || []).filter((e) => !isLegacySummaryRow(e));
     return (
         <table className="w-full overflow-hidden rounded-lg border border-slate-200 text-xs">
             <thead className="bg-slate-100 text-[11px] uppercase tracking-wide text-slate-500">
@@ -57,36 +96,29 @@ function KeyValueTable({ entries }) {
                 </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
-                {visible.map((e, i) => (
-                    <tr key={`${e.field}-${i}`}>
-                        <td className="bg-slate-50 px-3 py-1.5 align-top font-mono font-bold break-words text-slate-700">{e.field}</td>
-                        <td className="px-3 py-1.5 align-top font-mono text-slate-800">
-                            {e.value ? (
-                                <span className="whitespace-pre-wrap break-all">{e.value}</span>
-                            ) : (
-                                <span className="italic text-slate-400">(trống)</span>
-                            )}
-                        </td>
-                    </tr>
-                ))}
+                {visible.map((e, i) => {
+                    const valStr = formatCellValue(e.value);
+                    return (
+                        <tr key={`${e.field}-${i}`}>
+                            <td className="bg-slate-50 px-3 py-1.5 align-top font-mono font-bold break-words text-slate-700">{e.field}</td>
+                            <td className="px-3 py-1.5 align-top font-mono text-slate-800">
+                                {valStr ? (
+                                    <span className="whitespace-pre-wrap break-all">{valStr}</span>
+                                ) : (
+                                    <span className="italic text-slate-400">(trống)</span>
+                                )}
+                            </td>
+                        </tr>
+                    );
+                })}
             </tbody>
         </table>
     );
 }
 
-/**
- * DataView — khung xem key-value: render TOÀN BỘ entries (Object.entries(record)),
- * KHÔNG slice/limit, KHÔNG rút gọn bằng "..." hay "(+N trường khác)".
- * Bảng nằm trong vùng cuộn max-h + overflow-y-auto; nút "Xem đầy đủ (N cột)"
- * mở Modal render toàn bộ danh sách key-value với max-h-[70vh].
- * (Dùng cho snapshot dòng trong BulkDetail / log đơn — vd 13 trường SBN27.)
- */
 function DataView({ entries, columnLabel = 'cột' }) {
     const [showFull, setShowFull] = useState(false);
-    // Bỏ mục tóm tắt legacy "…" để đếm đúng số cột dữ liệu thật (đủ 25 cột)
-    const visible = (entries || []).filter(
-        (e) => e && String(e.field || '').trim() !== '…' && !/trường khác/i.test(String(e.field || '')),
-    );
+    const visible = (entries || []).filter((e) => !isLegacySummaryRow(e));
     const total = visible.length;
     return (
         <div>
@@ -95,9 +127,7 @@ function DataView({ entries, columnLabel = 'cột' }) {
             </div>
             {total > 0 && (
                 <div className="mt-1 flex items-center justify-between gap-2">
-                    <p className="text-[11px] text-slate-400">
-                        Hiển thị đầy đủ {total} {columnLabel}
-                    </p>
+                    <p className="text-[11px] text-slate-400">Hiển thị đầy đủ {total} {columnLabel}</p>
                     <button
                         type="button"
                         onClick={() => setShowFull(true)}
@@ -109,9 +139,7 @@ function DataView({ entries, columnLabel = 'cột' }) {
             )}
             {showFull && (
                 <ModalShell size="lg" onClose={() => setShowFull(false)}>
-                    <p className="text-sm font-bold text-slate-900">
-                        Xem đầy đủ — {total} {columnLabel}
-                    </p>
+                    <p className="text-sm font-bold text-slate-900">Xem đầy đủ — {total} {columnLabel}</p>
                     <div className="mt-3 max-h-[70vh] overflow-y-auto rounded-xl border border-slate-200">
                         <KeyValueTable entries={visible} />
                     </div>
@@ -130,14 +158,12 @@ function DataView({ entries, columnLabel = 'cột' }) {
     );
 }
 
-/** Badge loại thay đổi trong payload bulk. */
 const BULK_TYPE_META = {
     INSERT: { label: 'Thêm', cls: 'bg-emerald-100 text-emerald-700 ring-emerald-200' },
     UPDATE: { label: 'Sửa', cls: 'bg-sky-100 text-sky-700 ring-sky-200' },
     DELETE: { label: 'Xóa', cls: 'bg-red-100 text-red-700 ring-red-200' },
 };
 
-/** Chi tiết payload bulk: chip thống kê + danh sách từng dòng thay đổi. */
 function BulkDetail({ detail, restoredIdx = [], onRestoreRow = null }) {
     const { summary, changes, truncated } = detail;
     const chips = [
@@ -191,18 +217,22 @@ function BulkDetail({ detail, restoredIdx = [], onRestoreRow = null }) {
                             </div>
                             {Array.isArray(ch.fields) && ch.fields.length > 0 && (
                                 <ul className="mt-1 max-h-36 space-y-0.5 overflow-y-auto pr-1">
-                                    {ch.fields.map((f, j) => (
-                                        <li key={`${f.field}-${j}`} className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                                            <span className="font-mono font-semibold text-slate-700">{f.field}</span>
-                                            <span className="max-w-[160px] truncate rounded bg-red-50 px-1 font-mono text-red-700 line-through">
-                                                {truncateValue(f.old_value, 40) || '(trống)'}
-                                            </span>
-                                            <span className="text-slate-400">→</span>
-                                            <span className="max-w-[160px] truncate rounded bg-emerald-50 px-1 font-mono text-emerald-700">
-                                                {truncateValue(f.new_value, 40) || '(trống)'}
-                                            </span>
-                                        </li>
-                                    ))}
+                                    {ch.fields.map((f, j) => {
+                                        const oldStr = formatCellValue(f.old_value);
+                                        const newStr = formatCellValue(f.new_value);
+                                        return (
+                                            <li key={`${f.field}-${j}`} className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                                <span className="font-mono font-semibold text-slate-700">{f.field}</span>
+                                                <span className="max-w-[260px] truncate rounded bg-red-50 px-1 font-mono text-red-700 line-through" title={oldStr}>
+                                                    {truncateValue(oldStr, 80) || '(trống)'}
+                                                </span>
+                                                <span className="text-slate-400">→</span>
+                                                <span className="max-w-[260px] truncate rounded bg-emerald-50 px-1 font-mono text-emerald-700" title={newStr}>
+                                                    {truncateValue(newStr, 80) || '(trống)'}
+                                                </span>
+                                            </li>
+                                        );
+                                    })}
                                 </ul>
                             )}
                             {ch.data && typeof ch.data === 'object' && (
@@ -223,11 +253,6 @@ function BulkDetail({ detail, restoredIdx = [], onRestoreRow = null }) {
     );
 }
 
-/**
- * ChangeDetail — render chi tiết thay đổi theo kind từ parseChangeDetail():
- * diff → bảng Trước/Sau · row → key-value · bulk → chip + list ·
- * restore → badge "từ log #id" + bảng · raw → pre · empty → "—".
- */
 export function ChangeDetail({ log, onRestoreRow = null }) {
     const detail = parseChangeDetail(log.changes_json);
     switch (detail.kind) {
@@ -240,9 +265,7 @@ export function ChangeDetail({ log, onRestoreRow = null }) {
                 </pre>
             );
         case 'diff':
-            return detail.entries.length ? (
-                <DiffTable entries={detail.entries} />
-            ) : <span className="text-xs text-slate-400">—</span>;
+            return detail.entries.length ? <DiffTable entries={detail.entries} /> : <span className="text-xs text-slate-400">—</span>;
         case 'row':
             return <DataView entries={detail.entries} />;
         case 'bulk':
@@ -279,14 +302,6 @@ export function ChangeDetail({ log, onRestoreRow = null }) {
     }
 }
 
-/**
- * AuditLogTable — bảng nhật ký chỉnh sửa dữ liệu.
- * Mỗi dòng có thể mở rộng để xem chi tiết Before/After (bảng key-value).
- * Admin: hiện cột "Thao tác" với nút Xóa từng dòng (mở modal xác nhận).
- *
- * @param {{logs: Array, loading?: boolean, canRestore?: boolean,
- *          onRestore?: Function, onDelete?: Function}} props
- */
 export default function AuditLogTable({ logs = [], loading = false, canRestore = false, onRestore = null, onDelete = null }) {
     const [expandedId, setExpandedId] = useState(null);
 
@@ -333,15 +348,16 @@ export default function AuditLogTable({ logs = [], loading = false, canRestore =
                         </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                        {logs.map((log) => {
+                        {logs.map((log, idx) => {
                             const meta = getActionMeta(log.action_type);
-                            const open = expandedId === log.audit_id;
+                            const rowKey = log.audit_id ?? `${log.table_name}-${log.record_id}-${idx}`;
+                            const open = expandedId === rowKey;
                             const restorable = canRestore && isRestorableLog(log);
                             const restoredIdx = parseRestoredIndexes(log.restored_indexes);
                             return (
-                                <Fragment key={log.audit_id}>
+                                <Fragment key={rowKey}>
                                     <tr
-                                        onClick={() => setExpandedId(open ? null : log.audit_id)}
+                                        onClick={() => setExpandedId(open ? null : rowKey)}
                                         className="cursor-pointer transition hover:bg-slate-50"
                                     >
                                         <td className="px-3 py-3 text-slate-400">
@@ -376,10 +392,12 @@ export default function AuditLogTable({ logs = [], loading = false, canRestore =
                                         <td className="px-4 py-3">
                                             <span className="inline-flex items-center gap-1.5 text-slate-700">
                                                 <User size={13} className="text-slate-400" />
-                                                {log.changed_by_name || log.changed_by || '—'}
+                                                {resolveActorName(log)}
                                             </span>
                                         </td>
-                                        <td className="px-4 py-3 font-mono text-xs text-slate-500">{log.ip_address || '—'}</td>
+                                        <td className="px-4 py-3 font-mono text-xs text-slate-500">
+                                            {resolveIpAddress(log)}
+                                        </td>
                                         {onDelete && (
                                             <td className="px-4 py-3 text-right">
                                                 <button

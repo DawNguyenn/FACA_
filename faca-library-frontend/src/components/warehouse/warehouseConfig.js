@@ -130,6 +130,34 @@ export const nextSortDir = (col, sortBy, sortDir) => {
     return sortDir === 'desc' ? 'asc' : 'desc';
 };
 
+// ===== Hỗ trợ sắp xếp chuỗi thông minh (natural sort) cho bảng lớn =====
+// Collator dùng chung: numeric=true để "2" < "10", "BC999" < "BC1045" (tự bóc tách phần
+// số nằm trong chuỗi). Tạo MỘT LẦN ở module scope — localeCompare với options object sẽ
+// tạo collator mới cho MỖI phép so sánh -> cực chậm khi sort 10.000 dòng (~130.000 lần so).
+export const naturalCollator = new Intl.Collator('vi', { numeric: true, sensitivity: 'base' });
+
+// Cột kiểu số theo TÊN (bổ sung cho NUMERIC_COLS — Lab có STT / Error_No chưa nằm trong Set):
+// STT, Error_No, *_Qty, *_SL, *_pack, *_Ton, RnD, Dem_SL, So_pack...
+const NUMERIC_NAME_RE = /^(?:STT(?:_pack)?|Error_No|Dem_SL|So_pack|RnD|Tong_ton|Tong_Qty_Ton|Qty_Ton_Kho|Ton_Kho|Qty(?:_Xuat_Hang)?|Shipment_Qty|Pack_Qty|Xuat_\d+_Qty)$|_(?:Qty|SL|pack|Ton)$/;
+
+/** Cột có giá trị kiểu số (sort theo Number thay vì chuỗi — fix STT "1","2","10")? */
+export const isNumericLikeColumn = (col) => NUMERIC_COLS.has(String(col)) || NUMERIC_NAME_RE.test(String(col));
+
+/**
+ * Ép 1 giá trị ô về Number để sort: "1234", "1,234" (nghìn) đều được.
+ * Thử Number nguyên bản TRƯỚC (giữ nguyên số thập phân "1.5"), chỉ khi NaN mới
+ * bỏ dấu phân cách nghìn rồi thử lại. Trả về null nếu KHÔNG phải số
+ * (dùng để đẩy ô rỗng / chuỗi xuống cuối bảng).
+ */
+export const parseSortableNumber = (value) => {
+    const s = String(value ?? '').trim();
+    if (!s) return null;
+    const direct = Number(s);
+    if (Number.isFinite(direct)) return direct;
+    const stripped = Number(s.replace(/[.,\s]/g, ''));
+    return Number.isFinite(stripped) ? stripped : null;
+};
+
 // Template dự phòng cho modal "Tạo sheet mới" khi backend chưa trả về danh sách templates
 export const FALLBACK_TEMPLATES = [
     { value: 'npi', label: 'npi — Dự án NPI' },

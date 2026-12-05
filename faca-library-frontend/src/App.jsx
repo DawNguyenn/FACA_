@@ -13,6 +13,7 @@ import WarehouseExcelViewer from './pages/WarehouseExcelViewer';
 import WarehouseEditPage from './pages/WarehouseEditPage';
 import LabView from './pages/LabView';
 import LabManagement from './pages/LabManagement';
+import LabPickingManager from './pages/LabPickingManager';
 import LeftoverView from './pages/LeftoverView';
 import LeftoverManagement from './pages/LeftoverManagement';
 import InventoryLotsPage from './pages/InventoryLotsPage';
@@ -23,6 +24,13 @@ import Footer from './components/layout/Footer';
 import ToastProvider from './components/common/ToastProvider';
 import ErrorBoundary from './components/common/ErrorBoundary';
 import NotFoundPage from './pages/NotFoundPage';
+import LabInboundOrderForm from './components/warehouse/LabInboundOrderForm';
+import MaterialIssuanceForm from './components/warehouse/MaterialIssuanceForm';
+import NpiRequestHistoryPage from './components/warehouse/NpiRequestHistoryPage';
+import PickingRequestForm from './components/warehouse/PickingRequestForm';
+import InventoryTransactionsPage from './components/warehouse/InventoryTransactionsPage';
+import NpiPmConfirmPage from './pages/NpiPmConfirmPage';
+import NpiWarehouseConfirmPage from './pages/NpiWarehouseConfirmPage';
 import { isAdmin, canEditWarehouse } from './services/authUtils';
 
 // Component layout chứa Header, Nội dung chính và Footer
@@ -48,7 +56,6 @@ const ProtectedRoute = ({ children }) => {
 };
 
 // Component bảo vệ Route dành cho Admin (Bắt buộc đăng nhập + có quyền Admin)
-// Người dùng không có quyền Admin sẽ bị chuyển hướng về trang chủ
 const AdminRoute = ({ children }) => {
     const token = localStorage.getItem('token');
     if (!token) {
@@ -60,9 +67,7 @@ const AdminRoute = ({ children }) => {
     return children;
 };
 
-// Component bảo vệ Route "Edit Warehouse" (chỉ Admin & Warehouse được phép).
-// Người dùng không có quyền (vd User) cố tình vào URL trực tiếp sẽ bị chuyển hướng
-// về trang xem dữ liệu (Read-only) tương ứng thay vì báo 403.
+// Component bảo vệ Route "Edit Warehouse" (chỉ Admin & Warehouse được phép)
 const WarehouseEditRoute = ({ children, redirectTo = '/warehouse' }) => {
     const token = localStorage.getItem('token');
     if (!token) {
@@ -84,11 +89,11 @@ function App() {
                 <Route path="/login" element={<Login />} />
                 <Route path="/register" element={<Register />} />
 
-                {/* Route Quên mật khẩu & Đặt lại mật khẩu (truy cập từ link trong email) */}
+                {/* Route Quên mật khẩu & Đặt lại mật khẩu */}
                 <Route path="/forgot-password" element={<ForgotPassword />} />
                 <Route path="/reset-password" element={<ResetPassword />} />
 
-                {/* Route Trang chủ & các trang nghiệp vụ (Được bảo vệ + Có Header & Footer) */}
+                {/* Route Trang chủ */}
                 <Route 
                     path="/" 
                     element={
@@ -100,7 +105,7 @@ function App() {
                     } 
                 />
 
-                {/* Admin: User Dashboard (chỉ dành cho Admin) */}
+                {/* Admin: User Dashboard */}
                 <Route
                     path="/admin"
                     element={
@@ -112,7 +117,7 @@ function App() {
                     }
                 />
 
-                {/* Admin: Quản lý người dùng (chỉ dành cho Admin) */}
+                {/* Admin: Quản lý người dùng */}
                 <Route
                     path="/admin/users"
                     element={
@@ -124,7 +129,7 @@ function App() {
                     }
                 />
 
-                {/* Admin: Quản lý yêu cầu cấp quyền (chỉ dành cho Admin) */}
+                {/* Admin: Quản lý yêu cầu cấp quyền */}
                 <Route
                     path="/admin/role-requests"
                     element={
@@ -148,7 +153,7 @@ function App() {
                     }
                 />
 
-                {/* Quản lý Lỗi: thư viện báo cáo PowerPoint quét từ OneDrive (?category=Electrical|Optical|Mechanical) */}
+                {/* Quản lý Lỗi: thư viện báo cáo PowerPoint */}
                 <Route
                     path="/issues/reports"
                     element={
@@ -184,7 +189,123 @@ function App() {
                     }
                 />
 
-                {/* Edit Warehouse — trang chỉnh sửa dữ liệu kho (chỉ Admin & Warehouse) */}
+                {/* PHIẾU NHẬP KHO (chỉ Admin & Warehouse) */}
+                <Route
+                    path="/warehouse/inbound"
+                    element={
+                        <WarehouseEditRoute>
+                            <MainLayout>
+                                <LabInboundOrderForm />
+                            </MainLayout>
+                        </WarehouseEditRoute>
+                    }
+                />
+
+                {/* PHIẾU Yêu cầu cấp liệu (tất cả user đã đăng nhập) */}
+                <Route
+                    path="/warehouse/material-issuance"
+                    element={
+                        <ProtectedRoute>
+                            <MainLayout>
+                                <MaterialIssuanceForm />
+                            </MainLayout>
+                        </ProtectedRoute>
+                    }
+                />
+
+                {/* Duyệt phiếu NPI - R&D PM */}
+                <Route
+                    path="/npi/pm-confirm"
+                    element={
+                        <ProtectedRoute>
+                            <MainLayout>
+                                <NpiPmConfirmPage />
+                            </MainLayout>
+                        </ProtectedRoute>
+                    }
+                />
+
+                {/* Xác nhận xuất kho NPI - R&D Warehouse Staff */}
+                <Route
+                    path="/npi/warehouse-confirm"
+                    element={
+                        <ProtectedRoute>
+                            <MainLayout>
+                                <NpiWarehouseConfirmPage />
+                            </MainLayout>
+                        </ProtectedRoute>
+                    }
+                />
+
+                {/* PHIẾU KIỂM KÊ (chỉ Admin & Warehouse) */}
+                <Route
+                    path="/warehouse/stocktake"
+                    element={
+                        <WarehouseEditRoute>
+                            <MainLayout>
+                                <NpiRequestHistoryPage />
+                            </MainLayout>
+                        </WarehouseEditRoute>
+                    }
+                />
+
+                {/* TẠO YÊU CẦU NHẶT MẪU / Yêu cầu cấp liệu LAB */}
+                <Route
+                    path="/warehouse/picking-request"
+                    element={
+                        <ProtectedRoute>
+                            <MainLayout>
+                                <PickingRequestForm />
+                            </MainLayout>
+                        </ProtectedRoute>
+                    }
+                />
+                <Route
+                    path="/picking-request"
+                    element={
+                        <ProtectedRoute>
+                            <MainLayout>
+                                <PickingRequestForm />
+                            </MainLayout>
+                        </ProtectedRoute>
+                    }
+                />
+
+                {/* QUẢN LÝ NHẶT MẪU & CẤP HÀNG LAB */}
+                <Route
+                    path="/lab-picking-manager"
+                    element={
+                        <WarehouseEditRoute redirectTo="/lab-view">
+                            <MainLayout>
+                                <LabPickingManager />
+                            </MainLayout>
+                        </WarehouseEditRoute>
+                    }
+                />
+
+                {/* LỊCH SỬ BIẾN ĐỘNG / GIAO DỊCH KHO */}
+                <Route
+                    path="/warehouse/transactions"
+                    element={
+                        <ProtectedRoute>
+                            <MainLayout>
+                                <InventoryTransactionsPage />
+                            </MainLayout>
+                        </ProtectedRoute>
+                    }
+                />
+                <Route
+                    path="/warehouse/inventory-transactions"
+                    element={
+                        <ProtectedRoute>
+                            <MainLayout>
+                                <InventoryTransactionsPage />
+                            </MainLayout>
+                        </ProtectedRoute>
+                    }
+                />
+
+                {/* Edit Warehouse */}
                 <Route
                     path="/warehouse/edit"
                     element={
@@ -196,7 +317,7 @@ function App() {
                     }
                 />
 
-                {/* Dữ liệu Lab — bảng chỉ xem 13 sheet Lab (mọi role đăng nhập, dùng chung API Warehouse) */}
+                {/* Dữ liệu Lab */}
                 <Route
                     path="/lab-view"
                     element={
@@ -208,7 +329,7 @@ function App() {
                     }
                 />
 
-                {/* Chỉnh sửa dữ liệu Lab — bảng nhập liệu 13 sheet Lab (chỉ Admin & Warehouse, dùng chung API Warehouse) */}
+                {/* Chỉnh sửa dữ liệu Lab */}
                 <Route
                     path="/lab-management"
                     element={
@@ -220,7 +341,7 @@ function App() {
                     }
                 />
 
-                {/* Leftover Y26-Y27 — bảng chỉ xem sheet Leftover (mọi role đăng nhập, dùng chung API Warehouse) */}
+                {/* Leftover Y26-Y27 */}
                 <Route
                     path="/leftover-view"
                     element={
@@ -232,7 +353,7 @@ function App() {
                     }
                 />
 
-                {/* Chỉnh sửa Leftover Y26-Y27 — bảng nhập liệu Excel-like (chỉ Admin & Warehouse, dùng chung API Warehouse) */}
+                {/* Chỉnh sửa Leftover Y26-Y27 */}
                 <Route
                     path="/leftover-management"
                     element={
@@ -244,7 +365,7 @@ function App() {
                     }
                 />
 
-                {/* Inventory Lots (tách riêng khỏi Kho dữ liệu Excel) */}
+                {/* Inventory Lots */}
                 <Route
                     path="/warehouse/inventory-lots"
                     element={
@@ -268,7 +389,7 @@ function App() {
                     }
                 />
 
-                {/* Tìm kiếm nội dung từng slide PowerPoint + xem đúng slide qua iframe */}
+                {/* Tìm kiếm nội dung từng slide PowerPoint */}
                 <Route
                     path="/search"
                     element={
@@ -280,7 +401,7 @@ function App() {
                     }
                 />
 
-                {/* Trang 404 cho mọi URL không tồn tại (vẫn có Header/Footer, yêu cầu đăng nhập) */}
+                {/* Trang 404 cho mọi URL không tồn tại */}
                 <Route
                     path="*"
                     element={

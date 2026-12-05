@@ -3,7 +3,7 @@ import apiClient from './apiClient';
 /**
  * Upload an Excel file for background processing.
  *
- * @param {File} file  — the .xlsx file selected by the user
+ * @param {File} file — the .xlsx file selected by the user
  * @returns {Promise<{success, importId, status}>}
  */
 export const importExcelFile = async (file) => {
@@ -69,10 +69,70 @@ export const getPaginatedInventory = async (params = {}) => {
     return data;
 };
 
+/** R&D Sample Inventory APIs - Khác với inventory import cũ */
+/** Lấy danh sách lô tồn kho có phân trang và filter theo Project/Build/Material/Lot */
+export const getPaginatedInventoryRnD = async ({
+    page = 1,
+    limit = 50,
+    search,
+    project,
+    build,
+    material,
+    lotCode,
+} = {}) => {
+    const { data } = await apiClient.get('/warehouse/inventory-lots', {
+        params: { page, limit, search, project, build, material, lotCode },
+    });
+    return data;
+};
+
+/** Xuất mẫu FA - Checkout */
+/** Tham số: lotId, sourceBucket ('STOCK'|'DEFECT'), quantity, issueId (optional), newSymptom (optional), note */
+export const faCheckout = async (payload) => {
+    const { data: res } = await apiClient.post('/warehouse/fa-checkout', payload);
+    return res;
+};
+
+/** Post-FA Update - Cập nhật sau phân tích */
+/** Tham số: lotId, quantity, result ('DESTROYED'|'RETURNED'), note */
+export const postFaUpdate = async (payload) => {
+    const { data: res } = await apiClient.post('/warehouse/post-fa', payload);
+    return res;
+};
+
+/** Stocktake - Kiểm kê tồn kho thực tế */
+/** Tham số: PeriodName, PerformedBy, Lines [{ MaterialID, BuildID, ActualQty, LotCode, Note }] */
+export const stocktake = async (payload) => {
+    const { data: res } = await apiClient.post('/warehouse/stocktake', payload);
+    return res;
+};
+
+/** Lấy lịch sử giao dịch cho 1 Lot */
+/** Tham số: lotId, page, limit */
+export const getInventoryTransactions = async ({ lotId, page = 1, limit = 50 } = {}) => {
+    const { data } = await apiClient.get('/warehouse/inventory-transactions', {
+        params: { lotId, page, limit },
+    });
+    return data;
+};
+
+/** Nhập kho đơn hàng (INBOUND) cho R&D */
+/** Tham số: projectId, buildId, materialId, lotCode, initialCondition, quantity, note */
+export const createInbound = async (payload) => {
+    const { data: res } = await apiClient.post('/warehouse/inbound', payload);
+    return res;
+};
+
 export default {
     importExcelFile,
     getImportStatus,
     getImportErrors,
     getInventoryLots,
     getPaginatedInventory,
+    getPaginatedInventoryRnD,
+    faCheckout,
+    postFaUpdate,
+    stocktake,
+    getInventoryTransactions,
+    createInbound,
 };

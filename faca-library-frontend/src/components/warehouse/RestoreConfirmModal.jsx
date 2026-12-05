@@ -3,8 +3,8 @@ import { AlertTriangle, RotateCcw } from 'lucide-react';
 import ModalShell from '../admin/ModalShell';
 import { useToast } from '../common/ToastProvider';
 import { restoreAuditLog } from '../../services/auditLogService';
-import { ChangeDetail } from './AuditLogTable';
-import { formatAuditDate, getActionMeta, isRestorableLog, parseChangeDetail, parseRestoredIndexes } from './auditConfig';
+import { ChangeDetail } from '../Audit/AuditLogTable';
+import { formatAuditDate, getActionMeta, isRestorableLog, parseChangeDetail, parseRestoredIndexes } from '../Audit/auditConfig';
 
 /**
  * RestoreConfirmModal — modal xác nhận KHÔI PHỤC dữ liệu từ 1 bản ghi nhật ký.

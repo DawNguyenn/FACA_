@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { BookOpen, ChevronLeft, ChevronRight, Cpu, FlaskConical } from 'lucide-react';
-import { ChipArt, FlaskArt, LensArt } from './HeroArt';
+import { BookOpen, ChevronLeft, ChevronRight, Cpu, FlaskConical, Package } from 'lucide-react';
+import { ChipArt, FlaskArt, LeftoverArt, LensArt } from './HeroArt';
 
 const AUTOPLAY_MS = 4000;
 
@@ -35,10 +35,20 @@ const SLIDES = [
         glow: 'rgba(251,113,133,0.55)',
         art: 'flask',
     },
+    {
+        key: 'leftover',
+        badgeKey: 'heroLeftoverBadge',
+        titleKey: 'heroLeftoverTitle',
+        descKey: 'heroLeftoverDesc',
+        icon: Package,
+        accent: '#10b981',
+        glow: 'rgba(16,185,129,0.55)',
+        art: 'leftover',
+    },
 ];
 
 /**
- * HeroSlider — vùng banner động phía trên Stat Card: 3 slide fade autoplay 4s,
+ * HeroSlider — vùng banner động phía trên Stat Card: các slide fade autoplay 4s,
  * dots + mũi tên điều hướng, minh họa SVG công nghệ có glow nổi trên nền tối.
  */
 export default function HeroSlider({ t }) {
@@ -108,6 +118,7 @@ export default function HeroSlider({ t }) {
                     {slide.art === 'lens' && <LensArt />}
                     {slide.art === 'flask' && <FlaskArt />}
                     {slide.art === 'chip' && <ChipArt />}
+                    {slide.art === 'leftover' && <LeftoverArt />}
                     <span className="home-hero-art-chip">
                         <Icon size={22} />
                     </span>
