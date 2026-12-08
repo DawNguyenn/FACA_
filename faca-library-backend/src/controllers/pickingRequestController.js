@@ -1,4 +1,5 @@
 const { sql, poolPromise } = require('../config/db');
+const { buildLabRowPayload, upsertLabSampleRecord, syncItemsToLab } = require('../services/labSyncService');
 
 const existingColsCache = new Map();
 let cachedAllowedTxTypes = null;
@@ -93,6 +94,164 @@ async function resolveFallbackEmployeeId(transaction, actorId) {
 }
 
 /**
+ * Ghi lịch sử mẫu Lab vào bảng dbo.InventoryTransactions mới (không dùng tồn kho lô).
+ */
+async function insertLabInventoryTransactions(transaction, entries = []) {
+  const list = Array.isArray(entries) ? entries : [];
+  if (list.length === 0) return;
+
+  const txCols = await getTableColumns(transaction, 'InventoryTransactions');
+  const hasConfirmedQtyCol = txCols.has('ConfirmedQty');
+
+  for (const item of list) {
+    const txType = String(item.TransactionType || 'LAB_PICKING').trim().toUpperCase();
+    const refNo = item.ReferenceNo ? String(item.ReferenceNo).trim() : null;
+    const barcode = item.Barcode ? String(item.Barcode).trim() : null;
+    const vcmId = item.VCM_ID ? String(item.VCM_ID).trim() : null;
+    const sampleType = item.SampleType ? String(item.SampleType).trim() : null;
+    const modelName = item.ModelName ? String(item.ModelName).trim() : null;
+    const config = item.Config ? String(item.Config).trim() : null;
+
+    const rawQty = Number(item.Quantity);
+    const quantity = Number.isNaN(rawQty) || rawQty <= 0 ? 1 : Math.round(rawQty);
+
+    const defaultConfirmedQty = ['LAB_PICKING', 'PENDING', 'CANCELLED'].includes(txType)
+      ? 0
+      : quantity;
+    const rawConfirmedQty = Number(item.ConfirmedQty);
+    const confirmedQty =
+      item.ConfirmedQty !== undefined &&
+      item.ConfirmedQty !== null &&
+      !Number.isNaN(rawConfirmedQty) &&
+      rawConfirmedQty >= 0
+        ? Math.round(rawConfirmedQty)
+        : defaultConfirmedQty;
+
+    const analysisStatus = item.AnalysisStatus
+      ? String(item.AnalysisStatus).trim().toUpperCase()
+      : null;
+    const requesterName = item.RequesterName
+      ? String(item.RequesterName).trim()
+      : null;
+    const receiverName = item.ReceiverName
+      ? String(item.ReceiverName).trim()
+      : null;
+    const note = item.Note ? String(item.Note).trim() : null;
+
+    const dri =
+      item.DRI !== undefined && item.DRI !== null && !Number.isNaN(Number(item.DRI))
+        ? Number(item.DRI)
+        : null;
+    const employeeId =
+      item.EmployeeID !== undefined &&
+      item.EmployeeID !== null &&
+      !Number.isNaN(Number(item.EmployeeID))
+        ? Number(item.EmployeeID)
+        : null;
+    const createdBy =
+      item.CreatedBy !== undefined &&
+      item.CreatedBy !== null &&
+      !Number.isNaN(Number(item.CreatedBy))
+        ? Number(item.CreatedBy)
+        : employeeId;
+
+    const parsedDate = item.TransactionDate ? new Date(item.TransactionDate) : null;
+    const hasValidDate = parsedDate && !Number.isNaN(parsedDate.getTime());
+
+    const req = new sql.Request(transaction)
+      .input('TransactionType', sql.VarChar(50), txType)
+      .input('ReferenceNo', sql.NVarChar(60), refNo)
+      .input('Barcode', sql.NVarChar(100), barcode)
+      .input('VCM_ID', sql.NVarChar(100), vcmId)
+      .input('SampleType', sql.NVarChar(100), sampleType)
+      .input('ModelName', sql.NVarChar(150), modelName)
+      .input('Config', sql.NVarChar(150), config)
+      .input('Quantity', sql.Int, quantity)
+      .input('AnalysisStatus', sql.NVarChar(50), analysisStatus)
+      .input('RequesterName', sql.NVarChar(150), requesterName)
+      .input('ReceiverName', sql.NVarChar(150), receiverName)
+      .input('DRI', sql.Int, dri)
+      .input('EmployeeID', sql.Int, employeeId)
+      .input('Note', sql.NVarChar(sql.MAX), note)
+      .input('CreatedBy', sql.Int, createdBy);
+
+    if (hasConfirmedQtyCol) {
+      req.input('ConfirmedQty', sql.Int, confirmedQty);
+    }
+
+    const insertCols = [
+      'TransactionType',
+      'ReferenceNo',
+      'Barcode',
+      'VCM_ID',
+      'SampleType',
+      'ModelName',
+      'Config',
+      'Quantity',
+    ];
+    const insertVals = [
+      '@TransactionType',
+      '@ReferenceNo',
+      '@Barcode',
+      '@VCM_ID',
+      '@SampleType',
+      '@ModelName',
+      '@Config',
+      '@Quantity',
+    ];
+
+    if (hasConfirmedQtyCol) {
+      insertCols.push('ConfirmedQty');
+      insertVals.push('@ConfirmedQty');
+    }
+
+    insertCols.push(
+      'AnalysisStatus',
+      'RequesterName',
+      'ReceiverName',
+      'DRI',
+      'EmployeeID',
+      'Note',
+      'TransactionDate',
+      'CreatedBy',
+      'CreatedAt'
+    );
+
+    if (hasValidDate) {
+      req.input('TransactionDate', sql.DateTime2(3), parsedDate);
+      insertVals.push(
+        '@AnalysisStatus',
+        '@RequesterName',
+        '@ReceiverName',
+        '@DRI',
+        '@EmployeeID',
+        '@Note',
+        '@TransactionDate',
+        '@CreatedBy',
+        'SYSUTCDATETIME()'
+      );
+    } else {
+      insertVals.push(
+        '@AnalysisStatus',
+        '@RequesterName',
+        '@ReceiverName',
+        '@DRI',
+        '@EmployeeID',
+        '@Note',
+        'SYSUTCDATETIME()',
+        '@CreatedBy',
+        'SYSUTCDATETIME()'
+      );
+    }
+
+    await req.query(`
+      INSERT INTO dbo.InventoryTransactions (${insertCols.join(', ')})
+      VALUES (${insertVals.join(', ')});
+    `);
+  }
+}
+
+/**
  * POST /api/warehouse/picking-request
  * Tạo phiếu yêu cầu xuất/nhặt mẫu Lab với trạng thái PENDING
  */
@@ -132,6 +291,7 @@ async function createPickingRequest(req, res) {
       )}`;
 
     await transaction.begin();
+    const employeeId = await resolveFallbackEmployeeId(transaction, actorId);
 
     const insertReqResult = await new sql.Request(transaction)
       .input('RefNo', sql.NVarChar(100), refNo)
@@ -152,53 +312,157 @@ async function createPickingRequest(req, res) {
 
     const createdHeader = insertReqResult.recordset[0];
     const pickingRequestId = createdHeader.PickingRequestID;
+    const labItems = [];
+
+    const prLineCols = await getTableColumns(transaction, 'PickingRequestLines');
+    const hasVcmIdCol = prLineCols.has('VCM_ID');
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i] || {};
       const rawMat = line.MaterialID ?? line.materialId;
       const rawBuild = line.BuildID ?? line.buildId;
-      const qty = Number(line.Quantity ?? line.quantity);
+      const rawBarcode = line.Barcode ?? line.barcode;
+      const rawVcmId = line.VCM_ID ?? line.VcmID ?? line.vcmId ?? line.VCMID;
+      const rawModel = line.Model ?? line.ModelName ?? line.modelName ?? line.model;
+      const rawSampleType = line.Sample_Type ?? line.SampleType ?? line.sampleType ?? sampleTypeHeader;
+      const rawConfig = line.Config ?? line.config ?? null;
 
-      if (!rawMat || Number.isNaN(qty) || qty <= 0) {
-        throw new Error(`Dòng yêu cầu thứ ${i + 1} không hợp lệ: thiếu MaterialID hoặc Quantity > 0`);
+      const qty = Number(line.Quantity ?? line.quantity ?? 1);
+
+      if (Number.isNaN(qty) || qty <= 0) {
+        throw new Error(`Dòng yêu cầu thứ ${i + 1} không hợp lệ: Quantity phải lớn hơn 0`);
       }
 
-      const materialId = toPositiveIntOrNull(rawMat);
-      if (!materialId) {
-        throw new Error(`MaterialID không hợp lệ ở dòng ${i + 1}: ${rawMat}`);
+      const hasMat = rawMat !== undefined && rawMat !== null && String(rawMat).trim() !== '';
+      const hasBarcode = rawBarcode !== undefined && rawBarcode !== null && String(rawBarcode).trim() !== '';
+      const hasVcmId = rawVcmId !== undefined && rawVcmId !== null && String(rawVcmId).trim() !== '';
+      const hasModel = rawModel !== undefined && rawModel !== null && String(rawModel).trim() !== '';
+
+      if (!hasMat && !hasBarcode && !hasVcmId && !hasModel) {
+        throw new Error(
+          `Dòng yêu cầu thứ ${i + 1} thiếu hết MaterialID, Barcode, VCM_ID và Model. Vui lòng điền ít nhất một trường để xác định mẫu Lab.`
+        );
+      }
+
+      let materialId = null;
+      let materialName = null;
+      if (hasMat) {
+        materialId = toPositiveIntOrNull(rawMat);
+        if (!materialId) {
+          throw new Error(`MaterialID không hợp lệ ở dòng ${i + 1}: ${rawMat}`);
+        }
+
+        const matCheck = await new sql.Request(transaction)
+          .input('MaterialID', sql.Int, materialId)
+          .query('SELECT MaterialID, MaterialName FROM dbo.Materials WHERE MaterialID = @MaterialID');
+        if (!matCheck.recordset || matCheck.recordset.length === 0) {
+          throw new Error(`Không tìm thấy vật tư MaterialID=${materialId}`);
+        }
+        materialName = matCheck.recordset[0].MaterialName || null;
       }
 
       const buildId = toPositiveIntOrNull(rawBuild);
 
-      const matCheck = await new sql.Request(transaction)
-        .input('MaterialID', sql.Int, materialId)
-        .query('SELECT MaterialID FROM dbo.Materials WHERE MaterialID = @MaterialID');
-      if (!matCheck.recordset || matCheck.recordset.length === 0) {
-        throw new Error(`Không tìm thấy vật tư MaterialID=${materialId}`);
-      }
-
-      await new sql.Request(transaction)
+      const lineReq = new sql.Request(transaction)
         .input('PickingRequestID', sql.Int, pickingRequestId)
         .input('MaterialID', sql.Int, materialId)
         .input('BuildID', sql.Int, buildId)
         .input('Quantity', sql.Decimal(18, 4), qty)
-        .input('SampleType', sql.NVarChar(100), line.SampleType ?? line.sampleType ?? sampleTypeHeader)
-        .input('ModelName', sql.NVarChar(200), line.ModelName ?? line.modelName ?? null)
-        .input('Barcode', sql.NVarChar(100), line.Barcode ?? line.barcode ?? null)
-        .input('Config', sql.NVarChar(200), line.Config ?? line.config ?? null)
+        .input('SampleType', sql.NVarChar(100), rawSampleType)
+        .input('ModelName', sql.NVarChar(200), rawModel ?? null)
+        .input('Barcode', sql.NVarChar(100), rawBarcode ?? null)
+        .input('Config', sql.NVarChar(200), rawConfig)
         .input('LotCode', sql.NVarChar(100), line.LotCode ?? line.lotCode ?? null)
-        .input('LineOrder', sql.Int, i)
-        .query(`
-          INSERT INTO dbo.PickingRequestLines (
-            PickingRequestID, MaterialID, BuildID, Quantity, ConfirmedQty,
-            SampleType, ModelName, Barcode, Config, LotCode, LineOrder
-          )
-          VALUES (
-            @PickingRequestID, @MaterialID, @BuildID, @Quantity, 0,
-            @SampleType, @ModelName, @Barcode, @Config, @LotCode, @LineOrder
-          );
-        `);
+        .input('LineOrder', sql.Int, i);
+
+      const lineInsertCols = [
+        'PickingRequestID',
+        'MaterialID',
+        'BuildID',
+        'Quantity',
+        'ConfirmedQty',
+        'SampleType',
+        'ModelName',
+        'Barcode',
+        'Config',
+        'LotCode',
+        'LineOrder',
+      ];
+      const lineInsertVals = [
+        '@PickingRequestID',
+        '@MaterialID',
+        '@BuildID',
+        '@Quantity',
+        '0',
+        '@SampleType',
+        '@ModelName',
+        '@Barcode',
+        '@Config',
+        '@LotCode',
+        '@LineOrder',
+      ];
+
+      if (hasVcmIdCol) {
+        lineReq.input('VCM_ID', sql.NVarChar(100), rawVcmId || null);
+        lineInsertCols.push('VCM_ID');
+        lineInsertVals.push('@VCM_ID');
+      }
+
+      await lineReq.query(`
+        INSERT INTO dbo.PickingRequestLines (${lineInsertCols.join(', ')})
+        VALUES (${lineInsertVals.join(', ')});
+      `);
+
+      labItems.push({
+        ...line,
+        Model: rawModel ?? materialName,
+        Sample_Type: rawSampleType,
+        Barcode: rawBarcode ?? null,
+        VCM_ID: rawVcmId ?? null,
+        Config: rawConfig,
+        Received_Date: line.Received_Date ?? line.receivedDate ?? requiredDate,
+        Receiver: line.Receiver ?? line.receiver ?? requesterName,
+        DRI_FA: line.DRI_FA ?? line.driFa ?? line.dri ?? requesterName,
+        Analysis_Status: line.Analysis_Status ?? line.analysisStatus ?? 'PENDING',
+        Note: line.Note ?? line.note ?? remark ?? null,
+        Quantity: qty,
+      });
     }
+
+    await insertLabInventoryTransactions(
+      transaction,
+      labItems.map((item) => ({
+        TransactionType: 'LAB_PICKING',
+        ReferenceNo: createdHeader.RefNo,
+        Barcode: item.Barcode,
+        VCM_ID: item.VCM_ID,
+        SampleType: item.Sample_Type,
+        ModelName: item.Model,
+        Config: item.Config,
+        Quantity: item.Quantity,
+        ConfirmedQty: 0,
+        AnalysisStatus: item.Analysis_Status || 'PENDING',
+        RequesterName: requesterName,
+        ReceiverName: item.Receiver || requesterName,
+        EmployeeID: employeeId,
+        CreatedBy: employeeId,
+        Note: item.Note || remark || null,
+      }))
+    );
+
+    const syncedIssueIds = await syncItemsToLab(
+      transaction,
+      labItems,
+      {
+        refNo: createdHeader.RefNo,
+        requesterName,
+        receivedDate: requiredDate,
+        sampleType: sampleTypeHeader,
+        remark,
+        processStage: 'LAB_PICKING',
+      },
+      employeeId
+    );
 
     await transaction.commit();
 
@@ -213,6 +477,7 @@ async function createPickingRequest(req, res) {
         status: createdHeader.Status,
         Status: createdHeader.Status,
         createdAt: createdHeader.CreatedAt,
+        syncedIssueIds,
       },
     });
   } catch (err) {
@@ -276,11 +541,17 @@ async function getPickingRequests(req, res) {
     }
 
     const ids = headers.map((h) => toPositiveIntOrNull(h.PickingRequestID)).filter(Boolean);
+
+    const prLineCols = await getTableColumns(pool, 'PickingRequestLines');
+    const hasVcmIdCol = prLineCols.has('VCM_ID');
+    const vcmIdSelect = hasVcmIdCol ? 'prl.VCM_ID, ' : '';
+
     const linesRes = await pool.request().query(`
       SELECT
         prl.PickingLineID, prl.PickingRequestID, prl.MaterialID, prl.BuildID,
         prl.Quantity, prl.ConfirmedQty, prl.SampleType, prl.ModelName,
-        prl.Barcode, prl.Config, prl.LotCode, prl.LineOrder,
+        prl.ModelName AS Model,
+        ${vcmIdSelect}prl.Barcode, prl.Config, prl.LotCode, prl.LineOrder,
         m.MaterialName, b.BuildCode
       FROM dbo.PickingRequestLines prl
       LEFT JOIN dbo.Materials m ON m.MaterialID = prl.MaterialID
@@ -288,6 +559,31 @@ async function getPickingRequests(req, res) {
       WHERE prl.PickingRequestID IN (${ids.join(',')})
       ORDER BY prl.LineOrder ASC, prl.PickingLineID ASC;
     `);
+
+    const barcodes = (linesRes.recordset || [])
+      .map((l) => l.Barcode)
+      .filter((b) => b && String(b).trim() !== '');
+    if (barcodes.length > 0) {
+      const issueRes = await pool.request()
+        .input('Barcodes', sql.NVarChar(sql.MAX), barcodes.join(','))
+        .query(`
+          SELECT Barcode, VCM_ID, Model
+          FROM dbo.issues
+          WHERE Barcode IN (SELECT value FROM STRING_SPLIT(@Barcodes, ','));
+        `);
+      const issueByBarcode = new Map();
+      for (const row of issueRes.recordset || []) {
+        issueByBarcode.set(String(row.Barcode).trim(), row);
+      }
+      for (const line of linesRes.recordset || []) {
+        const issue = issueByBarcode.get(String(line.Barcode || '').trim());
+        if (issue) {
+          if (!line.VCM_ID && issue.VCM_ID) line.VCM_ID = issue.VCM_ID;
+          if (!line.ModelName && issue.Model) line.ModelName = issue.Model;
+          if (!line.Model && issue.Model) line.Model = issue.Model;
+        }
+      }
+    }
 
     const linesByReq = new Map();
     for (const l of linesRes.recordset || []) {
@@ -304,6 +600,8 @@ async function getPickingRequests(req, res) {
         ConfirmedQty: Number(l.ConfirmedQty || 0),
         SampleType: l.SampleType,
         ModelName: l.ModelName,
+        Model: l.ModelName,
+        VCM_ID: l.VCM_ID || null,
         Barcode: l.Barcode,
         Config: l.Config,
         LotCode: l.LotCode,
@@ -376,17 +674,48 @@ async function getPickingRequestById(req, res) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy phiếu yêu cầu' });
     }
 
+    const prLineCols = await getTableColumns(pool, 'PickingRequestLines');
+    const hasVcmIdCol = prLineCols.has('VCM_ID');
+    const vcmIdSelect = hasVcmIdCol ? 'prl.VCM_ID, ' : '';
+
     const linesRes = await pool
       .request()
       .input('ID', sql.Int, id)
       .query(`
-        SELECT prl.*, m.MaterialName, b.BuildCode
+        SELECT prl.*,
+          prl.ModelName AS Model,
+          ${vcmIdSelect}m.MaterialName, b.BuildCode
         FROM dbo.PickingRequestLines prl
         LEFT JOIN dbo.Materials m ON m.MaterialID = prl.MaterialID
         LEFT JOIN dbo.Builds b ON b.BuildID = prl.BuildID
         WHERE prl.PickingRequestID = @ID
         ORDER BY prl.LineOrder ASC, prl.PickingLineID ASC;
       `);
+
+    const barcodes = (linesRes.recordset || [])
+      .map((l) => l.Barcode)
+      .filter((b) => b && String(b).trim() !== '');
+    if (barcodes.length > 0) {
+      const issueRes = await pool.request()
+        .input('Barcodes', sql.NVarChar(sql.MAX), barcodes.join(','))
+        .query(`
+          SELECT Barcode, VCM_ID, Model
+          FROM dbo.issues
+          WHERE Barcode IN (SELECT value FROM STRING_SPLIT(@Barcodes, ','));
+        `);
+      const issueByBarcode = new Map();
+      for (const row of issueRes.recordset || []) {
+        issueByBarcode.set(String(row.Barcode).trim(), row);
+      }
+      for (const line of linesRes.recordset || []) {
+        const issue = issueByBarcode.get(String(line.Barcode || '').trim());
+        if (issue) {
+          if (!line.VCM_ID && issue.VCM_ID) line.VCM_ID = issue.VCM_ID;
+          if (!line.ModelName && issue.Model) line.ModelName = issue.Model;
+          if (!line.Model && issue.Model) line.Model = issue.Model;
+        }
+      }
+    }
 
     return res.json({
       success: true,
@@ -417,7 +746,10 @@ async function updatePickingRequest(req, res) {
     }
 
     const body = req.body || {};
-    const nextStatus = String(body.status ?? body.Status ?? 'CONFIRMED').trim().toUpperCase();
+    const rawNextStatus = String(body.status ?? body.Status ?? 'IN_PROGRESS')
+      .trim()
+      .toUpperCase();
+    const nextStatus = rawNextStatus === 'CONFIRMED' ? 'IN_PROGRESS' : rawNextStatus;
     const rawConfirmedQty = body.confirmedQty ?? body.ConfirmedQty;
     const actorId = resolveActorId(req, body);
 
@@ -477,13 +809,46 @@ async function updatePickingRequest(req, res) {
           WHERE PickingRequestID = @ID;
         `);
 
+      await insertLabInventoryTransactions(
+        transaction,
+        lines.map((line) => ({
+          TransactionType: 'CANCELLED',
+          ReferenceNo: order.RefNo,
+          Barcode: line.Barcode,
+          VCM_ID: line.VCM_ID,
+          SampleType: line.SampleType ?? order.SampleType,
+          ModelName: line.ModelName ?? line.MaterialName,
+          Config: line.Config,
+          Quantity: line.Quantity ?? 1,
+          ConfirmedQty: 0,
+          AnalysisStatus: 'CANCELLED',
+          RequesterName: order.RequesterName,
+          ReceiverName: order.RequesterName,
+          EmployeeID: employeeId,
+          CreatedBy: employeeId,
+          Note: order.Remark || null,
+        }))
+      );
+
       await transaction.commit();
       return res.json({
         success: true,
-        message: 'Đã hủy phiếu yêu cầu xuất kho',
+        message: 'Đã hủy phiếu yêu cầu mẫu Lab',
         data: { id, refNo: order.RefNo, status: 'CANCELLED', confirmedQty: 0 },
       });
     }
+
+    const inputLines = Array.isArray(body.Lines) ? body.Lines : [];
+    const confirmByLineId = new Map();
+    const confirmByIndex = new Map();
+    inputLines.forEach((item, idx) => {
+      const lineId = toPositiveIntOrNull(item?.PickingLineID ?? item?.id);
+      const qtyVal = Number(item?.ConfirmedQty ?? item?.confirmedQty);
+      if (!Number.isNaN(qtyVal) && qtyVal >= 0) {
+        if (lineId) confirmByLineId.set(lineId, qtyVal);
+        confirmByIndex.set(idx, qtyVal);
+      }
+    });
 
     const targetConfirmQty =
       rawConfirmedQty !== undefined && rawConfirmedQty !== null && rawConfirmedQty !== ''
@@ -495,8 +860,17 @@ async function updatePickingRequest(req, res) {
     }
 
     let actualPickedTotal = 0;
-    for (const line of lines) {
-      const lineQty = Number(line.ConfirmedQty ?? line.Quantity ?? 0);
+    const syncedLines = [];
+
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const line = lines[idx];
+      const overriddenQty = confirmByLineId.has(line.PickingLineID)
+        ? confirmByLineId.get(line.PickingLineID)
+        : confirmByIndex.has(idx)
+          ? confirmByIndex.get(idx)
+          : (line.ConfirmedQty ?? line.Quantity ?? 0);
+
+      const lineQty = Number(overriddenQty);
       if (Number.isNaN(lineQty) || lineQty <= 0) continue;
 
       await new sql.Request(transaction)
@@ -507,8 +881,27 @@ async function updatePickingRequest(req, res) {
           SET ConfirmedQty = @ConfirmedQty
           WHERE PickingLineID = @LineID;
         `);
+
       actualPickedTotal += lineQty;
+      syncedLines.push({
+        ...line,
+        ConfirmedQty: lineQty,
+        Sample_Type: line.SampleType ?? order.SampleType ?? null,
+        Model: line.Model ?? line.ModelName ?? line.modelName ?? line.model ?? line.MaterialName ?? null,
+        Barcode: line.Barcode ?? line.barcode ?? null,
+        VCM_ID: line.VCM_ID ?? line.VcmID ?? line.vcmId ?? line.VCMID ?? null,
+        Config: line.Config ?? line.config ?? null,
+        Process_Stage: 'LAB_PICKING',
+        Received_Date: order.RequiredDate ? String(order.RequiredDate).slice(0, 10) : new Date().toISOString().slice(0, 10),
+        Receiver: order.RequesterName ?? null,
+        DRI_FA: order.RequesterName ?? null,
+        Analysis_Status: 'PENDING',
+        Note: order.Remark ?? null,
+      });
     }
+
+    const finalConfirmedQty =
+      actualPickedTotal > 0 ? actualPickedTotal : targetConfirmQty;
 
     const updateFields = [
       'Status = @Status',
@@ -523,13 +916,58 @@ async function updatePickingRequest(req, res) {
     await new sql.Request(transaction)
       .input('ID', sql.Int, id)
       .input('Status', sql.VarChar(30), nextStatus)
-      .input('ConfirmedQty', sql.Decimal(18, 4), actualPickedTotal)
+      .input('ConfirmedQty', sql.Decimal(18, 4), finalConfirmedQty)
       .input('ConfirmedBy', sql.Int, employeeId)
       .query(`
         UPDATE dbo.PickingRequests
         SET ${updateFields.join(', ')}
         WHERE PickingRequestID = @ID;
       `);
+
+    const labTxType =
+      nextStatus === 'DELIVERED' ? 'LAB_DELIVERED' : 'LAB_PICKING_CONFIRMED';
+
+    await insertLabInventoryTransactions(
+      transaction,
+      (syncedLines.length > 0 ? syncedLines : lines).map((line) => ({
+        TransactionType: labTxType,
+        ReferenceNo: order.RefNo,
+        Barcode: line.Barcode,
+        VCM_ID: line.VCM_ID,
+        SampleType: line.Sample_Type ?? line.SampleType ?? order.SampleType,
+        ModelName: line.Model ?? line.ModelName ?? line.MaterialName,
+        Config: line.Config,
+        Quantity: line.Quantity ?? 1,
+        ConfirmedQty: line.ConfirmedQty ?? line.Quantity ?? 1,
+        AnalysisStatus: nextStatus === 'DELIVERED' ? 'IN_PROGRESS' : 'PENDING',
+        RequesterName: order.RequesterName,
+        ReceiverName: order.RequesterName,
+        EmployeeID: employeeId,
+        CreatedBy: employeeId,
+        Note: order.Remark || null,
+      }))
+    );
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    await syncItemsToLab(
+      transaction,
+      syncedLines.length > 0 ? syncedLines : lines,
+      {
+        refNo: order.RefNo,
+        requesterName: order.RequesterName,
+        receivedDate: order.RequiredDate
+          ? String(order.RequiredDate).slice(0, 10)
+          : todayStr,
+        deliveryDate: nextStatus === 'DELIVERED' ? todayStr : null,
+        processStage:
+          nextStatus === 'DELIVERED'
+            ? 'LAB_DELIVERED'
+            : nextStatus === 'COMPLETED'
+              ? 'LAB_COMPLETED'
+              : 'LAB_PICKING',
+      },
+      employeeId
+    );
 
     await transaction.commit();
 
@@ -543,8 +981,8 @@ async function updatePickingRequest(req, res) {
         RefNo: order.RefNo,
         status: nextStatus,
         Status: nextStatus,
-        confirmedQty: actualPickedTotal,
-        ConfirmedQty: actualPickedTotal,
+        confirmedQty: finalConfirmedQty,
+        ConfirmedQty: finalConfirmedQty,
       },
     });
   } catch (err) {
@@ -554,122 +992,177 @@ async function updatePickingRequest(req, res) {
     console.error('Update picking request error:', err);
     return res.status(400).json({
       success: false,
-      message: err.message || 'Lỗi khi xác nhận phiếu yêu cầu xuất kho',
+      message: err.message || 'Lỗi khi xác nhận phiếu yêu cầu mẫu Lab',
     });
   }
 }
 
 /**
  * GET /api/warehouse/inventory-transactions
- * Lấy lịch sử giao dịch kho (hỗ trợ phân trang và lọc)
+ * Lấy lịch sử giao dịch mẫu Lab từ bảng dbo.InventoryTransactions mới
  */
 async function getInventoryTransactions(req, res) {
   try {
     const pool = await poolPromise;
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 20));
     const offset = (page - 1) * limit;
 
-    const transactionType = String(req.query.transactionType || '').trim() || null;
-    const materialName = String(req.query.materialName || '').trim() || null;
-    const lotCode = String(req.query.lotCode || '').trim() || null;
-    const startDate = String(req.query.startDate || '').trim() || null;
-    const endDate = String(req.query.endDate || '').trim() || null;
-
     const txCols = await getTableColumns(pool, 'InventoryTransactions');
-    const userCols = await getTableColumns(pool, 'users');
-    const invLotCols = await getTableColumns(pool, 'InventoryLots');
+    const hasConfirmedQtyCol = txCols.has('ConfirmedQty');
 
-    const hasInvLotRecordId = invLotCols.has('LotRecordId');
-    const hasInvLotIDCol = invLotCols.has('Lot_ID');
-    const hasInvMaterialID = invLotCols.has('MaterialID');
+    const status = String(req.query.status || req.query.transactionType || '')
+      .trim()
+      .toUpperCase();
+    const model = String(req.query.model || '').trim();
+    const config = String(req.query.config || '').trim();
+    const sampleType = String(req.query.sampleType || '').trim();
+    const analysisStatus = String(req.query.analysisStatus || '').trim();
+    const keyword = String(
+      req.query.keyword || req.query.barcode || req.query.lotCode || ''
+    ).trim();
+    const startDate = String(req.query.startDate || '').trim();
+    const endDate = String(req.query.endDate || '').trim();
 
-    const invJoin =
-      hasInvLotRecordId && txCols.has('InventoryLotID')
-        ? 'LEFT JOIN dbo.InventoryLots l ON l.LotRecordId = t.InventoryLotID'
-        : hasInvLotIDCol && txCols.has('LotCode')
-        ? 'LEFT JOIN dbo.InventoryLots l ON l.Lot_ID = t.LotCode'
-        : '';
+    const whereClauses = ['1 = 1'];
+    const baseReq = pool.request();
 
-    const matExpr = txCols.has('MaterialName')
-      ? 'COALESCE(t.MaterialName, m.MaterialName)'
-      : 'm.MaterialName';
-    const lotExpr = txCols.has('LotCode')
-      ? `COALESCE(t.LotCode, ${hasInvLotIDCol && invJoin ? 'l.Lot_ID' : 'NULL'})`
-      : hasInvLotIDCol && invJoin
-      ? 'l.Lot_ID'
-      : 'NULL';
-    const dateExpr =
-      txCols.has('TransactionDate') && txCols.has('CreatedAt')
-        ? 'COALESCE(t.TransactionDate, t.CreatedAt)'
-        : txCols.has('TransactionDate')
-        ? 't.TransactionDate'
-        : txCols.has('CreatedAt')
-        ? 't.CreatedAt'
-        : 'GETDATE()';
+    if (status && status !== 'ALL') {
+      if (status === 'IN_PROGRESS' || status === 'CONFIRMED') {
+        whereClauses.push(
+          "UPPER(t.TransactionType) IN ('IN_PROGRESS', 'CONFIRMED', 'LAB_PICKING_CONFIRMED')"
+        );
+      } else if (status === 'DELIVERED') {
+        whereClauses.push("UPPER(t.TransactionType) IN ('DELIVERED', 'LAB_DELIVERED')");
+      } else if (status === 'PENDING') {
+        whereClauses.push("UPPER(t.TransactionType) IN ('PENDING', 'LAB_PICKING')");
+      } else {
+        baseReq.input('Status', sql.VarChar(50), status);
+        whereClauses.push('UPPER(t.TransactionType) = @Status');
+      }
+    }
 
-    const pkCol = txCols.has('TransactionID')
-      ? 't.TransactionID'
-      : txCols.has('id')
-      ? 't.id'
-      : '(SELECT NULL)';
+    if (model) {
+      baseReq.input('Model', sql.NVarChar(150), `%${model}%`);
+      whereClauses.push("ISNULL(t.ModelName, '') LIKE @Model");
+    }
 
-    const userJoin =
-      txCols.has('CreatedBy') && userCols.has('user_id') && userCols.has('full_name')
-        ? 'LEFT JOIN dbo.users u ON u.user_id = t.CreatedBy'
-        : '';
-    const createdBySelect = userJoin ? 'u.full_name AS CreatedByName' : 'NULL AS CreatedByName';
+    if (config) {
+      baseReq.input('Config', sql.NVarChar(150), `%${config}%`);
+      whereClauses.push("ISNULL(t.Config, '') LIKE @Config");
+    }
 
-    const buildFilteredRequest = () =>
-      pool
-        .request()
-        .input('TransactionType', sql.VarChar(50), transactionType)
-        .input('MaterialName', sql.NVarChar(200), materialName ? `%${materialName}%` : null)
-        .input('LotCode', sql.NVarChar(100), lotCode ? `%${lotCode}%` : null)
-        .input('StartDate', sql.Date, startDate)
-        .input('EndDate', sql.Date, endDate);
+    if (sampleType) {
+      baseReq.input('SampleType', sql.NVarChar(100), sampleType);
+      whereClauses.push('t.SampleType = @SampleType');
+    }
 
-    const whereClause = `
-      WHERE (@TransactionType IS NULL OR t.TransactionType = @TransactionType)
-        AND (@MaterialName IS NULL OR ${matExpr} LIKE @MaterialName)
-        AND (@LotCode IS NULL OR ${lotExpr} LIKE @LotCode)
-        AND (@StartDate IS NULL OR CAST(${dateExpr} AS DATE) >= @StartDate)
-        AND (@EndDate IS NULL OR CAST(${dateExpr} AS DATE) <= @EndDate)
-    `;
+    if (analysisStatus) {
+      baseReq.input('AnalysisStatus', sql.NVarChar(50), analysisStatus);
+      whereClauses.push("UPPER(ISNULL(t.AnalysisStatus, '')) = UPPER(@AnalysisStatus)");
+    }
 
-    const countRes = await buildFilteredRequest().query(`
+    if (keyword) {
+      baseReq.input('Keyword', sql.NVarChar(160), `%${keyword}%`);
+      whereClauses.push(`(
+        ISNULL(t.ReferenceNo, '') LIKE @Keyword
+        OR ISNULL(t.Barcode, '') LIKE @Keyword
+        OR ISNULL(t.VCM_ID, '') LIKE @Keyword
+        OR ISNULL(t.ModelName, '') LIKE @Keyword
+        OR ISNULL(t.Config, '') LIKE @Keyword
+        OR ISNULL(t.RequesterName, '') LIKE @Keyword
+      )`);
+    }
+
+    if (startDate) {
+      baseReq.input('StartDate', sql.Date, startDate);
+      whereClauses.push('CAST(t.TransactionDate AS DATE) >= @StartDate');
+    }
+
+    if (endDate) {
+      baseReq.input('EndDate', sql.Date, endDate);
+      whereClauses.push('CAST(t.TransactionDate AS DATE) <= @EndDate');
+    }
+
+    const whereSql = whereClauses.join(' AND ');
+
+    const countRes = await baseReq.query(`
       SELECT COUNT(*) AS TotalRows
       FROM dbo.InventoryTransactions t
-      ${invJoin}
-      LEFT JOIN dbo.Materials m ON m.MaterialID = COALESCE(${txCols.has('MaterialID') ? 't.MaterialID' : 'NULL'}, ${hasInvMaterialID && invJoin ? 'l.MaterialID' : 'NULL'})
-      ${whereClause};
+      WHERE ${whereSql};
     `);
     const totalRows = Number(countRes.recordset?.[0]?.TotalRows || 0);
 
-    const dataRes = await buildFilteredRequest()
-      .input('Offset', sql.Int, offset)
-      .input('Limit', sql.Int, limit)
-      .query(`
-        SELECT
-          t.*,
-          ${dateExpr} AS EffectiveTransactionDate,
-          ${matExpr} AS ResolvedMaterialName,
-          ${lotExpr} AS ResolvedLotCode,
-          ${createdBySelect}
-        FROM dbo.InventoryTransactions t
-        ${invJoin}
-        LEFT JOIN dbo.Materials m ON m.MaterialID = COALESCE(${txCols.has('MaterialID') ? 't.MaterialID' : 'NULL'}, ${hasInvMaterialID && invJoin ? 'l.MaterialID' : 'NULL'})
-        ${userJoin}
-        ${whereClause}
-        ORDER BY ${dateExpr} DESC, ${pkCol} DESC
-        OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
-      `);
+    const listReq = pool.request();
+    for (const key of Object.keys(baseReq.parameters)) {
+      const p = baseReq.parameters[key];
+      listReq.input(p.name, p.type, p.value);
+    }
+    listReq.input('Offset', sql.Int, offset);
+    listReq.input('Limit', sql.Int, limit);
 
-    const rows = (dataRes.recordset || []).map((r) => ({
-      ...r,
-      MaterialName: r.ResolvedMaterialName,
-      LotCode: r.ResolvedLotCode,
-    }));
+    const confirmedSelectExpr = hasConfirmedQtyCol
+      ? 't.ConfirmedQty'
+      : `CASE
+          WHEN UPPER(ISNULL(t.TransactionType, '')) IN (
+            'IN_PROGRESS', 'CONFIRMED', 'LAB_PICKING_CONFIRMED',
+            'DELIVERED', 'LAB_DELIVERED', 'COMPLETED',
+            'LAB_INBOUND', 'LAB_RETURN'
+          ) THEN ISNULL(t.Quantity, 1)
+          ELSE 0
+        END AS ConfirmedQty`;
+
+    const dataRes = await listReq.query(`
+      SELECT
+        t.TransactionID,
+        t.TransactionType,
+        t.ReferenceNo,
+        t.Barcode,
+        t.VCM_ID,
+        t.SampleType,
+        t.ModelName,
+        t.Config,
+        t.Quantity,
+        ${confirmedSelectExpr},
+        t.AnalysisStatus,
+        t.RequesterName,
+        t.ReceiverName,
+        t.DRI,
+        t.EmployeeID,
+        t.Note,
+        t.TransactionDate,
+        t.CreatedBy,
+        t.CreatedAt
+      FROM dbo.InventoryTransactions t
+      WHERE ${whereSql}
+      ORDER BY t.TransactionDate DESC, t.TransactionID DESC
+      OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
+    `);
+
+    const rows = (dataRes.recordset || []).map((r) => {
+      const reqQty = Number(r.Quantity ?? 0);
+      const confQty = Number(r.ConfirmedQty ?? 0);
+      return {
+        ...r,
+        id: r.TransactionID,
+        transactionType: r.TransactionType,
+        refNo: r.ReferenceNo,
+        referenceNo: r.ReferenceNo,
+        barcode: r.Barcode,
+        vcmId: r.VCM_ID,
+        sampleType: r.SampleType,
+        modelName: r.ModelName,
+        config: r.Config,
+        quantity: reqQty,
+        confirmedQty: confQty,
+        ConfirmedQty: confQty,
+        analysisStatus: r.AnalysisStatus,
+        requesterName: r.RequesterName,
+        receiverName: r.ReceiverName,
+        note: r.Note,
+        transactionDate: r.TransactionDate,
+      };
+    });
 
     return res.json({
       success: true,
@@ -680,7 +1173,7 @@ async function getInventoryTransactions(req, res) {
     console.error('Get inventory transactions error:', err);
     return res.status(500).json({
       success: false,
-      message: 'Lỗi khi tải lịch sử giao dịch kho: ' + err.message,
+      message: 'Lỗi khi tải lịch sử giao dịch mẫu Lab: ' + err.message,
     });
   }
 }
@@ -702,9 +1195,9 @@ async function deliverPickingRequest(req, res) {
 
     const body = req.body || {};
     const actorId = resolveActorId(req, body);
-    const employeeId = await resolveFallbackEmployeeId(transaction, actorId);
 
     await transaction.begin();
+    const employeeId = await resolveFallbackEmployeeId(transaction, actorId);
 
     const headerRes = await new sql.Request(transaction)
       .input('ID', sql.Int, id)
@@ -727,15 +1220,69 @@ async function deliverPickingRequest(req, res) {
     await new sql.Request(transaction)
       .input('ID', sql.Int, id)
       .input('Status', sql.VarChar(30), 'DELIVERED')
-      .input('DeliveredBy', sql.Int, employeeId)
+      .input('ConfirmedBy', sql.Int, employeeId)
       .query(`
         UPDATE dbo.PickingRequests
         SET Status = @Status,
-            DeliveredBy = @DeliveredBy,
-            DeliveredAt = SYSUTCDATETIME(),
+            ConfirmedBy = @ConfirmedBy,
             UpdatedAt = SYSUTCDATETIME()
         WHERE PickingRequestID = @ID;
       `);
+
+    const deliverLinesRes = await new sql.Request(transaction)
+      .input('ID', sql.Int, id)
+      .query(`
+        SELECT prl.*, m.MaterialName
+        FROM dbo.PickingRequestLines prl
+        LEFT JOIN dbo.Materials m ON m.MaterialID = prl.MaterialID
+        WHERE prl.PickingRequestID = @ID;
+      `);
+
+    const deliverLines = deliverLinesRes.recordset || [];
+
+    await insertLabInventoryTransactions(
+      transaction,
+      deliverLines.map((l) => {
+        const reqQty = Number(l.Quantity ?? 1);
+        const pickedQty =
+          l.ConfirmedQty && Number(l.ConfirmedQty) > 0 ? Number(l.ConfirmedQty) : reqQty;
+        return {
+          TransactionType: 'LAB_DELIVERED',
+          ReferenceNo: order.RefNo,
+          Barcode: l.Barcode,
+          VCM_ID: l.VCM_ID,
+          SampleType: l.SampleType ?? order.SampleType ?? null,
+          ModelName: l.ModelName ?? l.MaterialName ?? null,
+          Config: l.Config ?? null,
+          Quantity: reqQty,
+          ConfirmedQty: pickedQty,
+          AnalysisStatus: 'IN_PROGRESS',
+          RequesterName: order.RequesterName,
+          ReceiverName: order.RequesterName,
+          EmployeeID: employeeId,
+          CreatedBy: employeeId,
+          Note: order.Remark || null,
+        };
+      })
+    );
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    await syncItemsToLab(
+      transaction,
+      deliverLines.map((l) => ({
+        ...l,
+        Model: l.ModelName ?? l.MaterialName ?? null,
+        Sample_Type: l.SampleType ?? order.SampleType ?? null,
+      })),
+      {
+        refNo: order.RefNo,
+        requesterName: order.RequesterName,
+        receivedDate: order.RequiredDate ? String(order.RequiredDate).slice(0, 10) : todayStr,
+        deliveryDate: todayStr,
+        processStage: 'LAB_DELIVERED',
+      },
+      employeeId
+    );
 
     await transaction.commit();
 
@@ -784,6 +1331,7 @@ async function createLabAnalysis(req, res) {
     }
 
     await transaction.begin();
+    const employeeId = await resolveFallbackEmployeeId(transaction, actorId);
 
     const headerRes = await new sql.Request(transaction)
       .input('ID', sql.Int, id)
@@ -807,7 +1355,7 @@ async function createLabAnalysis(req, res) {
       .input('ID', sql.Int, id)
       .input('Barcode', sql.NVarChar(100), Barcode)
       .query(`
-        SELECT TOP 1 PickingLineID, Barcode, ModelName, SampleType
+        SELECT TOP 1 PickingLineID, Barcode, ModelName, SampleType, Config
         FROM dbo.PickingRequestLines
         WHERE PickingRequestID = @ID AND Barcode = @Barcode;
       `);
@@ -821,72 +1369,27 @@ async function createLabAnalysis(req, res) {
     }
 
     const line = lineRes.recordset[0];
-    const resolvedModel = Model || line.ModelName || null;
-    const resolvedSampleType = Sample_Type || line.SampleType || null;
-    const resolvedReceivedDate = Received_Date ? String(Received_Date).slice(0, 10) : null;
-    const resolvedAnalysisStatus = Analysis_Status || 'PENDING';
+    const labPayload = buildLabRowPayload(
+      {
+        ...body,
+        Barcode,
+        Model: Model || line.ModelName || null,
+        Sample_Type: Sample_Type || line.SampleType || null,
+        Received_Date: Received_Date ? String(Received_Date).slice(0, 10) : null,
+        Analysis_Status: Analysis_Status || 'PENDING',
+        Failure_Type: Failure_Type || null,
+        DRI_FA: DRI_FA || null,
+        Note: Note || null,
+      },
+      {
+        refNo: order.RefNo,
+        requesterName: order.RequesterName,
+        processStage: 'LAB_ANALYSIS',
+      }
+    );
 
-    const existingIssueRes = await new sql.Request(transaction)
-      .input('Barcode', sql.NVarChar(100), Barcode)
-      .query('SELECT TOP 1 issue_id, status FROM dbo.issues WHERE Barcode = @Barcode ORDER BY created_at DESC');
-
-    let issueId;
-    if (existingIssueRes.recordset && existingIssueRes.recordset.length > 0) {
-      issueId = existingIssueRes.recordset[0].issue_id;
-      await new sql.Request(transaction)
-        .input('id', sql.Int, issueId)
-        .input('Model', sql.NVarChar(150), resolvedModel)
-        .input('Sample_Type', sql.NVarChar(100), resolvedSampleType)
-        .input('Received_Date', sql.Date, resolvedReceivedDate)
-        .input('Analysis_Status', sql.NVarChar(50), resolvedAnalysisStatus)
-        .input('Failure_Type', sql.NVarChar(100), Failure_Type || null)
-        .input('DRI_FA', sql.NVarChar(150), DRI_FA || null)
-        .input('Note', sql.NVarChar(sql.MAX), Note || null)
-        .query(`
-          UPDATE dbo.issues
-          SET Model = @Model,
-              Sample_Type = @Sample_Type,
-              Received_Date = @Received_Date,
-              Analysis_Status = @Analysis_Status,
-              Failure_Type = @Failure_Type,
-              DRI_FA = @DRI_FA,
-              Note = @Note,
-              updated_at = GETDATE()
-          WHERE issue_id = @id;
-        `);
-    } else {
-      const insertRes = await new sql.Request(transaction)
-        .input('title', sql.NVarChar(255), `Phân tích mẫu Lab: ${Barcode}`)
-        .input('category_id', sql.Int, null)
-        .input('config_name', sql.VarChar(100), line.ModelName || null)
-        .input('process_step', sql.NVarChar(100), 'LAB_ANALYSIS')
-        .input('symptom', sql.NVarChar(sql.MAX), `Yêu cầu phân tích mẫu từ phiếu ${order.RefNo}`)
-        .input('root_cause', sql.NVarChar(sql.MAX), null)
-        .input('solution', sql.NVarChar(sql.MAX), null)
-        .input('created_by', sql.Int, actorId || 1)
-        .input('Barcode', sql.NVarChar(100), Barcode)
-        .input('Model', sql.NVarChar(150), resolvedModel)
-        .input('Sample_Type', sql.NVarChar(100), resolvedSampleType)
-        .input('Received_Date', sql.Date, resolvedReceivedDate)
-        .input('Analysis_Status', sql.NVarChar(50), resolvedAnalysisStatus)
-        .input('Failure_Type', sql.NVarChar(100), Failure_Type || null)
-        .input('DRI_FA', sql.NVarChar(150), DRI_FA || null)
-        .input('Note', sql.NVarChar(sql.MAX), Note || null)
-        .query(`
-          INSERT INTO dbo.issues (
-            title, category_id, config_name, process_step, symptom, root_cause, solution,
-            created_by, Barcode, Model, Sample_Type, Received_Date, Analysis_Status,
-            Failure_Type, DRI_FA, Note
-          )
-          OUTPUT INSERTED.issue_id
-          VALUES (
-            @title, @category_id, @config_name, @process_step, @symptom, @root_cause, @solution,
-            @created_by, @Barcode, @Model, @Sample_Type, @Received_Date, @Analysis_Status,
-            @Failure_Type, @DRI_FA, @Note
-          );
-        `);
-      issueId = insertRes.recordset[0].issue_id;
-    }
+    const issueId = await upsertLabSampleRecord(transaction, labPayload, employeeId);
+    const resolvedAnalysisStatus = labPayload.Analysis_Status || 'PENDING';
 
     await new sql.Request(transaction)
       .input('ID', sql.Int, id)
@@ -921,6 +1424,7 @@ async function createLabAnalysis(req, res) {
 
 module.exports = {
   resolveOutboundTransactionType,
+  insertLabInventoryTransactions,
   createPickingRequest,
   getPickingRequests,
   getPickingRequestById,

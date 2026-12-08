@@ -20,9 +20,10 @@ router.get('/:id', getIssueById);
 // POST /api/issues
 router.post('/', createIssue);
 
-// Cập nhật Lỗi
+// Cập nhật Lỗi (hỗ trợ sửa inline trên /lab-view qua PUT hoặc PATCH)
 // PUT /api/issues/1
 router.put('/:id', updateIssue);
+router.patch('/:id', updateIssue);
 
 // Xóa Lỗi
 // DELETE /api/issues/1

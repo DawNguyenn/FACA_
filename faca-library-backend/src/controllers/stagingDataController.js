@@ -8,6 +8,8 @@ const {
     listAuditTables, getAuditSummary, getClientIp,
     AUDIT_TABLE, ensureAuditLogsSchema,
 } = require('../services/auditLogService');
+const { syncStagingLabRowsToIssues } = require('../services/labSyncService');
+const { detectWarehouseGroup, syncStagingWarehouseRows } = require('../services/warehouseSyncService');
 
 // Số dòng tối đa nạp 1 lần cho Data Grid nhập liệu (?all=1).
 // Nâng từ 5000 -> 20000 để khớp bài toán ~10.000 dòng x 18+ cột (Lab/Warehouse):
@@ -394,6 +396,32 @@ const buildOrderBy = (raw) => {
 const listStaging = (sourceKey) => async (req, res) => {
     let source = null;
     try {
+        // Các bảng MBOM (MbomConfigs, MbomItems, MbomProcesses) không có cột StagingID
+        // và không được quản lý qua API staging. Bỏ qua để tránh lỗi
+        // 'Invalid column name StagingID' khi frontend gọi /api/warehouse/mbom_*.
+        if (String(sourceKey || '').toLowerCase().startsWith('mbom_')) {
+            return res.json({
+                success: true,
+                source: sourceKey,
+                sourceKey: sourceKey,
+                tableName: null,
+                columns: [],
+                customColumns: [],
+                sheetHeader: null,
+                sheetTitle: null,
+                data: [],
+                pagination: {
+                    page: 1,
+                    limit: 500,
+                    totalRows: 0,
+                    totalPages: 1,
+                    hasNextPage: false,
+                    totalColumns: 0,
+                    all: 0,
+                },
+            });
+        }
+
         const page = Math.max(1, parseInt(req.query.page, 10) || 1);
         // Data Grid nhập liệu gọi ?all=1 để nạp nhiều dòng trong 1 request (tối đa GRID_MAX_ROWS)
         const maxLimit = req.query.all === '1' ? GRID_MAX_ROWS : 500;
@@ -1695,6 +1723,93 @@ const deleteAuditLogHandler = async (req, res) => {
     }
 };
 
+/**
+ * POST /api/warehouse/sync/lab/:source
+ * Đồng bộ toàn bộ dòng staging của bảng Lab_* / LeftOver_* sang dbo.issues (17 cột Lab-View).
+ * Tuyệt đối không đụng dbo.InventoryLots.
+ */
+const syncLabToIssuesHandler = async (req, res) => {
+    let source = null;
+    try {
+        const pool = await poolPromise;
+        source = await resolveSource(pool, req.params.source);
+        if (!source) return res.status(400).json({ success: false, message: 'Nguồn dữ liệu không hợp lệ.' });
+
+        const key = String(req.params.source || '').toLowerCase();
+        const isLab = key.startsWith('lab_') || key.startsWith('leftover_');
+        if (!isLab) {
+            return res.status(400).json({
+                success: false,
+                message: 'Chỉ hỗ trợ đồng bộ nguồn Lab/LeftOver (tiền tố lab_ / leftover_).',
+            });
+        }
+
+        const rowsRes = await pool.request().query(`SELECT * FROM ${source.table} ORDER BY StagingID ASC`);
+        const rows = rowsRes.recordset || [];
+        const actorId = req.user && req.user.userId ? parseInt(req.user.userId, 10) : 1;
+
+        const syncedIds = await syncStagingLabRowsToIssues(pool, req.params.source, rows, actorId);
+
+        return res.json({
+            success: true,
+            source: req.params.source,
+            syncedCount: syncedIds.length,
+            syncedIds,
+            message: `Đã đồng bộ ${syncedIds.length} mẫu Lab/LeftOver vào dbo.issues.`,
+        });
+    } catch (error) {
+        console.error(`Lỗi đồng bộ Lab sang issues (${req.params.source}):`, error);
+        return res.status(500).json({
+            success: false,
+            message: source ? `Không đồng bộ được ${source.table}: ` + error.message : 'Không đồng bộ được dữ liệu Lab.',
+            error: process.env.NODE_ENV === 'development' ? error.message : undefined,
+        });
+    }
+};
+
+/**
+ * POST /api/warehouse/sync/warehouse/:source
+ * Đồng bộ toàn bộ dòng staging của bảng kho (Dự án / HTCC_SMT / NVL_UNPIVOT / Spare_Part)
+ * vào dbo.InventoryLots + dbo.InventoryTransactions.
+ */
+const syncWarehouseToInventoryHandler = async (req, res) => {
+    let source = null;
+    try {
+        const pool = await poolPromise;
+        source = await resolveSource(pool, req.params.source);
+        if (!source) return res.status(400).json({ success: false, message: 'Nguồn dữ liệu không hợp lệ.' });
+
+        const group = detectWarehouseGroup(req.params.source);
+        if (!group) {
+            return res.status(400).json({
+                success: false,
+                message: 'Nguồn không thuộc nhóm kho (Dự án / HTCC_SMT / NVL_UNPIVOT / Spare_Part).',
+            });
+        }
+
+        const rowsRes = await pool.request().query(`SELECT * FROM ${source.table} ORDER BY StagingID ASC`);
+        const rows = rowsRes.recordset || [];
+        const actorId = req.user && req.user.userId ? parseInt(req.user.userId, 10) : 1;
+
+        const result = await syncStagingWarehouseRows(pool, req.params.source, rows, actorId);
+
+        return res.json({
+            success: true,
+            source: req.params.source,
+            group,
+            syncedLots: result.syncedLots,
+            message: `Đã đồng bộ ${result.syncedLots} lô vào dbo.InventoryLots + dbo.InventoryTransactions.`,
+        });
+    } catch (error) {
+        console.error(`Lỗi đồng bộ kho sang InventoryLots (${req.params.source}):`, error);
+        return res.status(500).json({
+            success: false,
+            message: source ? `Không đồng bộ được ${source.table}: ` + error.message : 'Không đồng bộ được dữ liệu kho.',
+            error: process.env.NODE_ENV === 'development' ? error.message : undefined,
+        });
+    }
+};
+
 const listStagingPsm27 = listStaging('psm27');
 const listStagingAtw = listStaging('atw');
 const listStagingReno27 = listStaging('reno27');
@@ -1746,4 +1861,6 @@ module.exports = {
     restoreAuditLogHandler,
     deleteAuditLogHandler,
     distinctColumnValuesHandler,
+    syncLabToIssuesHandler,
+    syncWarehouseToInventoryHandler,
 };

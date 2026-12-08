@@ -1,9 +1,20 @@
 const { poolPromise, sql } = require('../config/db');
+const { toSqlDateOrNull, toDecimalOrNull } = require('../services/labSyncService');
 
-// 1. LẤY DANH SÁCH & TÌM KIẾM ISSUES (Dành cho cả Staff và Admin)
+// 1. LẤY DANH SÁCH & TÌM KIẾM ISSUES (Dành cho cả Staff, Admin và /lab-view)
 const getIssues = async (req, res) => {
     try {
-        const { search, category_id, config_name } = req.query;
+        const {
+            search,
+            category_id,
+            config_name,
+            process_stage,
+            sample_type,
+            barcode,
+            model,
+            analysis_status,
+            dri_fa,
+        } = req.query;
         const pool = await poolPromise;
         
         let query = `
@@ -17,20 +28,42 @@ const getIssues = async (req, res) => {
                 i.solution,
                 i.status,
                 i.created_at,
+                i.updated_at,
+                i.Sample_Type,
+                i.Model,
+                i.Barcode,
+                i.VCM_ID,
+                i.Config,
+                i.Process_Stage,
+                i.Failure_Type,
+                i.Error_No,
+                i.Received_Date,
+                i.Receiver,
+                i.Analysis_Status,
+                i.DRI_FA,
+                i.Delivery_Date,
+                i.Time_Hour,
+                i.Current_Symptom,
+                i.Return_Date,
+                i.Note,
                 c.category_name,
                 u.full_name AS created_by_name,
                 u.department
             FROM dbo.issues i
-            INNER JOIN dbo.issue_categories c ON i.category_id = c.category_id
-            INNER JOIN dbo.users u ON i.created_by = u.user_id
+            LEFT JOIN dbo.issue_categories c ON i.category_id = c.category_id
+            LEFT JOIN dbo.users u ON i.created_by = u.user_id
             WHERE 1=1
         `;
 
         const request = pool.request();
 
-        // Lọc theo từ khóa tìm kiếm (Title, Symptom, Root Cause, Solution)
+        // Lọc theo từ khóa tìm kiếm
         if (search) {
-            query += ` AND (i.title LIKE @search OR i.symptom LIKE @search OR i.root_cause LIKE @search OR i.solution LIKE @search)`;
+            query += ` AND (
+                i.title LIKE @search OR i.symptom LIKE @search OR i.root_cause LIKE @search OR i.solution LIKE @search
+                OR i.Barcode LIKE @search OR i.Model LIKE @search OR i.VCM_ID LIKE @search
+                OR i.Current_Symptom LIKE @search OR i.Failure_Type LIKE @search OR i.DRI_FA LIKE @search OR i.Note LIKE @search
+            )`;
             request.input('search', sql.NVarChar, `%${search}%`);
         }
 
@@ -42,11 +75,41 @@ const getIssues = async (req, res) => {
 
         // Lọc theo Mã Config Camera
         if (config_name) {
-            query += ` AND i.config_name LIKE @config_name`;
-            request.input('config_name', sql.VarChar, `%${config_name}%`);
+            query += ` AND (i.config_name LIKE @config_name OR i.Config LIKE @config_name)`;
+            request.input('config_name', sql.NVarChar, `%${config_name}%`);
         }
 
-        query += ` ORDER BY i.created_at DESC`;
+        if (process_stage) {
+            query += ` AND i.Process_Stage = @process_stage`;
+            request.input('process_stage', sql.NVarChar(100), process_stage);
+        }
+
+        if (sample_type) {
+            query += ` AND i.Sample_Type LIKE @sample_type`;
+            request.input('sample_type', sql.NVarChar(100), `%${sample_type}%`);
+        }
+
+        if (barcode) {
+            query += ` AND i.Barcode LIKE @barcode`;
+            request.input('barcode', sql.NVarChar(100), `%${barcode}%`);
+        }
+
+        if (model) {
+            query += ` AND i.Model LIKE @model`;
+            request.input('model', sql.NVarChar(150), `%${model}%`);
+        }
+
+        if (analysis_status) {
+            query += ` AND i.Analysis_Status = @analysis_status`;
+            request.input('analysis_status', sql.NVarChar(50), analysis_status);
+        }
+
+        if (dri_fa) {
+            query += ` AND i.DRI_FA LIKE @dri_fa`;
+            request.input('dri_fa', sql.NVarChar(150), `%${dri_fa}%`);
+        }
+
+        query += ` ORDER BY i.created_at DESC, i.issue_id DESC`;
 
         const result = await request.query(query);
 
@@ -81,8 +144,8 @@ const getIssueById = async (req, res) => {
                     u1.full_name AS created_by_name,
                     u2.full_name AS updated_by_name
                 FROM dbo.issues i
-                INNER JOIN dbo.issue_categories c ON i.category_id = c.category_id
-                INNER JOIN dbo.users u1 ON i.created_by = u1.user_id
+                LEFT JOIN dbo.issue_categories c ON i.category_id = c.category_id
+                LEFT JOIN dbo.users u1 ON i.created_by = u1.user_id
                 LEFT JOIN dbo.users u2 ON i.updated_by = u2.user_id
                 WHERE i.issue_id = @id
             `);
@@ -157,40 +220,69 @@ const createIssue = async (req, res) => {
     }
 };
 
-// 4. CẬP NHẬT ISSUE
+// 4. CẬP NHẬT ISSUE (hỗ trợ sửa inline các cột Lab-View trên /lab-view)
 const updateIssue = async (req, res) => {
     try {
         const { id } = req.params;
-        const { title, category_id, config_name, process_step, symptom, root_cause, solution, status, updated_by } = req.body;
+        const body = req.body || {};
 
         const pool = await poolPromise;
+        const request = pool.request().input('id', sql.Int, id);
+        const setClauses = ['updated_at = GETDATE()'];
 
-        const result = await pool.request()
-            .input('id', sql.Int, id)
-            .input('title', sql.NVarChar(255), title)
-            .input('category_id', sql.Int, category_id)
-            .input('config_name', sql.VarChar(100), config_name)
-            .input('process_step', sql.NVarChar(100), process_step)
-            .input('symptom', sql.NVarChar(sql.MAX), symptom)
-            .input('root_cause', sql.NVarChar(sql.MAX), root_cause)
-            .input('solution', sql.NVarChar(sql.MAX), solution)
-            .input('status', sql.VarChar(20), status || 'OPEN')
-            .input('updated_by', sql.Int, updated_by)
-            .query(`
-                UPDATE dbo.issues
-                SET 
-                    title = @title,
-                    category_id = @category_id,
-                    config_name = @config_name,
-                    process_step = @process_step,
-                    symptom = @symptom,
-                    root_cause = @root_cause,
-                    solution = @solution,
-                    status = @status,
-                    updated_by = @updated_by,
-                    updated_at = GETDATE()
-                WHERE issue_id = @id;
-            `);
+        const addField = (col, type, val) => {
+            request.input(col, type, val);
+            setClauses.push(`${col} = @${col}`);
+        };
+
+        if (body.title !== undefined) addField('title', sql.NVarChar(255), body.title);
+        if (body.category_id !== undefined) addField('category_id', sql.Int, body.category_id);
+        if (body.config_name !== undefined) addField('config_name', sql.VarChar(100), body.config_name);
+        if (body.process_step !== undefined) addField('process_step', sql.NVarChar(100), body.process_step);
+        if (body.symptom !== undefined) addField('symptom', sql.NVarChar(sql.MAX), body.symptom);
+        if (body.root_cause !== undefined) addField('root_cause', sql.NVarChar(sql.MAX), body.root_cause);
+        if (body.solution !== undefined) addField('solution', sql.NVarChar(sql.MAX), body.solution);
+        if (body.status !== undefined) addField('status', sql.VarChar(20), body.status || 'OPEN');
+        if (body.updated_by !== undefined || req.user?.userId) {
+            addField('updated_by', sql.Int, body.updated_by ?? req.user?.userId ?? null);
+        }
+
+        // 17 cột Lab-View (cho phép sửa inline từng ô trên /lab-view)
+        if (body.Sample_Type !== undefined) addField('Sample_Type', sql.NVarChar(100), body.Sample_Type || null);
+        if (body.Model !== undefined) addField('Model', sql.NVarChar(150), body.Model || null);
+        if (body.Barcode !== undefined) addField('Barcode', sql.NVarChar(100), body.Barcode || null);
+        if (body.VCM_ID !== undefined) addField('VCM_ID', sql.NVarChar(100), body.VCM_ID || null);
+        if (body.Config !== undefined) {
+            addField('Config', sql.NVarChar(200), body.Config || null);
+            if (body.config_name === undefined) {
+                request.input('config_name_sync', sql.VarChar(100), body.Config ? String(body.Config).slice(0, 100) : null);
+                setClauses.push('config_name = @config_name_sync');
+            }
+        }
+        if (body.Process_Stage !== undefined) {
+            addField('Process_Stage', sql.NVarChar(100), body.Process_Stage || null);
+            if (body.process_step === undefined) {
+                request.input('process_step_sync', sql.NVarChar(100), body.Process_Stage || null);
+                setClauses.push('process_step = @process_step_sync');
+            }
+        }
+        if (body.Failure_Type !== undefined) addField('Failure_Type', sql.NVarChar(100), body.Failure_Type || null);
+        if (body.Error_No !== undefined) addField('Error_No', sql.NVarChar(100), body.Error_No || null);
+        if (body.Received_Date !== undefined) addField('Received_Date', sql.Date, toSqlDateOrNull(body.Received_Date));
+        if (body.Receiver !== undefined) addField('Receiver', sql.NVarChar(150), body.Receiver || null);
+        if (body.Analysis_Status !== undefined) addField('Analysis_Status', sql.NVarChar(50), body.Analysis_Status || null);
+        if (body.DRI_FA !== undefined) addField('DRI_FA', sql.NVarChar(150), body.DRI_FA || null);
+        if (body.Delivery_Date !== undefined) addField('Delivery_Date', sql.Date, toSqlDateOrNull(body.Delivery_Date));
+        if (body.Time_Hour !== undefined) addField('Time_Hour', sql.Decimal(10, 2), toDecimalOrNull(body.Time_Hour));
+        if (body.Current_Symptom !== undefined) addField('Current_Symptom', sql.NVarChar(sql.MAX), body.Current_Symptom || null);
+        if (body.Return_Date !== undefined) addField('Return_Date', sql.Date, toSqlDateOrNull(body.Return_Date));
+        if (body.Note !== undefined) addField('Note', sql.NVarChar(sql.MAX), body.Note || null);
+
+        const result = await request.query(`
+            UPDATE dbo.issues
+            SET ${setClauses.join(', ')}
+            WHERE issue_id = @id;
+        `);
 
         if (result.rowsAffected[0] === 0) {
             return res.status(404).json({

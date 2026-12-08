@@ -31,6 +31,7 @@ import PickingRequestForm from './components/warehouse/PickingRequestForm';
 import InventoryTransactionsPage from './components/warehouse/InventoryTransactionsPage';
 import NpiPmConfirmPage from './pages/NpiPmConfirmPage';
 import NpiWarehouseConfirmPage from './pages/NpiWarehouseConfirmPage';
+import MbomManagement from './pages/MbomManagement';
 import { isAdmin, canEditWarehouse } from './services/authUtils';
 
 // Component layout chứa Header, Nội dung chính và Footer
@@ -208,6 +209,17 @@ function App() {
                         <ProtectedRoute>
                             <MainLayout>
                                 <MaterialIssuanceForm />
+                            </MainLayout>
+                        </ProtectedRoute>
+                    }
+                />
+                {/* Quản lý MBOM (Kho & Vật tư) */}
+                <Route
+                    path="/mbom-management"
+                    element={
+                        <ProtectedRoute>
+                            <MainLayout>
+                                <MbomManagement />
                             </MainLayout>
                         </ProtectedRoute>
                     }

@@ -4,6 +4,18 @@ const fs = require('fs');
 const JSZip = require('jszip');
 const { sql, poolPromise } = require('../config/db');
 const { extractSheetTitle } = require('./sheetMetaService');
+const {
+    detectLabSheetKind,
+    detectLabColumnMap,
+    syncStagingLabRowsToIssues,
+    normalizeHeaderKey,
+} = require('./labSyncService');
+const {
+    detectWarehouseGroup,
+    detectWarehouseColumnMap,
+    buildWarehouseRowPayload,
+    syncWarehouseRows,
+} = require('./warehouseSyncService');
 
 // Column variants for dynamic header mapping (Case-insensitive & Trim)
 // Used to match Excel header names against multiple possible variants
@@ -504,115 +516,219 @@ async function processExcelStream(filePath, importId, userId) {
     const sheetStats = {};
     /** Tiêu đề dòng 1 của từng sheet: { [sheetName]: title } */
     const capturedTitles = {};
+    let totalLabSynced = 0;
+    let totalWarehouseLotsSynced = 0;
+    let totalWarehouseTxInserted = 0;
+
+    // Helper nhận diện dòng header động (quét tối đa 8 dòng đầu, không fix cứng HEADER_ROW = 4)
+    // Nhận vào 1 đối tượng worksheet row ({ number, values }) thay vì mảng values thô.
+    const isLikelyHeaderRow = (row = {}) => {
+        const values = row.values || [];
+        const nonEmpty = values.filter((v) => v !== null && v !== undefined && String(v).trim() !== '');
+        if (nonEmpty.length < 3) return false;
+        const labHits = Object.keys(detectLabColumnMap(row)).length;
+        const whMap = detectWarehouseColumnMap(row, 'PROJECT');
+        const whHits = Object.keys(whMap.fieldCols).length;
+        return labHits >= 3 || whHits >= 3;
+    };
+
+    const isSubHeaderRow = (values = []) => {
+        const tokens = (values || []).map(normalizeHeaderKey).filter(Boolean);
+        const subHits = tokens.filter((t) => ['date', 'ngay xuat', 'dri', 'qty', 'so luong'].includes(t)).length;
+        return subHits >= 3;
+    };
 
     workbookReader.on('worksheet', (wsReader) => {
         if (streamError) return;
         hasWorksheets = true;
 
-        // Per-sheet state - mỗi sheet có mapping riêng
         let sheetColumnMap = null;
         let sheetName = '';
         let sheetRowCount = 0;
         let sheetSkipped = false;
-        // Tiêu đề sheet nằm ở DÒNG 1 (vd: "Bảng chi tiết tồn kho ATW")
         let sheetTitle = null;
+        let sheetMode = null; // 'LAB' | 'WAREHOUSE_STAGING' | 'WAREHOUSE_DIRECT'
+        let labInfo = null;
+        let labColMap = null;
+        let whInfo = null;
+        let whColMap = null;
+        let headerDetected = false;
+        let dataStartRowNum = DATA_START_ROW;
+        const bufferedRows = [];
+        let pendingDirectRows = [];
+
+        const processDataRow = (rowNumber, values) => {
+            if (sheetMode === 'LAB') {
+                const rawObj = {};
+                for (const [colIdx, fieldName] of Object.entries(labColMap)) {
+                    rawObj[fieldName] = values[Number(colIdx)];
+                }
+                pendingDirectRows.push(rawObj);
+                sheetRowCount++;
+                return;
+            }
+
+            if (sheetMode === 'WAREHOUSE_DIRECT') {
+                const payload = buildWarehouseRowPayload(values, whInfo.group, sheetName, whColMap);
+                if (payload.materialName && payload.lotCode) {
+                    pendingDirectRows.push(payload);
+                    sheetRowCount++;
+                }
+                return;
+            }
+
+            if (sheetMode === 'WAREHOUSE_STAGING' && sheetColumnMap) {
+                const map = sheetColumnMap;
+                const getVal = (fieldName) => {
+                    for (const [colIdx, colName] of Object.entries(map)) {
+                        if (colName === fieldName && values[colIdx] !== undefined) {
+                            return values[colIdx];
+                        }
+                    }
+                    return '';
+                };
+
+                const mapped = {
+                    rowNumber: totalRows + batch.length + 1,
+                    rowIndex: rowNumber,
+                    sheetName: sheetName,
+                    projectName: cleanValue(getVal('ProjectName'), 255),
+                    buildCode: cleanValue(getVal('BuildCode'), 255),
+                    materialName: cleanValue(getVal('MaterialName'), 255),
+                    vendorName: cleanValue(getVal('VendorName'), 255),
+                    description: cleanValue(getVal('Description'), 500),
+                    config: cleanValue(getVal('Config'), 255),
+                    lotCode: cleanValue(getVal('LotCode'), 100),
+                    receiveDate: parseExcelDate(getVal('ReceiveDate')),
+                    shipmentQty: cleanValue(getVal('ShipmentQty'), 50),
+                    rnd: cleanValue(getVal('RnD'), 100),
+                    stockQty: cleanValue(getVal('StockQty'), 50),
+                    outputDate: parseExcelDate(getVal('OutputDate')),
+                    receiver: cleanValue(getVal('Receiver'), 255),
+                    employeeCode: cleanValue(getVal('EmployeeCode'), 50),
+                    billNo: cleanValue(getVal('BillNo'), 100),
+                    invoiceNo: cleanValue(getVal('InvoiceNo'), 100),
+                    remark: cleanValue(getVal('Remark'), 10000),
+                };
+
+                batch.push(mapped);
+                sheetRowCount++;
+
+                if (batch.length >= BATCH_SIZE) {
+                    const toFlush = batch.splice(0, BATCH_SIZE);
+                    const p = flushBatch(pool, importId, fileName, toFlush)
+                        .then((count) => { totalRows += count; })
+                        .catch((err) => {
+                            if (!streamError) streamError = err;
+                        });
+                    flushPromises.push(p);
+                }
+            }
+        };
+
+        const finalizeHeaderDetection = () => {
+            if (headerDetected) return true;
+            // Tìm dòng header trong bufferedRows (ưu tiên HEADER_ROW=4 nếu có, hoặc dòng đầu tiên khớp)
+            let headerIdx = bufferedRows.findIndex((r) => isLikelyHeaderRow(r));
+            if (headerIdx === -1) return false;
+
+            const headerRow = bufferedRows[headerIdx];
+            const nextRow = bufferedRows[headerIdx + 1];
+            const subValues = nextRow && isSubHeaderRow(nextRow.values) ? nextRow.values : [];
+            dataStartRowNum = subValues.length > 0 ? nextRow.number + 1 : headerRow.number + 1;
+
+            sheetName = wsReader.name || 'Unknown';
+            labInfo = detectLabSheetKind(sheetName);
+            if (labInfo) {
+                labColMap = detectLabColumnMap(headerRow);
+                if (Object.keys(labColMap).length >= 3) {
+                    sheetMode = 'LAB';
+                    headerDetected = true;
+                    sheetStats[sheetName] = { status: 'PROCESSING', mode: `LAB:${labInfo.kind}`, mapping: labColMap, sheetTitle };
+                    for (const r of bufferedRows) {
+                        if (r.number >= dataStartRowNum) processDataRow(r.number, r.values);
+                    }
+                    return true;
+                }
+            }
+
+            whInfo = detectWarehouseGroup(sheetName);
+            if (whInfo) {
+                whColMap = detectWarehouseColumnMap(headerRow, whInfo.group);
+                if (whInfo.group === 'PROJECT' && whColMap.fieldCols.LotCode !== undefined) {
+                    sheetMode = 'WAREHOUSE_STAGING';
+                    sheetColumnMap = {};
+                    for (const [field, colIdx] of Object.entries(whColMap.fieldCols)) {
+                        sheetColumnMap[colIdx] = field;
+                    }
+                } else {
+                    sheetMode = 'WAREHOUSE_DIRECT';
+                }
+                headerDetected = true;
+                sheetStats[sheetName] = { status: 'PROCESSING', mode: `WAREHOUSE:${whInfo.group}`, mapping: whColMap, sheetTitle };
+                for (const r of bufferedRows) {
+                    if (r.number >= dataStartRowNum) processDataRow(r.number, r.values);
+                }
+                return true;
+            }
+
+            sheetSkipped = true;
+            sheetStats[sheetName] = { status: 'SKIPPED', reason: 'Unrecognized sheet headers' };
+            return true;
+        };
 
         wsReader.on('row', (row) => {
             if (streamError || sheetSkipped) return;
 
             const rowNumber = row.number;
+            const values = row.values || [];
 
-            // DÒNG 1 = tiêu đề của sheet -> trích ra metadata (KHÔNG thuộc phần dữ liệu)
             if (rowNumber === 1) {
-                sheetTitle = extractSheetTitle(row.values);
-                return;
+                sheetTitle = extractSheetTitle(values);
             }
 
-            // Row 4 là header - validate và detect mapping cho sheet này
-            if (rowNumber === HEADER_ROW) {
-                sheetName = wsReader.name || 'Unknown';
-                console.log(`[importService] Processing sheet: "${sheetName}"`);
-
-                // Kiểm tra sheet có chứa LotCode không
-                if (!hasLotCodeColumn(row)) {
-                    console.warn(`[importService] SKIPPING sheet "${sheetName}" - No LotCode column found`);
-                    sheetSkipped = true;
-                    sheetStats[sheetName] = { status: 'SKIPPED', reason: 'No LotCode column' };
-                    return;
+            if (!headerDetected) {
+                bufferedRows.push({ number: rowNumber, values });
+                // Chờ thêm 1 dòng sau khi thấy header để bắt sub-header (Date/DRI/Qty) nếu có
+                const hasCandidate = bufferedRows.some((r) => isLikelyHeaderRow(r));
+                if ((hasCandidate && bufferedRows.length >= 2 && isLikelyHeaderRow(bufferedRows[bufferedRows.length - 2])) || rowNumber >= 8) {
+                    finalizeHeaderDetection();
                 }
-
-                // Detect column mapping cho sheet này
-                sheetColumnMap = detectSheetColumnMap(row);
-                console.log(`[importService] Sheet "${sheetName}" column map:`, sheetColumnMap);
-                sheetStats[sheetName] = { status: 'PROCESSING', mapping: sheetColumnMap, sheetTitle };
                 return;
             }
 
-            // Skip rows trước data start
-            if (rowNumber < DATA_START_ROW) return;
-
-            // Nếu sheet bị skip hoặc chưa có mapping, bỏ qua
-            if (!sheetColumnMap) {
-                return;
-            }
-
-            const values = row.values;
-            const map = sheetColumnMap;
-
-            // Helper để lấy giá trị từ column index theo mapping
-            const getVal = (fieldName) => {
-                for (const [colIdx, colName] of Object.entries(map)) {
-                    if (colName === fieldName && values[colIdx] !== undefined) {
-                        return values[colIdx];
-                    }
-                }
-                return '';
-            };
-
-            // Map dữ liệu với fixed positions
-            const mapped = {
-                rowNumber: totalRows + batch.length + 1,
-                rowIndex: rowNumber,
-                sheetName: sheetName,
-                projectName: cleanValue(getVal('ProjectName'), 255),
-                buildCode: cleanValue(getVal('BuildCode'), 255),
-                materialName: cleanValue(getVal('MaterialName'), 255),
-                vendorName: cleanValue(getVal('VendorName'), 255),
-                description: cleanValue(getVal('Description'), 500),
-                config: cleanValue(getVal('Config'), 255),
-                lotCode: cleanValue(getVal('LotCode'), 100),
-                receiveDate: parseExcelDate(getVal('ReceiveDate')),
-                shipmentQty: cleanValue(getVal('ShipmentQty'), 50),
-                rnd: cleanValue(getVal('RnD'), 100),
-                stockQty: cleanValue(getVal('StockQty'), 50),
-                outputDate: parseExcelDate(getVal('OutputDate')),
-                receiver: cleanValue(getVal('Receiver'), 255),
-                employeeCode: cleanValue(getVal('EmployeeCode'), 50),
-                billNo: cleanValue(getVal('BillNo'), 100),
-                invoiceNo: cleanValue(getVal('InvoiceNo'), 100),
-                remark: cleanValue(getVal('Remark'), 10000),
-            };
-
-            // Log nếu LotCode rỗng để debug
-            if (!mapped.lotCode) {
-                console.warn(`[importService] Row ${rowNumber} in sheet "${sheetName}" has empty LotCode. Column 9 value:`, values[9]);
-            }
-
-            batch.push(mapped);
-            sheetRowCount++;
-
-            if (batch.length >= BATCH_SIZE) {
-                const toFlush = batch.splice(0, BATCH_SIZE);
-                const p = flushBatch(pool, importId, fileName, toFlush)
-                    .then((count) => { totalRows += count; })
-                    .catch((err) => {
-                        if (!streamError) streamError = err;
-                    });
-                flushPromises.push(p);
-            }
+            if (rowNumber < dataStartRowNum) return;
+            processDataRow(rowNumber, values);
         });
 
         wsReader.on('end', () => {
+            if (!headerDetected && !sheetSkipped && bufferedRows.length > 0) {
+                finalizeHeaderDetection();
+            }
+
+            if (pendingDirectRows.length > 0) {
+                const rowsCopy = pendingDirectRows.splice(0, pendingDirectRows.length);
+                if (sheetMode === 'LAB') {
+                    const p = syncStagingLabRowsToIssues(
+                        pool,
+                        sheetName,
+                        rowsCopy,
+                        userId || 1
+                    )
+                        .then((r) => { totalLabSynced += Array.isArray(r) ? r.length : (r?.syncedCount || 0); })
+                        .catch((err) => { if (!streamError) streamError = err; });
+                    flushPromises.push(p);
+                } else if (sheetMode === 'WAREHOUSE_DIRECT') {
+                    const p = syncWarehouseRows(pool, rowsCopy, userId)
+                        .then((r) => {
+                            totalWarehouseLotsSynced += r.lotsUpserted;
+                            totalWarehouseTxInserted += r.transactionsInserted;
+                        })
+                        .catch((err) => { if (!streamError) streamError = err; });
+                    flushPromises.push(p);
+                }
+            }
+
             if (sheetStats[sheetName]) {
                 sheetStats[sheetName].rowsProcessed = sheetRowCount;
                 if (sheetStats[sheetName].status === 'PROCESSING') {
@@ -665,13 +781,24 @@ async function processExcelStream(filePath, importId, userId) {
 
     // ----------------------------------------------------------------
     // 2. Call the stored procedure: validate → FK map → INSERT
-    //    → update history → clean up staging.
+    //    → update history → clean up staging (khi có dòng staging).
     // ----------------------------------------------------------------
-    const spRequest = pool.request();
-    spRequest.input('ImportID', sql.Int, importId);
-    spRequest.input('UserID', sql.Int, userId);
-
-    const spResult = await spRequest.execute('dbo.sp_ProcessInventoryImport');
+    let spResult = null;
+    if (totalRows > 0) {
+        const spRequest = pool.request();
+        spRequest.input('ImportID', sql.Int, importId);
+        spRequest.input('UserID', sql.Int, userId);
+        spResult = await spRequest.execute('dbo.sp_ProcessInventoryImport');
+    } else {
+        await pool.request()
+            .input('ImportID', sql.Int, importId)
+            .input('TotalRows', sql.Int, totalLabSynced + totalWarehouseLotsSynced)
+            .query(`
+                UPDATE dbo.FileImportHistory
+                SET Status = 'COMPLETED', TotalRows = @TotalRows, ImportDate = GETDATE()
+                WHERE ImportID = @ImportID;
+            `);
+    }
 
     // ----------------------------------------------------------------
     // 2b. Lưu TIÊU ĐỀ dòng 1 (ô A1, vd "Bảng chi tiết tồn kho ATW") của sheet
@@ -715,7 +842,10 @@ async function processExcelStream(filePath, importId, userId) {
 
     return {
         totalRows,
-        spResult: spResult.recordset?.[0] || null,
+        totalLabSynced,
+        totalWarehouseLotsSynced,
+        totalWarehouseTxInserted,
+        spResult: spResult?.recordset?.[0] || null,
         sheetStats,
         sheetTitle: primarySheetTitle,
         sheetTitles,

@@ -1,65 +1,117 @@
-import { useState, useEffect } from 'react';
-import { Input, Select, Form, message } from 'antd';
+import { useState, useEffect, useCallback } from 'react';
+import { Input, Select, Form, AutoComplete, message } from 'antd';
 import {
   PlusCircleOutlined,
   CloseCircleOutlined,
-  EditOutlined,
+  SaveOutlined,
   LoadingOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import { fetchLabModelConfigOptions } from '../../services/labService';
 import '../../styles/WarehouseForms.css';
 
 const FormItem = Form.Item;
-const { Option } = Select;
 
-const SAMPLE_TYPE_SUGGESTIONS = [
-  'Module',
-  'Cube',
-  'Filter',
+const ENTRY_TYPE_OPTIONS = [
+  { value: 'LAB_INBOUND', label: 'Nhập mẫu mới vào Lab' },
+  { value: 'LAB_RETURN', label: 'Trả mẫu về Lab sau phân tích' },
+];
+
+const SAMPLE_TYPE_OPTIONS = [
+  { value: 'Module', label: 'Module' },
+  { value: 'Cube', label: 'Cube' },
+  { value: 'Filter', label: 'Filter' },
 ];
 
 const ANALYSIS_STATUS_OPTIONS = [
-  { value: 'Pending', label: 'Pending (Chờ phân tích FA)' },
-  { value: 'In Progress', label: 'In Progress (Đang phân tích)' },
-  { value: 'Closed', label: 'Closed (Đã xong FA)' },
+  { value: 'PENDING', label: 'Pending (Chờ phân tích)' },
+  { value: 'IN_PROGRESS', label: 'In Progress (Đang phân tích)' },
+  { value: 'DONE', label: 'Done (Hoàn tất phân tích)' },
+  { value: 'HOLD', label: 'Hold (Tạm giữ)' },
 ];
 
-const LAB_CONDITION_OPTIONS = [
-  { value: 'RETURN_LAB_OK', label: 'Trả mẫu về Lab OK (+Tồn Lab)' },
-  { value: 'NEW_LAB_STOCK', label: 'Nhập mẫu mới vào Lab (+Tồn Lab)' },
-  { value: 'SCRAPPED', label: 'Mẫu hỏng / Hủy sau FA (Không cộng tồn OK)' },
-];
+const getCurrentTimeHHmm = () => {
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+};
 
-const createEmptyLine = (id = Date.now(), orderKind = 'RETURN_TO_LAB') => ({
-  id,
-  materialId: '',
-  buildId: '',
-  quantity: '1',
-  barcode: '',
-  modelName: '',
-  sampleType: '',
-  config: '',
-  vcmId: '',
-  analysisStatus: 'Pending',
-  returnCondition: orderKind === 'NEW_LAB_INBOUND' ? 'NEW_LAB_STOCK' : 'RETURN_LAB_OK',
+const createEmptySampleRow = (defaultTimeHour = '') => ({
+  id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+  Barcode: '',
+  VCM_ID: '',
+  Sample_Type: '',
+  Model: '',
+  Config: '',
+  Process_Stage: 'LAB_INBOUND',
+  Failure_Type: '',
+  Error_No: '',
+  Current_Symptom: '',
+  Analysis_Status: 'PENDING',
+  Time_Hour: defaultTimeHour,
+  Delivery_Date: '',
+  Return_Date: '',
+  Note: '',
 });
 
-export const LabInboundOrderForm = () => {
+const toDateOrNull = (val) => {
+  if (!val) return null;
+  if (typeof val.format === 'function') return val.format('YYYY-MM-DD');
+  const s = String(val).trim();
+  return s ? s.slice(0, 10) : null;
+};
+
+const normalizeReturnTime = (val) => {
+  if (val === null || val === undefined) return null;
+  const s = String(val).trim();
+  return s || null;
+};
+
+const filterOptionByText = (input, option) =>
+  String(option?.value ?? option?.label ?? '')
+    .toLowerCase()
+    .includes(String(input || '').trim().toLowerCase());
+
+export const LabInboundReturnForm = ({ onSaved }) => {
   const [form] = Form.useForm();
-  const [materials, setMaterials] = useState([]);
-  const [builds, setBuilds] = useState([]);
-  const [orderKind, setOrderKind] = useState('RETURN_TO_LAB');
-  const [dynamicMaterials, setDynamicMaterials] = useState(() => [
-    createEmptyLine(1, 'RETURN_TO_LAB'),
-  ]);
+  const [samples, setSamples] = useState(() => [createEmptySampleRow()]);
   const [loading, setLoading] = useState(false);
+  const [models, setModels] = useState([]);
+  const [configs, setConfigs] = useState([]);
   const navigate = useNavigate();
 
-  const getAuthHeaders = () => {
+  const watchedEntryType = Form.useWatch('entryType', form);
+
+  const getAuthHeaders = useCallback(() => {
     const token = localStorage.getItem('token');
     return token ? { Authorization: `Bearer ${token}` } : {};
-  };
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let cancelled = false;
+
+    fetchLabModelConfigOptions()
+      .then((res) => {
+        if (cancelled) return;
+        const data = res && res.success ? res : {};
+        setModels(Array.isArray(data.models) ? data.models : []);
+        setConfigs(Array.isArray(data.configs) ? data.configs : []);
+      })
+      .catch((err) => {
+        if (cancelled || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
+          return;
+        }
+        console.warn('Không tải được danh sách Model/Config Lab:', err.message);
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, []);
 
   useEffect(() => {
     const todayStr = new Date().toISOString().slice(0, 10);
@@ -68,168 +120,123 @@ export const LabInboundOrderForm = () => {
       const userStr = localStorage.getItem('user');
       if (userStr) {
         const parsed = JSON.parse(userStr);
-        defaultReceiver = parsed?.full_name || parsed?.fullName || parsed?.username || '';
+        defaultReceiver =
+          parsed?.full_name || parsed?.fullName || parsed?.username || '';
       }
-    } catch (_) {
-  
+    } catch {
+      // intentionally empty
     }
+
     form.setFieldsValue({
-      orderKind: 'RETURN_TO_LAB',
-      expectedDate: todayStr,
-      receiverName: defaultReceiver,
+      entryType: 'LAB_INBOUND',
+      DRI_FA: '',
+      Receiver: defaultReceiver,
+      Received_Date: todayStr,
+      Note: '',
     });
   }, [form]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    const loadMasterData = async () => {
-      try {
-        const [matRes, buildRes] = await Promise.all([
-          axios.get('/api/warehouse/materials?page=1&limit=200', {
-            headers: getAuthHeaders(),
-            signal: controller.signal,
-          }),
-          axios.get('/api/warehouse/builds?page=1&limit=200', {
-            headers: getAuthHeaders(),
-            signal: controller.signal,
-          }),
-        ]);
-        if (matRes.data?.success && Array.isArray(matRes.data.data)) {
-          setMaterials(
-            matRes.data.data.map((m) => ({
-              value: String(m.MaterialID),
-              label: `${m.MaterialName}${m.Config ? ` (${m.Config})` : ''} - ID: ${m.MaterialID}`,
-              defaultConfig: m.Config || '',
-            }))
-          );
-        }
-        if (buildRes.data?.success && Array.isArray(buildRes.data.data)) {
-          setBuilds(
-            buildRes.data.data.map((b) => ({
-              value: String(b.BuildID),
-              label: `${b.BuildCode}${b.ProjectCode ? ` - ${b.ProjectCode}` : ''}`,
-              projectCode: b.ProjectCode || '',
-            }))
-          );
-        }
-      } catch (err) {
-        if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED') return;
-        console.error('Không load được master data Lab:', err.message);
-      }
-    };
-    loadMasterData();
-    return () => controller.abort();
-  }, []);
-
-  const updateLine = (id, patch) => {
-    setDynamicMaterials((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
-    );
-  };
-
-  const handleOrderKindChange = (nextKind) => {
-    setOrderKind(nextKind);
-    setDynamicMaterials((prev) =>
-      prev.map((item) => ({
-        ...item,
-        returnCondition:
-          nextKind === 'NEW_LAB_INBOUND'
-            ? 'NEW_LAB_STOCK'
-            : item.returnCondition === 'NEW_LAB_STOCK'
-            ? 'RETURN_LAB_OK'
-            : item.returnCondition,
-      }))
-    );
-  };
-
-  // Tự động điền thông tin mẫu từ Barcode nếu có trên Lab / phiếu xuất trước đó
-  const handleBarcodeLookup = async (lineId, rawBarcode) => {
-    const code = (rawBarcode || '').trim();
-    if (!code) return;
-    try {
-      const res = await axios.get('/api/warehouse/lab-sample-lookup', {
-        params: { barcode: code },
-        headers: getAuthHeaders(),
-      });
-      const sample = res.data?.data;
-      if (res.data?.success && sample) {
-        updateLine(lineId, {
-          materialId: sample.MaterialID ? String(sample.MaterialID) : undefined,
-          buildId: sample.BuildID ? String(sample.BuildID) : undefined,
-          modelName: sample.ModelName || sample.Model || undefined,
-          sampleType: sample.SampleType || sample.Sample_Type || undefined,
-          config: sample.Config || undefined,
-          vcmId: sample.VcmID || sample.VCM_ID || undefined,
-        });
-        if (sample.RequesterName || sample.DRI_FA) {
-          const currentRequester = form.getFieldValue('requesterName');
-          if (!currentRequester) {
-            form.setFieldsValue({ requesterName: sample.RequesterName || sample.DRI_FA });
-          }
-        }
-      }
-    } catch (_) {
-
+  const handleEntryTypeChange = (nextType) => {
+    form.setFieldValue('entryType', nextType);
+    if (nextType === 'LAB_RETURN') {
+      const nowTime = getCurrentTimeHHmm();
+      setSamples((prev) =>
+        prev.map((row) => ({
+          ...row,
+          Time_Hour: row.Time_Hour || nowTime,
+        }))
+      );
     }
+  };
+
+  const updateSample = (id, patch) => {
+    setSamples((prev) =>
+      prev.map((row) => (row.id === id ? { ...row, ...patch } : row))
+    );
   };
 
   const onFinish = async (values) => {
     try {
-      const requesterName = (values.requesterName || '').trim();
-      if (!requesterName) {
-        message.error('Vui lòng nhập tên người bàn giao / kỹ sư yêu cầu');
+      const entryType = values.entryType || 'LAB_INBOUND';
+      const driFa = (values.DRI_FA || '').trim();
+      const receiver = (values.Receiver || '').trim() || null;
+      const eventDate =
+        toDateOrNull(values.Received_Date) || new Date().toISOString().slice(0, 10);
+      const headerNote = (values.Note || '').trim() || null;
+
+      if (!driFa) {
+        message.error('Vui lòng nhập người bàn giao / kỹ sư phụ trách (DRI_FA)');
         return;
       }
 
-      const lineItems = dynamicMaterials.map((m) => {
-        const qty = parseFloat(m.quantity);
-        if (!m.materialId || Number.isNaN(qty) || qty <= 0) {
+      const items = samples.map((row, idx) => {
+        const barcode = (row.Barcode || '').trim();
+        const vcmId = (row.VCM_ID || '').trim();
+        const model = (row.Model || '').trim();
+
+        if (!barcode && !vcmId && !model) {
           throw new Error(
-            'Dòng nhập/trả Lab không hợp lệ: vui lòng chọn vật liệu và nhập số lượng > 0'
+            `Dòng ${idx + 1}: vui lòng nhập ít nhất Barcode, VCM_ID hoặc Model`
           );
         }
+
+        const sampleType = row.Sample_Type || null;
+        const config = (row.Config || '').trim() || null;
+        const returnTime = normalizeReturnTime(row.Time_Hour);
+
         return {
-          MaterialID: parseInt(m.materialId, 10),
-          BuildID: m.buildId ? parseInt(m.buildId, 10) : null,
-          Quantity: qty,
-          Barcode: (m.barcode || '').trim() || null,
-          ModelName: (m.modelName || '').trim() || null,
-          SampleType: (m.sampleType || '').trim() || null,
-          Config: (m.config || '').trim() || null,
-          VcmID: (m.vcmId || '').trim() || null,
-          AnalysisStatus: m.analysisStatus || null,
-          ReturnCondition: m.returnCondition || 'RETURN_LAB_OK',
+          Sample_Type: sampleType,
+          SampleType: sampleType,
+          Model: model || null,
+          ModelName: model || null,
+          Barcode: barcode || null,
+          VCM_ID: vcmId || null,
+          Config: config,
+          Process_Stage:
+            (row.Process_Stage || '').trim() ||
+            (entryType === 'LAB_RETURN' ? 'LAB_RETURN' : 'LAB_INBOUND'),
+          Failure_Type: (row.Failure_Type || '').trim() || null,
+          Error_No: (row.Error_No || '').trim() || null,
+          Received_Date: entryType === 'LAB_INBOUND' ? eventDate : null,
+          Receiver: receiver,
+          Analysis_Status: row.Analysis_Status || 'PENDING',
+          DRI_FA: driFa,
+          Delivery_Date: toDateOrNull(row.Delivery_Date),
+          Time_Hour: returnTime,
+          Current_Symptom: (row.Current_Symptom || '').trim() || null,
+          Return_Date:
+            toDateOrNull(row.Return_Date) ||
+            (entryType === 'LAB_RETURN' ? eventDate : null),
+          Note: (row.Note || '').trim() || headerNote,
+          Quantity: 1,
+          ConfirmedQty: 1,
         };
       });
-
-      const kindPrefix = orderKind === 'NEW_LAB_INBOUND' ? 'LAB-NEW' : 'LAB-RET';
-      const autoRefCode = `${kindPrefix}-${new Date()
-        .toISOString()
-        .slice(0, 10)
-        .replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
 
       setLoading(true);
       await axios.post(
         '/api/warehouse/inbound',
         {
-          PO_No: autoRefCode,
-          SupplierName: requesterName,
-          TargetLocation: 'LAB',
-          OrderKind: orderKind,
-          RequesterName: requesterName,
-          ReceiverName: (values.receiverName || '').trim() || null,
-          ExpectedDate: values.expectedDate || new Date().toISOString().slice(0, 10),
-          ReturnDate: values.expectedDate || new Date().toISOString().slice(0, 10),
-          Remark: (values.remark || '').trim() || `Bàn giao về Lab bởi: ${requesterName}`,
-          Lines: lineItems,
+          OrderKind: entryType,
+          updateInventoryLots: false,
+          DRI_FA: driFa,
+          Receiver: receiver,
+          Received_Date: eventDate,
+          Remark: headerNote,
+          Lines: items,
+          Items: items,
         },
         { headers: getAuthHeaders() }
       );
-      message.success('Tạo phiếu nhập Lab / trả hàng về Lab thành công');
+
+      window.dispatchEvent(new Event('lab:updated'));
+      message.success('Đã lưu dữ liệu mẫu Lab và đồng bộ lên Lab-View');
+      onSaved?.();
       navigate('/lab-view');
     } catch (error) {
-      const msg = error.response?.data?.message || error.message || 'Lỗi không xác định';
-      message.error(`Lỗi tạo phiếu nhập/trả Lab: ${msg}`);
+      const msg =
+        error.response?.data?.message || error.message || 'Lỗi lưu phiếu mẫu Lab';
+      message.error(msg);
     } finally {
       setLoading(false);
     }
@@ -242,10 +249,10 @@ export const LabInboundOrderForm = () => {
           <div className="warehouse-form-header-row">
             <div className="warehouse-form-title-content">
               <h2 className="warehouse-form-title">
-                 Phiếu nhập Lab / Trả hàng về Lab
+                Phiếu nhập / trả mẫu Lab
               </h2>
               <p className="warehouse-form-subtitle">
-                Tiếp nhận mẫu trả về Lab hoặc nhập mẫu mới vào Lab, lưu thông tin DRI_FA & trạng thái phân tích.
+                Ghi nhận mẫu vào hoặc trả về Lab theo Barcode/VCM_ID, lưu ngày &amp; giờ trả lại hàng về Lab lên Lab-View.
               </p>
             </div>
             <button
@@ -253,7 +260,7 @@ export const LabInboundOrderForm = () => {
               className="warehouse-form-back-btn"
               onClick={() => navigate('/lab-view')}
             >
-              Quay lại
+              Quay lại Lab-View
             </button>
           </div>
         </div>
@@ -262,35 +269,32 @@ export const LabInboundOrderForm = () => {
           <Form form={form} onFinish={onFinish} layout="vertical">
             <div className="warehouse-form-section">
               <div className="warehouse-form-grid">
-                <FormItem label="Loại phiếu Lab" name="orderKind">
-                  <Select value={orderKind} onChange={handleOrderKindChange}>
-                    <Option value="RETURN_TO_LAB">Trả hàng / mẫu về Lab</Option>
-                    <Option value="NEW_LAB_INBOUND">Nhập mẫu mới vào Lab</Option>
-                  </Select>
+                <FormItem label="Loại thao tác Lab" name="entryType">
+                  <Select options={ENTRY_TYPE_OPTIONS} onChange={handleEntryTypeChange} />
                 </FormItem>
 
                 <FormItem
-                  label="Người bàn giao / Kỹ sư FA (DRI_FA)"
-                  name="requesterName"
-                  rules={[{ required: true, message: 'Vui lòng nhập tên người bàn giao/kỹ sư FA' }]}
+                  label="Kỹ sư phụ trách / Bàn giao (DRI_FA)"
+                  name="DRI_FA"
+                  rules={[{ required: true, message: 'Vui lòng nhập DRI_FA' }]}
                 >
-                  <Input placeholder="" />
+                  <Input placeholder="Tên kỹ sư phụ trách / bàn giao" />
                 </FormItem>
 
-                <FormItem label="Người tiếp nhận tại Lab" name="receiverName">
-                  <Input placeholder="" />
+                <FormItem label="Người tiếp nhận tại Lab (Receiver)" name="Receiver">
+                  <Input placeholder="Tên người tiếp nhận tại Lab" />
                 </FormItem>
 
                 <FormItem
-                  label="Ngày nhập / trả về Lab"
-                  name="expectedDate"
-                  rules={[{ required: true, message: 'Vui lòng chọn ngày nhập/trả về Lab' }]}
+                  label="Ngày thực hiện (Received / Return Date)"
+                  name="Received_Date"
+                  rules={[{ required: true, message: 'Vui lòng chọn ngày' }]}
                 >
                   <Input type="date" />
                 </FormItem>
 
-                <FormItem label="Ghi chú / Tình trạng mẫu" name="remark">
-                  <Input placeholder="" />
+                <FormItem label="Ghi chú chung (Note)" name="Note">
+                  <Input placeholder="Ghi chú chung" />
                 </FormItem>
               </div>
             </div>
@@ -298,177 +302,160 @@ export const LabInboundOrderForm = () => {
             <div className="warehouse-form-section">
               <div className="warehouse-form-section-header">
                 <h3 className="warehouse-form-section-title">
-                  Danh sách mẫu / vật liệu nhập trả Lab
+                  Danh sách mẫu Lab (Tổng: {samples.length} mẫu)
                 </h3>
                 <button
                   className="warehouse-add-btn"
                   type="button"
                   disabled={loading}
                   onClick={() =>
-                    setDynamicMaterials((prev) => [
+                    setSamples((prev) => [
                       ...prev,
-                      createEmptyLine(Date.now(), orderKind),
+                      createEmptySampleRow(
+                        watchedEntryType === 'LAB_RETURN' ? getCurrentTimeHHmm() : ''
+                      ),
                     ])
                   }
                 >
-                  {loading ? <LoadingOutlined spin /> : <PlusCircleOutlined />} Thêm dòng mẫu
+                  {loading ? <LoadingOutlined spin /> : <PlusCircleOutlined />} Thêm mẫu
                 </button>
               </div>
 
               <div className="warehouse-materials-list">
-                {dynamicMaterials.map((item) => (
+                {samples.map((row) => (
                   <div
-                    key={item.id}
+                    key={row.id}
                     className="warehouse-material-row"
                     style={{ flexWrap: 'wrap', gap: 10 }}
                   >
                     <div className="warehouse-material-field" style={{ flex: '1.2 1 150px' }}>
                       <label>Barcode</label>
                       <Input
-                
-                        value={item.barcode}
-                        onChange={(e) => updateLine(item.id, { barcode: e.target.value })}
-                        onBlur={(e) => handleBarcodeLookup(item.id, e.target.value)}
+                        value={row.Barcode}
+                        onChange={(e) => updateSample(row.id, { Barcode: e.target.value })}
                       />
-                    </div>
-
-                    <div className="warehouse-material-field" style={{ flex: '2 1 210px' }}>
-                      <label>Vật liệu</label>
-                      <Select
-                        showSearch
-                   
-                        value={item.materialId || undefined}
-                        options={materials}
-                        filterOption={(inputValue, option) =>
-                          (option?.label || '').toLowerCase().includes(inputValue.toLowerCase())
-                        }
-                        onChange={(val, option) => {
-                          updateLine(item.id, {
-                            materialId: val || '',
-                            config: item.config || option?.defaultConfig || '',
-                          });
-                        }}
-                      />
-                    </div>
-
-                    <div className="warehouse-material-field" style={{ flex: '1.2 1 150px' }}>
-                      <label>Model</label>
-                      <Input
-                   
-                        value={item.modelName}
-                        onChange={(e) => updateLine(item.id, { modelName: e.target.value })}
-                      />
-                    </div>
-
-                    <div className="warehouse-material-field" style={{ flex: '1.2 1 150px' }}>
-                      <label>Loại mẫu (Sample Type)</label>
-                      <Select
-                        showSearch
-                        allowClear
-      
-                        value={item.sampleType || undefined}
-                        onChange={(val) => updateLine(item.id, { sampleType: val || '' })}
-                        onSearch={(val) => {
-                          if (val && !SAMPLE_TYPE_SUGGESTIONS.includes(val)) {
-                            updateLine(item.id, { sampleType: val });
-                          }
-                        }}
-                      >
-                        {SAMPLE_TYPE_SUGGESTIONS.map((st) => (
-                          <Option key={st} value={st}>
-                            {st}
-                          </Option>
-                        ))}
-                      </Select>
                     </div>
 
                     <div className="warehouse-material-field" style={{ flex: '1.1 1 130px' }}>
-                      <label>Config</label>
+                      <label>VCM_ID</label>
                       <Input
-             
-                        value={item.config}
-                        onChange={(e) => updateLine(item.id, { config: e.target.value })}
+                        value={row.VCM_ID}
+                        onChange={(e) => updateSample(row.id, { VCM_ID: e.target.value })}
                       />
                     </div>
 
                     <div className="warehouse-material-field" style={{ flex: '1 1 120px' }}>
-                      <label>VCM ID</label>
-                      <Input
-          
-                        value={item.vcmId}
-                        onChange={(e) => updateLine(item.id, { vcmId: e.target.value })}
-                      />
-                    </div>
-
-                    <div className="warehouse-material-field" style={{ flex: '1.2 1 150px' }}>
-                      <label>BuildID</label>
+                      <label>Loại mẫu</label>
                       <Select
-                        showSearch
                         allowClear
-            
-                        value={item.buildId || undefined}
-                        options={builds}
-                        filterOption={(inputValue, option) =>
-                          (option?.label || '').toLowerCase().includes(inputValue.toLowerCase()) ||
-                          String(option?.value || '').includes(inputValue)
-                        }
-                        onChange={(val, option) => {
-                          updateLine(item.id, {
-                            buildId: val || '',
-                            modelName: item.modelName || option?.projectCode || '',
-                          });
-                        }}
+                        value={row.Sample_Type || undefined}
+                        options={SAMPLE_TYPE_OPTIONS}
+                        onChange={(val) => updateSample(row.id, { Sample_Type: val || '' })}
                       />
                     </div>
 
-                    <div className="warehouse-material-field" style={{ flex: '0.9 1 105px' }}>
-                      <label>Số lượng</label>
+                    <div className="warehouse-material-field" style={{ flex: '1.1 1 130px' }}>
+                      <label>Model</label>
+                      <AutoComplete
+                        allowClear
+                        value={row.Model || undefined}
+                        options={models.map((m) => ({ value: m, label: m }))}
+                        filterOption={filterOptionByText}
+                        onChange={(val) => updateSample(row.id, { Model: val || '' })}
+                      />
+                    </div>
+
+                    <div className="warehouse-material-field" style={{ flex: '1 1 115px' }}>
+                      <label>Config</label>
+                      <AutoComplete
+                        allowClear
+                        value={row.Config || undefined}
+                        options={configs.map((c) => ({ value: c, label: c }))}
+                        filterOption={filterOptionByText}
+                        onChange={(val) => updateSample(row.id, { Config: val || '' })}
+                      />
+                    </div>
+
+                    <div className="warehouse-material-field" style={{ flex: '1.1 1 130px' }}>
+                      <label>Loại lỗi</label>
                       <Input
-                        type="number"
-                        min={0.0001}
-                        step="any"
-                  
-                        value={item.quantity}
-                        onChange={(e) => updateLine(item.id, { quantity: e.target.value })}
+                        value={row.Failure_Type}
+                        onChange={(e) => updateSample(row.id, { Failure_Type: e.target.value })}
                       />
                     </div>
 
-                    <div className="warehouse-material-field" style={{ flex: '1.2 1 150px' }}>
-                      <label>Tình trạng phân tích</label>
-                      <Select
-                        value={item.analysisStatus}
-                        onChange={(val) => updateLine(item.id, { analysisStatus: val })}
-                      >
-                        {ANALYSIS_STATUS_OPTIONS.map((opt) => (
-                          <Option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </Option>
-                        ))}
-                      </Select>
+                    <div className="warehouse-material-field" style={{ flex: '1 1 115px' }}>
+                      <label>Mã lỗi</label>
+                      <Input
+                        value={row.Error_No}
+                        onChange={(e) => updateSample(row.id, { Error_No: e.target.value })}
+                      />
                     </div>
 
                     <div className="warehouse-material-field" style={{ flex: '1.4 1 180px' }}>
-                      <label>Hướng xử lý tại Lab</label>
-                      <Select
-                        value={item.returnCondition}
-                        onChange={(val) => updateLine(item.id, { returnCondition: val })}
-                      >
-                        {LAB_CONDITION_OPTIONS.map((opt) => (
-                          <Option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </Option>
-                        ))}
-                      </Select>
+                      <label>Tình trạng lỗi</label>
+                      <Input
+                        value={row.Current_Symptom}
+                        onChange={(e) =>
+                          updateSample(row.id, { Current_Symptom: e.target.value })
+                        }
+                      />
                     </div>
 
-                    {dynamicMaterials.length > 1 && (
+                    <div className="warehouse-material-field" style={{ flex: '1.2 1 150px' }}>
+                      <label>Trạng thái</label>
+                      <Select
+                        value={row.Analysis_Status}
+                        options={ANALYSIS_STATUS_OPTIONS}
+                        onChange={(val) => updateSample(row.id, { Analysis_Status: val })}
+                      />
+                    </div>
+
+                    <div className="warehouse-material-field" style={{ flex: '1.1 1 135px' }}>
+                      <label>Ngày giao</label>
+                      <Input
+                        type="date"
+                        value={row.Delivery_Date}
+                        onChange={(e) =>
+                          updateSample(row.id, { Delivery_Date: e.target.value })
+                        }
+                      />
+                    </div>
+
+                    <div className="warehouse-material-field" style={{ flex: '1.1 1 135px' }}>
+                      <label>Ngày trả về</label>
+                      <Input
+                        type="date"
+                        value={row.Return_Date}
+                        onChange={(e) => updateSample(row.id, { Return_Date: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="warehouse-material-field" style={{ flex: '1 1 125px' }}>
+                      <label>Giờ trả về Lab</label>
+                      <Input
+                        type="time"
+                        value={row.Time_Hour}
+                        onChange={(e) => updateSample(row.id, { Time_Hour: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="warehouse-material-field" style={{ flex: '1.3 1 160px' }}>
+                      <label>Ghi chú</label>
+                      <Input
+                        value={row.Note}
+                        onChange={(e) => updateSample(row.id, { Note: e.target.value })}
+                      />
+                    </div>
+
+                    {samples.length > 1 && (
                       <button
                         className="warehouse-material-delete-btn"
                         type="button"
                         disabled={loading}
-                        title="Xoá dòng này"
+                        title="Xoá mẫu này"
                         onClick={() =>
-                          setDynamicMaterials((prev) => prev.filter((m) => m.id !== item.id))
+                          setSamples((prev) => prev.filter((m) => m.id !== row.id))
                         }
                       >
                         <CloseCircleOutlined />
@@ -488,7 +475,7 @@ export const LabInboundOrderForm = () => {
                 Hủy
               </button>
               <button className="warehouse-save-btn" type="submit" disabled={loading}>
-                {loading ? <LoadingOutlined spin /> : <EditOutlined />} Lưu phiếu nhập/trả Lab
+                {loading ? <LoadingOutlined spin /> : <SaveOutlined />} Lưu phiếu Lab
               </button>
             </div>
           </Form>
@@ -498,4 +485,4 @@ export const LabInboundOrderForm = () => {
   );
 };
 
-export default LabInboundOrderForm;
+export default LabInboundReturnForm;

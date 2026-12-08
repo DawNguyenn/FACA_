@@ -1,16 +1,4 @@
-/**
- * LabView — trang "Dữ liệu Lab" (/lab-view): CHỈ XEM (read-only) dữ liệu Lab.
- * Clone trải nghiệm trang "Quản lý kho" (WarehouseExcelViewer) sang Lab:
- *  - Dropdown chọn 13 sheet Lab (CHS Y26 ... PDX thừa) — dùng useLabSources
- *    (đã sanitize nhãn "PDX thừa" dù backend còn mojibake).
- *  - Bảng dữ liệu CHỈ XEM dùng chung WarehouseRowsTable (sort + filter từng cột,
- *    cột # STT, không có ô tick / nút xóa / thanh Thêm dòng / Lưu).
- *  - Khối metadata dùng chung SheetHeaderCard (accent rose).
- *
- * Mọi role đăng nhập đều xem được (ProtectedRoute). Chỉnh sửa nằm ở
- * /lab-management (WarehouseEditRoute — Admin & Warehouse).
- */
-import { useMemo, useState, useCallback } from 'react';
+import { useMemo, useState, useCallback, useEffect } from 'react';
 import LabToolbar from '../components/lab/LabToolbar';
 import SheetHeaderCard from '../components/warehouse/SheetHeaderCard';
 import AuditHistoryModal from '../components/Audit/AuditHistoryModal';
@@ -23,10 +11,9 @@ import { LAB_FALLBACK_SOURCES, labColumnLabel } from '../components/lab/labConfi
 import { PAGE_LIMIT } from '../services/warehouseService';
 
 export default function LabView() {
-    // ===== Danh mục 13 sheet Lab từ backend (GET /warehouse/sources, lọc "lab_") =====
     const { sources, source, setSource } = useLabSources();
 
-    // ===== Dữ liệu bảng xem (phân trang + tìm kiếm + sắp xếp phía Database) =====
+    const warehouseRowsState = useWarehouseRows({ source });
     const {
         tableData,
         columns,
@@ -44,9 +31,34 @@ export default function LabView() {
         filters,
         setColumnFilter,
         clearColumnFilter,
-    } = useWarehouseRows({ source });
+    } = warehouseRowsState;
 
-    // ===== Khối thông tin Header / Metadata của sheet Lab =====
+    const triggerRefresh = useCallback(() => {
+        if (typeof warehouseRowsState.refetch === 'function') {
+            warehouseRowsState.refetch();
+        } else if (typeof warehouseRowsState.reload === 'function') {
+            warehouseRowsState.reload();
+        } else if (typeof warehouseRowsState.fetchRows === 'function') {
+            warehouseRowsState.fetchRows();
+        }
+    }, [warehouseRowsState]);
+
+    useEffect(() => {
+        const handleVisibility = () => {
+            if (document.visibilityState === 'visible') {
+                triggerRefresh();
+            }
+        };
+        window.addEventListener('focus', triggerRefresh);
+        window.addEventListener('lab:updated', triggerRefresh);
+        document.addEventListener('visibilitychange', handleVisibility);
+        return () => {
+            window.removeEventListener('focus', triggerRefresh);
+            window.removeEventListener('lab:updated', triggerRefresh);
+            document.removeEventListener('visibilitychange', handleVisibility);
+        };
+    }, [triggerRefresh]);
+
     const { header: sheetHeader, loading: sheetHeaderLoading, error: sheetHeaderError } = useSheetHeader(source);
     const [headerCollapsed, setHeaderCollapsed] = useState(
         () => localStorage.getItem('lab_sheet_header_collapsed') === '1',
@@ -59,10 +71,8 @@ export default function LabView() {
         });
     }, []);
 
-    // Lịch sử chỉnh sửa của 1 bản ghi: { table, id }
     const [historyTarget, setHistoryTarget] = useState(null);
 
-    // Toàn bộ cột hiển thị = cột gốc + cột tùy chỉnh
     const allColumns = useMemo(
         () => [...columns, ...customColumns.map((c) => c.ColumnName)],
         [columns, customColumns],
@@ -70,7 +80,6 @@ export default function LabView() {
 
     const activeSource = sources.find((s) => s.key === source) || sources[0] || LAB_FALLBACK_SOURCES[0];
 
-    // Mở lịch sử chỉnh sửa cho 1 bản ghi của sheet Lab hiện tại
     const openHistory = useCallback((row) => {
         if (!row || row.StagingID == null) return;
         setHistoryTarget({
@@ -83,7 +92,6 @@ export default function LabView() {
 
     return (
         <div className="mx-auto max-w-7xl px-4 py-8">
-            {/* Header "Quản lý Lab" + tìm kiếm + badge bản ghi + dropdown sheet + badge chỉ đọc */}
             <LabToolbar
                 title="Quản lý Lab"
                 activeSource={activeSource}
@@ -98,7 +106,6 @@ export default function LabView() {
                 actionMsg={null}
             />
 
-            {/* Khối thông tin Header / Metadata của sheet Lab (thu gọn được, accent rose) */}
             <SheetHeaderCard
                 header={sheetHeader}
                 loading={sheetHeaderLoading}
@@ -108,7 +115,6 @@ export default function LabView() {
                 accent="rose"
             />
 
-            {/* Bảng dữ liệu CHỈ XEM (không tick chọn / xóa dòng / thêm dòng / lưu) */}
             <WarehouseRowsTable
                 allColumns={allColumns}
                 labelFor={labColumnLabel}
@@ -128,7 +134,6 @@ export default function LabView() {
                 onClearFilter={clearColumnFilter}
             />
 
-            {/* Modal lịch sử chỉnh sửa của bản ghi */}
             {historyTarget && (
                 <AuditHistoryModal
                     tableName={historyTarget.table}
@@ -137,7 +142,6 @@ export default function LabView() {
                 />
             )}
 
-            {/* Footer phân trang */}
             <WarehousePagination
                 page={page}
                 totalPages={totalPages}

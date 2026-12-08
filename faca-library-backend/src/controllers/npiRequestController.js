@@ -1,4 +1,5 @@
 const sql = require('mssql');
+const { syncNpiOutboundToStaging } = require('../services/npiStagingSyncService');
 
 const getPool = (req) => req.app.get('dbPool') || global.dbPool;
 
@@ -252,6 +253,7 @@ exports.createRequest = async (req, res) => {
       const l = lines[i];
       const lineData = {
         STT: i + 1,
+        MbomId: l.MbomId || l.mbomId ? Number(l.MbomId ?? l.mbomId) : null,
         MaterialID: l.MaterialID || l.materialId ? Number(l.MaterialID ?? l.materialId) : null,
         ModelConfigName: (l.ModelConfigName ?? l.modelConfigName ?? '').trim() || null,
         MaterialDescription: (l.MaterialDescription ?? l.materialDescription ?? '').trim() || null,
@@ -266,6 +268,7 @@ exports.createRequest = async (req, res) => {
 
       await new sql.Request(tx)
         .input('RequestID', sql.Int, createdRequestId)
+        .input('MbomId', sql.Int, lineData.MbomId)
         .input('STT', sql.Int, lineData.STT)
         .input('MaterialID', sql.Int, lineData.MaterialID)
         .input('ModelConfigName', sql.NVarChar(150), lineData.ModelConfigName)
@@ -278,11 +281,11 @@ exports.createRequest = async (req, res) => {
         .input('IQC_Result', sql.VarChar(30), lineData.IQC_Result)
         .query(`
           INSERT INTO dbo.NPI_MaterialRequestLines (
-            RequestID, STT, MaterialID, ModelConfigName, MaterialDescription,
+            RequestID, MbomId, STT, MaterialID, ModelConfigName, MaterialDescription,
             LG_PartNo, Config, LotID, Quantity, Unit, IQC_Result
           )
           VALUES (
-            @RequestID, @STT, @MaterialID, @ModelConfigName, @MaterialDescription,
+            @RequestID, @MbomId, @STT, @MaterialID, @ModelConfigName, @MaterialDescription,
             @LG_PartNo, @Config, @LotID, @Quantity, @Unit, @IQC_Result
           );
         `);
@@ -580,26 +583,56 @@ exports.warehouseConfirmRequest = async (req, res) => {
 
       if (line.MaterialID) {
         const materialId = Number(line.MaterialID);
-        const lotReq = new sql.Request(tx)
-          .input('MaterialID', sql.Int, materialId)
-          .input('Qty', sql.Decimal(18, 4), qtyToIssue);
+        let lotRow = null;
+        let matchedLotId = null;
 
-        if (lotId) lotReq.input('LotCode', sql.VarChar(100), lotId);
+        // Ưu tiên 1: Nếu có LotID, tìm lot khớp chính xác MaterialID + Lot_ID
+        if (lotId) {
+          const lotReq = new sql.Request(tx)
+            .input('MaterialID', sql.Int, materialId)
+            .input('LotCode', sql.VarChar(100), lotId)
+            .input('Qty', sql.Decimal(18, 4), qtyToIssue);
 
-        const lotLookup = await lotReq.query(
-          lotId
-            ? `SELECT TOP 1 LotRecordId AS InventoryLotID, Lot_ID AS LotCode, StockQty FROM dbo.InventoryLots WHERE MaterialID = @MaterialID AND Lot_ID = @LotCode`
-            : `SELECT TOP 1 LotRecordId AS InventoryLotID, Lot_ID AS LotCode, StockQty FROM dbo.InventoryLots WHERE MaterialID = @MaterialID AND StockQty >= @Qty ORDER BY LotRecordId ASC`
-        );
+          const lotLookup = await lotReq.query(
+            `SELECT TOP 1 LotRecordId AS InventoryLotID, Lot_ID AS LotCode, StockQty FROM dbo.InventoryLots WHERE MaterialID = @MaterialID AND Lot_ID = @LotCode`
+          );
+          lotRow = lotLookup.recordset[0];
+          matchedLotId = lotId;
+        }
 
-        const lotRow = lotLookup.recordset[0];
+        // Ưu tiên 2: Nếu không tìm thấy theo LotID (hoặc không có LotID), tìm lot bất kỳ của MaterialID có đủ tồn kho
+        if (!lotRow) {
+          const lotReq = new sql.Request(tx)
+            .input('MaterialID', sql.Int, materialId)
+            .input('Qty', sql.Decimal(18, 4), qtyToIssue);
+
+          const lotLookup = await lotReq.query(
+            `SELECT TOP 1 LotRecordId AS InventoryLotID, Lot_ID AS LotCode, StockQty FROM dbo.InventoryLots WHERE MaterialID = @MaterialID AND StockQty >= @Qty ORDER BY LotRecordId ASC`
+          );
+          lotRow = lotLookup.recordset[0];
+          matchedLotId = lotRow ? lotRow.LotCode : null;
+        }
+
         if (!lotRow || Number(lotRow.StockQty) < qtyToIssue) {
           await tx.rollback();
           return res.status(400).json({
             success: false,
-            message: `Không đủ tồn kho cho dòng STT ${line.STT} (${line.MaterialDescription || line.MaterialID})`,
+            message: `Không đủ tồn kho cho dòng STT ${line.STT} (${line.MaterialDescription || line.MaterialID}) - yêu cầu ${qtyToIssue} ${line.Unit || ''}`,
           });
         }
+
+        // Nếu lotId ban đầu không khớp nhưng đã tìm được lot khác, cập nhật LotID trên dòng phiếu để ghi nhận thực tế
+        if (lotId && matchedLotId && String(matchedLotId) !== String(lotId)) {
+          await new sql.Request(tx)
+            .input('LineID', sql.Int, line.LineID)
+            .input('LotID', sql.VarChar(100), matchedLotId)
+            .query(`UPDATE dbo.NPI_MaterialRequestLines SET LotID = @LotID WHERE LineID = @LineID;`);
+        }
+
+        await new sql.Request(tx)
+          .input('InventoryLotID', sql.Int, lotRow.InventoryLotID)
+          .input('Qty', sql.Decimal(18, 4), qtyToIssue)
+          .query(`\n            UPDATE dbo.InventoryLots\n            SET StockQty = StockQty - @Qty\n            WHERE LotRecordId = @InventoryLotID AND StockQty >= @Qty;\n          `);
 
         await new sql.Request(tx)
           .input('InventoryLotID', sql.Int, lotRow.InventoryLotID)

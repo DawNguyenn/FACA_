@@ -1,327 +1,111 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { Button, Input, Select, Table, message, DatePicker, Tag } from 'antd';
+import {
+  Button,
+  Input,
+  Select,
+  Table,
+  message,
+  DatePicker,
+  Tag,
+  AutoComplete,
+  Modal,
+  Descriptions,
+} from 'antd';
+import { ReloadOutlined, EyeOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import { fetchLabModelConfigOptions } from '../../services/labService';
 import '../../styles/InventoryTransactionsPage.css';
 
 const { Option } = Select;
 
-// Đồng bộ trực tiếp với OrderKind / ReturnCondition / luồng nhặt & nhập trả Lab
-const LAB_TRANSACTION_TYPE_OPTIONS = [
-  {
-    value: 'RETURN_TO_LAB',
-    label: 'Trả hàng / mẫu về Lab',
-    matchCodes: [
-      'RETURN_TO_LAB',
-      'RETURN_LAB_OK',
-      'LAB_RETURN',
-      'LAB_INBOUND',
-      'INBOUND',
-    ],
-  },
-  {
-    value: 'NEW_LAB_INBOUND',
-    label: 'Nhập mẫu mới vào Lab',
-    matchCodes: [
-      'NEW_LAB_INBOUND',
-      'NEW_LAB_STOCK',
-      'LAB_INBOUND',
-      'INBOUND',
-    ],
-  },
-  {
-    value: 'OUT_FA_ANALYSIS',
-    label: 'Xuất phân tích FA',
-    matchCodes: ['OUT_FA_ANALYSIS', 'FA_OUT', 'OUT_FA'],
-  },
-  {
-    value: 'SCRAP_DESTROYED',
-    label: 'Mẫu hỏng / Hủy sau FA',
-    matchCodes: ['SCRAP_DESTROYED', 'SCRAPPED', 'SCRAP'],
-  },
-  {
-    value: 'LAB_PICKING_CONFIRMED',
-    label: 'Xác nhận nhặt / Xuất mẫu Lab',
-    matchCodes: [
-      'ADJUSTMENT',
-      'LAB_ADJUSTMENT',
-      'LAB_PICKING_CONFIRMED',
-      'LAB_PICKING',
-      'LAB_ISSUE',
-      'CONFIRMED',
-      'COMPLETED',
-      'OUTBOUND',
-    ],
-  },
-];
-
-const LAB_TYPE_BADGE_MAP = {
-  RETURN_TO_LAB: { label: 'Trả mẫu về Lab', cls: 'tx-badge--return' },
-  RETURN_LAB_OK: { label: 'Trả mẫu về Lab OK', cls: 'tx-badge--return' },
-  NEW_LAB_INBOUND: { label: 'Nhập mẫu mới Lab', cls: 'tx-badge--inbound' },
-  NEW_LAB_STOCK: { label: 'Nhập tồn Lab mới', cls: 'tx-badge--inbound' },
-  INBOUND: { label: 'Nhập / Trả Lab', cls: 'tx-badge--inbound' },
-  OUTBOUND: { label: 'Xuất / Nhặt Lab', cls: 'tx-badge--outbound' },
-  OUT_FA_ANALYSIS: { label: 'Xuất phân tích FA', cls: 'tx-badge--fa' },
-  SCRAP_DESTROYED: { label: 'Hủy sau FA', cls: 'tx-badge--scrap' },
-  SCRAPPED: { label: 'Mẫu hỏng / Hủy', cls: 'tx-badge--scrap' },
-  LAB_PICKING: { label: 'Nhặt mẫu Lab', cls: 'tx-badge--outbound' },
-  LAB_PICKING_CONFIRMED: { label: 'Đã nhặt mẫu Lab', cls: 'tx-badge--outbound' },
-  LAB_ISSUE: { label: 'Cấp mẫu Lab', cls: 'tx-badge--outbound' },
-  CONFIRMED: { label: 'Đã xác nhận nhặt', cls: 'tx-badge--outbound' },
-  COMPLETED: { label: 'Hoàn tất nhặt', cls: 'tx-badge--stocktake' },
-  ADJUSTMENT: { label: 'Nhặt / Điều chỉnh Lab', cls: 'tx-badge--outbound' },
-  LAB_ADJUSTMENT: { label: 'Nhặt / Điều chỉnh Lab', cls: 'tx-badge--outbound' },
+const STATUS_META = {
+  PENDING: { label: 'Chờ nhặt', color: 'gold' },
+  IN_PROGRESS: { label: 'Đang nhặt', color: 'blue' },
+  DELIVERED: { label: 'Đã bàn giao Lab', color: 'cyan' },
+  COMPLETED: { label: 'Hoàn tất', color: 'green' },
+  CANCELLED: { label: 'Đã hủy', color: 'default' },
+  LAB_INBOUND: { label: 'Nhập mẫu mới', color: 'geekblue' },
+  LAB_RETURN: { label: 'Trả mẫu về Lab', color: 'purple' },
 };
 
-const SAMPLE_TYPE_OPTIONS = [
-  'Pilot',
-  'Engineering Sample',
-  'EVT',
-  'DVT',
-  'PVT',
-  'MP',
-  'Routine',
-  'Critical',
-  'NPI',
-  'Validation',
-];
+const SAMPLE_TYPE_OPTIONS = ['Module', 'Cube', 'Filter'];
 
-const ANALYSIS_STATUS_TAG_MAP = {
-  Pending: { color: 'gold', text: 'Chờ phân tích (Pending)' },
-  'In Progress': { color: 'processing', text: 'Đang phân tích (In Progress)' },
-  Closed: { color: 'success', text: 'Hoàn tất (Closed)' },
+const ANALYSIS_STATUS_VI_MAP = {
+  PENDING: { color: 'gold', text: 'Chờ phân tích' },
+  IN_PROGRESS: { color: 'processing', text: 'Đang phân tích' },
+  DONE: { color: 'success', text: 'Hoàn tất' },
+  CLOSED: { color: 'success', text: 'Hoàn tất' },
+  HOLD: { color: 'warning', text: 'Tạm giữ' },
 };
 
-const RETURN_CONDITION_LABEL_MAP = {
-  RETURN_LAB_OK: 'Trả mẫu về Lab OK (+Tồn Lab)',
-  NEW_LAB_STOCK: 'Nhập mẫu mới vào Lab (+Tồn Lab)',
-  SCRAPPED: 'Mẫu hỏng / Hủy sau FA',
+const normalizeLabStatus = (rawStatus, referenceNo = '') => {
+  const upper = String(rawStatus || '').trim().toUpperCase();
+  const refUpper = String(referenceNo || '').trim().toUpperCase();
+
+  if (upper === 'LAB_PICKING') return 'PENDING';
+  if (upper === 'CONFIRMED' || upper === 'LAB_PICKING_CONFIRMED') return 'IN_PROGRESS';
+  if (upper === 'LAB_DELIVERED') return 'DELIVERED';
+  if (upper === 'LAB_RETURN' || refUpper.startsWith('LAB-RET')) return 'LAB_RETURN';
+  if (upper === 'LAB_INBOUND' || refUpper.startsWith('LAB-NEW')) return 'LAB_INBOUND';
+  if (STATUS_META[upper]) return upper;
+  return upper || 'PENDING';
 };
 
-const resolveLabTypeInfo = (rawType, row = {}) => {
-  const upper = String(rawType || row.orderKind || row.returnCondition || row.status || '')
-    .trim()
-    .toUpperCase();
-  const refUpper = String(row.referenceNo || '').trim().toUpperCase();
+const resolvePickedQuantity = (row, normalizedStatus) => {
+  const reqQty = Number(row.quantity ?? row.Quantity ?? 0);
+  const rawConfirmed = row.confirmedQty ?? row.ConfirmedQty;
 
-  if (upper === 'INBOUND' && refUpper.startsWith('LAB-RET')) {
-    return {
-      filterGroup: 'RETURN_TO_LAB',
-      label: 'Trả hàng / mẫu về Lab',
-      cls: 'tx-badge--return',
-    };
-  }
-  if (upper === 'INBOUND' && refUpper.startsWith('LAB-NEW')) {
-    return {
-      filterGroup: 'NEW_LAB_INBOUND',
-      label: 'Nhập mẫu mới vào Lab',
-      cls: 'tx-badge--inbound',
-    };
-  }
-  if (upper === 'OUTBOUND' && refUpper.startsWith('LAB-')) {
-    return {
-      filterGroup: 'LAB_PICKING_CONFIRMED',
-      label: 'Xuất / Nhặt mẫu Lab',
-      cls: 'tx-badge--outbound',
-    };
-  }
-
-  let matchedGroup = '';
-  for (const opt of LAB_TRANSACTION_TYPE_OPTIONS) {
-    if (opt.value === upper || opt.matchCodes.includes(upper)) {
-      matchedGroup = opt.value;
-      break;
+  if (rawConfirmed !== undefined && rawConfirmed !== null && rawConfirmed !== '') {
+    const numConfirmed = Number(rawConfirmed);
+    if (!Number.isNaN(numConfirmed)) {
+      if (
+        numConfirmed === 0 &&
+        reqQty > 0 &&
+        ['DELIVERED', 'COMPLETED', 'LAB_INBOUND', 'LAB_RETURN'].includes(normalizedStatus)
+      ) {
+        return reqQty;
+      }
+      return numConfirmed;
     }
   }
 
-  const badgeCfg =
-    LAB_TYPE_BADGE_MAP[upper] || (matchedGroup ? LAB_TYPE_BADGE_MAP[matchedGroup] : null);
+  if (['DELIVERED', 'COMPLETED', 'LAB_INBOUND', 'LAB_RETURN'].includes(normalizedStatus)) {
+    return reqQty;
+  }
 
-  return {
-    filterGroup: matchedGroup || upper,
-    label: badgeCfg ? badgeCfg.label : upper || '-',
-    cls: badgeCfg ? badgeCfg.cls : 'tx-badge--inbound',
-  };
+  return 0;
 };
 
-const formatTransactionDateTime = (text) => {
+// SQL Server SYSUTCDATETIME() trả về chuỗi UTC không có hậu tố 'Z' -> ép chuẩn 'Z' để quy đổi đúng giờ VN (+07:00)
+const formatVietnamDateTime = (text) => {
   if (!text) return '-';
   const raw = String(text).trim();
+
   if (/^\d{2}:\d{2}:\d{2}\s+\d{2}\/\d{2}\/\d{4}$/.test(raw)) {
     return raw;
   }
-  const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})/);
-  if (match) {
-    const [, yyyy, mm, dd, hh, min, ss] = match;
-    return `${hh}:${min}:${ss} ${dd}/${mm}/${yyyy}`;
-  }
-  return raw;
-};
 
-const columns = [
-  {
-    title: 'Loại giao dịch Lab',
-    dataIndex: 'transactionType',
-    key: 'transactionType',
-    width: 165,
-    render: (text, row) => {
-      const info = resolveLabTypeInfo(text, row);
-      if (!info.label || info.label === '-') return '-';
-      return <span className={`tx-badge ${info.cls}`}>{info.label}</span>;
-    },
-  },
-  {
-    title: 'Mã phiếu (PO_No / RefNo)',
-    dataIndex: 'referenceNo',
-    key: 'referenceNo',
-    width: 170,
-    render: (v) => (v ? <span className="tx-mono">{v}</span> : '-'),
-  },
-  {
-    title: 'Barcode',
-    dataIndex: 'barcode',
-    key: 'barcode',
-    width: 130,
-    render: (v, row) => {
-      const code = v || row.lotCode;
-      return code ? <span className="tx-mono">{code}</span> : '-';
-    },
-  },
-  {
-    title: 'Vật tư / Mẫu',
-    dataIndex: 'materialName',
-    key: 'materialName',
-    width: 135,
-    render: (v) => v || '-',
-  },
-  {
-    title: 'Model',
-    dataIndex: 'modelName',
-    key: 'modelName',
-    width: 120,
-    render: (v) => v || '-',
-  },
-  {
-    title: 'Loại mẫu',
-    dataIndex: 'sampleType',
-    key: 'sampleType',
-    width: 135,
-    render: (v) => (v ? <Tag>{v}</Tag> : '-'),
-  },
-  {
-    title: 'Config',
-    dataIndex: 'config',
-    key: 'config',
-    width: 110,
-    render: (v) => (v ? <span className="tx-mono">{v}</span> : '-'),
-  },
-  {
-    title: 'VCM ID',
-    dataIndex: 'vcmId',
-    key: 'vcmId',
-    width: 110,
-    render: (v) => (v ? <span className="tx-mono">{v}</span> : '-'),
-  },
-  {
-    title: 'BuildID',
-    dataIndex: 'buildId',
-    key: 'buildId',
-    width: 80,
-    render: (v) =>
-      v !== undefined && v !== null && v !== '' ? (
-        <span className="tx-num">{v}</span>
-      ) : (
-        '-'
-      ),
-  },
-  {
-    title: 'Tồn Lab trước',
-    dataIndex: 'previousQty',
-    key: 'previousQty',
-    width: 115,
-    align: 'right',
-    render: (v) =>
-      v !== undefined && v !== null ? <span className="tx-num">{v}</span> : '-',
-  },
-  {
-    title: 'Tồn Lab sau',
-    dataIndex: 'newQty',
-    key: 'newQty',
-    width: 110,
-    align: 'right',
-    render: (v) =>
-      v !== undefined && v !== null ? <span className="tx-num">{v}</span> : '-',
-  },
-  {
-    title: 'Số lượng',
-    dataIndex: 'quantity',
-    key: 'quantity',
-    width: 110,
-    align: 'right',
-    render: (v) => {
-      if (v === undefined || v === null || v === '') return '-';
-      const n = Number(v);
-      const cls =
-        !Number.isNaN(n) && n < 0
-          ? 'tx-qty-neg'
-          : !Number.isNaN(n) && n > 0
-          ? 'tx-qty-pos'
-          : 'tx-num';
-      return <span className={cls}>{String(v)}</span>;
-    },
-  },
-  {
-    title: 'Trạng thái phân tích',
-    dataIndex: 'analysisStatus',
-    key: 'analysisStatus',
-    width: 175,
-    render: (v) => {
-      if (!v) return '-';
-      const cfg = ANALYSIS_STATUS_TAG_MAP[v];
-      return cfg ? <Tag color={cfg.color}>{cfg.text}</Tag> : <Tag>{v}</Tag>;
-    },
-  },
-  {
-    title: 'Hướng xử lý Lab',
-    dataIndex: 'returnCondition',
-    key: 'returnCondition',
-    width: 185,
-    render: (v) => (v ? RETURN_CONDITION_LABEL_MAP[v] || v : '-'),
-  },
-  {
-    title: 'Người bàn giao / DRI_FA',
-    dataIndex: 'requesterName',
-    key: 'requesterName',
-    width: 170,
-    render: (v, row) => v || row.createdByName || '-',
-  },
-  {
-    title: 'Người tiếp nhận Lab',
-    dataIndex: 'receiverName',
-    key: 'receiverName',
-    width: 150,
-    render: (v) => v || '-',
-  },
-  {
-    title: 'Thời gian',
-    dataIndex: 'transactionDate',
-    key: 'transactionDate',
-    width: 165,
-    render: (text) => (
-      <span className="tx-num" style={{ whiteSpace: 'nowrap' }}>
-        {formatTransactionDateTime(text)}
-      </span>
-    ),
-  },
-  {
-    title: 'Ghi chú',
-    dataIndex: 'note',
-    key: 'note',
-    width: 280,
-    render: (v) => (v ? <div className="tx-note-cell">{v}</div> : '-'),
-  },
-];
+  let normalizedIso = raw.includes(' ') ? raw.replace(' ', 'T') : raw;
+  const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalizedIso);
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(normalizedIso) && !hasTimezone) {
+    normalizedIso = `${normalizedIso}Z`;
+  }
+
+  const d = new Date(normalizedIso);
+  if (Number.isNaN(d.getTime())) return raw;
+
+  return new Intl.DateTimeFormat('vi-VN', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour12: false,
+  }).format(d);
+};
 
 const formatDateParam = (val) => {
   if (!val) return undefined;
@@ -333,21 +117,30 @@ const formatDateParam = (val) => {
 export const InventoryTransactionsPage = () => {
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [selectedRow, setSelectedRow] = useState(null);
+  const [detailOpen, setDetailOpen] = useState(false);
+
   const [pagination, setPagination] = useState({
     current: 1,
-    pageSize: 50,
+    pageSize: 20,
     total: 0,
   });
+
   const [filterValues, setFilterValues] = useState({
-    transactionType: '',
-    materialName: '',
+    status: 'all',
+    modelName: '',
+    config: '',
     sampleType: '',
     analysisStatus: '',
-    barcodeOrLot: '',
+    keyword: '',
     startDate: null,
     endDate: null,
   });
-  const [materialOptions, setMaterialOptions] = useState([]);
+
+  const [modelOptions, setModelOptions] = useState([]);
+  const [configOptions, setConfigOptions] = useState([]);
+
   const navigate = useNavigate();
 
   const getAuthHeaders = useCallback(() => {
@@ -356,36 +149,43 @@ export const InventoryTransactionsPage = () => {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    fetchLabModelConfigOptions()
+      .then((res) => {
+        if (cancelled || !res?.success) return;
+        setModelOptions(Array.isArray(res.models) ? res.models : []);
+        setConfigOptions(Array.isArray(res.configs) ? res.configs : []);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.warn('Không tải được danh sách Model/Config Lab:', err.message);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     const controller = new AbortController();
-    const fetchLabTransactions = async () => {
+
+    const fetchLabHistory = async () => {
       setLoading(true);
       try {
-        const selectedOption = LAB_TRANSACTION_TYPE_OPTIONS.find(
-          (opt) => opt.value === filterValues.transactionType
-        );
-        const typeCodes =
-          selectedOption?.matchCodes ||
-          (filterValues.transactionType ? [filterValues.transactionType] : undefined);
-
         const res = await axios.get('/api/warehouse/inventory-transactions', {
           params: {
+            scope: 'LAB',
             targetLocation: 'LAB',
-            transactionType: filterValues.transactionType || undefined,
-            orderKind: filterValues.transactionType || undefined,
-            returnCondition:
-              filterValues.transactionType === 'RETURN_TO_LAB'
-                ? 'RETURN_LAB_OK'
-                : filterValues.transactionType === 'NEW_LAB_INBOUND'
-                ? 'NEW_LAB_STOCK'
-                : filterValues.transactionType === 'SCRAP_DESTROYED'
-                ? 'SCRAPPED'
+            status:
+              filterValues.status && filterValues.status !== 'all'
+                ? filterValues.status
                 : undefined,
-            transactionTypes: typeCodes ? typeCodes.join(',') : undefined,
-            materialName: filterValues.materialName || undefined,
+            model: filterValues.modelName.trim() || undefined,
+            config: filterValues.config.trim() || undefined,
             sampleType: filterValues.sampleType || undefined,
             analysisStatus: filterValues.analysisStatus || undefined,
-            barcode: filterValues.barcodeOrLot.trim() || undefined,
-            lotCode: filterValues.barcodeOrLot.trim() || undefined,
+            keyword: filterValues.keyword.trim() || undefined,
+            barcode: filterValues.keyword.trim() || undefined,
             startDate: formatDateParam(filterValues.startDate),
             endDate: formatDateParam(filterValues.endDate),
             page: pagination.current,
@@ -399,67 +199,40 @@ export const InventoryTransactionsPage = () => {
           const rows = Array.isArray(res.data.data) ? res.data.data : [];
           setTransactions(
             rows.map((r, idx) => {
-              const rawType =
-                r.transactionType ||
-                r.TransactionType ||
-                r.OrderKind ||
-                r.orderKind ||
-                r.ReturnCondition ||
-                r.returnCondition ||
-                r.transaction_type ||
-                '';
-              const refNo =
-                r.referenceNo || r.ReferenceNo || r.PO_No || r.RefNo || '';
-              const info = resolveLabTypeInfo(rawType, {
-                ...r,
-                referenceNo: refNo,
-              });
+              const refNo = r.refNo || r.RefNo || r.referenceNo || r.ReferenceNo || '';
+              const rawStatus =
+                r.status || r.Status || r.transactionType || r.TransactionType || 'PENDING';
+              const normalizedStatus = normalizeLabStatus(rawStatus, refNo);
+              const reqQty = Number(r.quantity ?? r.Quantity ?? 0);
+              const pickedQty = resolvePickedQuantity(r, normalizedStatus);
 
               return {
                 ...r,
-                id: r.id ?? r.TransactionID ?? idx + 1,
-                transactionType: info.filterGroup || rawType,
-                orderKind: r.OrderKind || r.orderKind || '',
-                referenceNo: refNo,
-                barcode: r.barcode || r.Barcode || r.barcode_value || '',
-                lotCode: r.lotCode || r.LotCode || r.LotNo || '',
-                modelName: r.modelName || r.ModelName || r.Model || r.model || '',
-                sampleType:
-                  r.sampleType || r.SampleType || r.Sample_Type || r.sample_type || '',
-                config: r.config ?? r.Config ?? null,
-                vcmId: r.vcmId || r.VcmID || r.VCM_ID || '',
-                requesterName:
-                  r.requesterName ||
-                  r.RequesterName ||
-                  r.DRI_FA ||
-                  r.SupplierName ||
-                  r.requester ||
-                  '',
-                receiverName:
-                  r.receiverName || r.ReceiverName || r.Receiver || '',
-                analysisStatus: r.analysisStatus || r.AnalysisStatus || '',
-                returnCondition: r.returnCondition || r.ReturnCondition || '',
-                materialName: r.materialName || r.MaterialName || r.material || '',
-                buildId: r.buildId ?? r.BuildID ?? r.build ?? null,
-                previousQty:
-                  r.previousQty ?? r.PreviousQty ?? r.prev_qty ?? r.previous_quantity ?? null,
-                newQty: r.newQty ?? r.NewQty ?? r.new_qty ?? r.newQuantity ?? null,
-                quantity: r.quantity ?? r.Quantity ?? r.qty ?? null,
+                id: r.id ?? r.PickingRequestID ?? r.TransactionID ?? idx + 1,
+                refNo,
+                status: normalizedStatus,
+                requesterName: r.requesterName || r.RequesterName || r.DRI_FA || '',
+                receiverName: r.receiverName || r.ReceiverName || r.Receiver || '',
+                sampleType: r.sampleType || r.SampleType || r.Sample_Type || '',
+                modelName: r.modelName || r.ModelName || r.Model || r.modelName || '',
+                barcode: r.barcode || r.Barcode || '',
+                vcmId: r.vcmId || r.VCM_ID || r.vcm_id || '',
+                config: r.config ?? r.Config ?? '',
+                quantity: reqQty,
+                confirmedQty: pickedQty,
+                analysisStatus: r.analysisStatus || r.AnalysisStatus || r.Analysis_Status || '',
                 transactionDate:
-                  r.TransactionDateFormatted ||
                   r.transactionDate ||
                   r.TransactionDate ||
-                  r.ReturnDate ||
-                  r.ExpectedDate ||
-                  r.transaction_date ||
                   r.createdAt ||
+                  r.CreatedAt ||
                   '',
-                note: r.note || r.Note || r.Remark || r.note_text || '',
-                createdByName:
-                  r.createdByName || r.CreatedByName || r.created_by || r.userName || '',
+                note: r.note || r.Note || r.remark || r.Remark || '',
+                createdByName: r.createdByName || r.CreatedByName || '',
               };
             })
           );
+
           setPagination((prev) => ({
             ...prev,
             current:
@@ -471,82 +244,35 @@ export const InventoryTransactionsPage = () => {
         }
       } catch (err) {
         if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') return;
-        console.error('Lỗi tải lịch sử giao dịch Lab:', err?.message || err);
-        message.error('Không thể tải lịch sử giao dịch Lab');
+        console.error('Lỗi tải lịch sử giao dịch mẫu Lab:', err?.message || err);
+        message.error('Không thể tải lịch sử giao dịch mẫu Lab');
       } finally {
         setLoading(false);
       }
     };
 
-    fetchLabTransactions();
+    fetchLabHistory();
     return () => controller.abort();
   }, [
     getAuthHeaders,
+    reloadTick,
     pagination.current,
     pagination.pageSize,
-    filterValues.transactionType,
-    filterValues.materialName,
+    filterValues.status,
+    filterValues.modelName,
+    filterValues.config,
     filterValues.sampleType,
     filterValues.analysisStatus,
-    filterValues.barcodeOrLot,
+    filterValues.keyword,
     filterValues.startDate,
     filterValues.endDate,
   ]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    const fetchMasterFilters = async () => {
-      try {
-        const matRes = await axios.get('/api/warehouse/materials', {
-          params: { page: 1, limit: 200 },
-          headers: getAuthHeaders(),
-          signal: controller.signal,
-        });
-        if (matRes.data?.success && Array.isArray(matRes.data.data)) {
-          const names = matRes.data.data.map((m) => m.MaterialName).filter(Boolean);
-          setMaterialOptions(Array.from(new Set(names)));
-        }
-      } catch (err) {
-        if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') return;
-        console.error('Lỗi tải danh sách vật tư / mẫu:', err?.message || err);
-      }
-    };
-    fetchMasterFilters();
-    return () => controller.abort();
-  }, [getAuthHeaders]);
-
   const filteredTransactions = useMemo(() => {
-    const selectedOption = LAB_TRANSACTION_TYPE_OPTIONS.find(
-      (opt) => opt.value === filterValues.transactionType
-    );
-    const allowedCodes = selectedOption
-      ? selectedOption.matchCodes.map((c) => c.toUpperCase())
-      : null;
-
     return transactions.filter((row) => {
-      if (allowedCodes) {
-        const rowCodes = [
-          row.transactionType,
-          row.orderKind,
-          row.returnCondition,
-          row.status,
-        ]
-          .filter(Boolean)
-          .map((v) => String(v).trim().toUpperCase());
-
-        const matchesCode = rowCodes.some(
-          (code) =>
-            code === filterValues.transactionType.toUpperCase() ||
-            allowedCodes.includes(code)
-        );
-        const isLabOut =
-          filterValues.transactionType === 'LAB_PICKING_CONFIRMED' &&
-          String(row.referenceNo || '').toUpperCase().startsWith('LAB-');
-        const isLabReturn =
-          filterValues.transactionType === 'RETURN_TO_LAB' &&
-          String(row.referenceNo || '').toUpperCase().startsWith('LAB-RET');
-
-        if (!matchesCode && !isLabOut && !isLabReturn) return false;
+      if (filterValues.status && filterValues.status !== 'all') {
+        const rowStatus = normalizeLabStatus(row.status, row.refNo);
+        if (rowStatus !== filterValues.status) return false;
       }
 
       if (
@@ -559,24 +285,27 @@ export const InventoryTransactionsPage = () => {
 
       if (
         filterValues.analysisStatus &&
-        String(row.analysisStatus || '').toLowerCase() !==
-          String(filterValues.analysisStatus).toLowerCase()
+        String(row.analysisStatus || '').toUpperCase() !==
+          String(filterValues.analysisStatus).toUpperCase()
       ) {
         return false;
       }
 
-      if (
-        filterValues.materialName &&
-        String(row.materialName || '').toLowerCase() !==
-          String(filterValues.materialName).toLowerCase()
-      ) {
+      const modelKw = filterValues.modelName.trim().toLowerCase();
+      if (modelKw && !String(row.modelName || '').toLowerCase().includes(modelKw)) {
         return false;
       }
 
-      const keyword = filterValues.barcodeOrLot.trim().toLowerCase();
-      if (keyword) {
-        const hay = `${row.barcode || ''} ${row.lotCode || ''} ${row.referenceNo || ''} ${row.modelName || ''} ${row.vcmId || ''}`.toLowerCase();
-        if (!hay.includes(keyword)) return false;
+      const configKw = filterValues.config.trim().toLowerCase();
+      if (configKw && !String(row.config || '').toLowerCase().includes(configKw)) {
+        return false;
+      }
+
+      const kw = filterValues.keyword.trim().toLowerCase();
+      if (kw) {
+        const hay =
+          `${row.refNo || ''} ${row.barcode || ''} ${row.vcmId || ''} ${row.modelName || ''} ${row.config || ''} ${row.requesterName || ''}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
       }
 
       return true;
@@ -584,11 +313,109 @@ export const InventoryTransactionsPage = () => {
   }, [transactions, filterValues]);
 
   const hasActiveClientFilter = Boolean(
-    filterValues.transactionType ||
+    (filterValues.status && filterValues.status !== 'all') ||
       filterValues.sampleType ||
       filterValues.analysisStatus ||
-      filterValues.materialName ||
-      filterValues.barcodeOrLot.trim()
+      filterValues.modelName.trim() ||
+      filterValues.config.trim() ||
+      filterValues.keyword.trim()
+  );
+
+  const columns = useMemo(
+    () => [
+      {
+        title: 'Trạng thái',
+        dataIndex: 'status',
+        key: 'status',
+        width: 165,
+        render: (val, row) => {
+          const st = normalizeLabStatus(val || row.Status || row.transactionType, row.refNo);
+          const cfg = STATUS_META[st];
+          return cfg ? <Tag color={cfg.color}>{cfg.label}</Tag> : <Tag>{st}</Tag>;
+        },
+      },
+      {
+        title: 'Kỹ sư yêu cầu',
+        dataIndex: 'requesterName',
+        key: 'requesterName',
+        width: 170,
+        render: (val, row) => val || row.RequesterName || row.createdByName || '-',
+      },
+      {
+        title: 'Loại mẫu',
+        dataIndex: 'sampleType',
+        key: 'sampleType',
+        width: 115,
+        render: (val, row) => {
+          const st = val || row.SampleType || row.Sample_Type;
+          return st ? <Tag>{st}</Tag> : '-';
+        },
+      },
+      {
+        title: 'Model',
+        dataIndex: 'modelName',
+        key: 'modelName',
+        width: 130,
+        render: (val, row) => val || row.ModelName || row.Model || row.modelName || '-',
+      },
+      {
+        title: 'Barcode',
+        dataIndex: 'barcode',
+        key: 'barcode',
+        width: 155,
+        render: (val, row) => {
+          const code = val || row.Barcode;
+          return code ? <span className="tx-mono">{code}</span> : '-';
+        },
+      },
+      {
+        title: 'Config',
+        dataIndex: 'config',
+        key: 'config',
+        width: 125,
+        render: (val, row) => {
+          const cfgVal = val ?? row.Config;
+          return cfgVal ? <span className="tx-mono">{cfgVal}</span> : '-';
+        },
+      },
+      {
+        title: 'SL yêu cầu',
+        dataIndex: 'quantity',
+        key: 'quantity',
+        width: 105,
+        align: 'right',
+        render: (val, row) => <span className="tx-num">{Number(val ?? row.Quantity ?? 0)}</span>,
+      },
+      {
+        title: 'SL đã nhặt',
+        dataIndex: 'confirmedQty',
+        key: 'confirmedQty',
+        width: 110,
+        align: 'right',
+        render: (val, row) => (
+          <span className="tx-num">{Number(val ?? row.ConfirmedQty ?? 0)}</span>
+        ),
+      },
+      {
+        title: 'Thao tác',
+        key: 'actions',
+        width: 130,
+        fixed: 'right',
+        render: (_, row) => (
+          <Button
+            size="small"
+            icon={<EyeOutlined />}
+            onClick={() => {
+              setSelectedRow(row);
+              setDetailOpen(true);
+            }}
+          >
+            Xem chi tiết
+          </Button>
+        ),
+      },
+    ],
+    []
   );
 
   const onFilterChange = (value, name) => {
@@ -611,16 +438,27 @@ export const InventoryTransactionsPage = () => {
 
   const handleResetFilters = () => {
     setFilterValues({
-      transactionType: '',
-      materialName: '',
+      status: 'all',
+      modelName: '',
+      config: '',
       sampleType: '',
       analysisStatus: '',
-      barcodeOrLot: '',
+      keyword: '',
       startDate: null,
       endDate: null,
     });
     setPagination((prev) => ({ ...prev, current: 1 }));
   };
+
+  const selectedStatusKey = selectedRow
+    ? normalizeLabStatus(
+        selectedRow.status || selectedRow.Status || selectedRow.transactionType,
+        selectedRow.refNo
+      )
+    : '';
+  const selectedAnalysisMeta = selectedRow?.analysisStatus
+    ? ANALYSIS_STATUS_VI_MAP[String(selectedRow.analysisStatus).trim().toUpperCase()]
+    : null;
 
   return (
     <div className="tx-page">
@@ -628,22 +466,23 @@ export const InventoryTransactionsPage = () => {
         <div className="tx-toolbar">
           <div className="tx-filters">
             <Select
-              allowClear
-              placeholder="Loại giao dịch Lab"
-              className="tx-select-type"
-              value={filterValues.transactionType || undefined}
-              onChange={(value) => onFilterChange(value, 'transactionType')}
+              style={{ width: 200 }}
+              value={filterValues.status}
+              onChange={(value) => onFilterChange(value || 'all', 'status')}
             >
-              {LAB_TRANSACTION_TYPE_OPTIONS.map((item) => (
-                <Option key={item.value} value={item.value}>
-                  {item.label}
-                </Option>
-              ))}
+              <Option value="all">Tất cả trạng thái</Option>
+              <Option value="PENDING">Chờ nhặt</Option>
+              <Option value="IN_PROGRESS">Đang nhặt</Option>
+              <Option value="DELIVERED">Đã bàn giao Lab</Option>
+              <Option value="COMPLETED">Hoàn tất</Option>
+              <Option value="CANCELLED">Đã hủy</Option>
+              <Option value="LAB_INBOUND">Nhập mẫu mới</Option>
+              <Option value="LAB_RETURN">Trả mẫu về Lab</Option>
             </Select>
 
             <Select
               allowClear
-              placeholder="Loại mẫu (Sample Type)"
+              placeholder="Loại mẫu"
               className="tx-select-type"
               value={filterValues.sampleType || undefined}
               onChange={(value) => onFilterChange(value, 'sampleType')}
@@ -662,32 +501,42 @@ export const InventoryTransactionsPage = () => {
               value={filterValues.analysisStatus || undefined}
               onChange={(value) => onFilterChange(value, 'analysisStatus')}
             >
-              <Option value="Pending">Chờ phân tích (Pending)</Option>
-              <Option value="In Progress">Đang phân tích (In Progress)</Option>
-              <Option value="Closed">Hoàn tất (Closed)</Option>
+              <Option value="PENDING">Chờ phân tích</Option>
+              <Option value="IN_PROGRESS">Đang phân tích</Option>
+              <Option value="DONE">Hoàn tất</Option>
+              <Option value="HOLD">Tạm giữ</Option>
             </Select>
 
-            <Select
+            <AutoComplete
               allowClear
-              showSearch
-              placeholder="Vật tư / Mẫu"
-              className="tx-select-material"
-              value={filterValues.materialName || undefined}
-              onChange={(value) => onFilterChange(value, 'materialName')}
-            >
-              {materialOptions.map((opt) => (
-                <Option key={opt} value={opt}>
-                  {opt}
-                </Option>
-              ))}
-            </Select>
+              style={{ width: 165 }}
+              placeholder="Model"
+              value={filterValues.modelName || undefined}
+              onChange={(value) => onFilterChange(value || '', 'modelName')}
+              options={modelOptions.map((m) => ({ value: m, label: m }))}
+              filterOption={(input, option) =>
+                String(option?.value || '').toLowerCase().includes(input.toLowerCase())
+              }
+            />
+
+            <AutoComplete
+              allowClear
+              style={{ width: 150 }}
+              placeholder="Config"
+              value={filterValues.config || undefined}
+              onChange={(value) => onFilterChange(value || '', 'config')}
+              options={configOptions.map((c) => ({ value: c, label: c }))}
+              filterOption={(input, option) =>
+                String(option?.value || '').toLowerCase().includes(input.toLowerCase())
+              }
+            />
 
             <Input
               allowClear
-              placeholder="Barcode / Mã phiếu / Model"
+              placeholder="Barcode / VCM_ID / Mã phiếu"
               className="tx-select-lot"
-              value={filterValues.barcodeOrLot}
-              onChange={(e) => onFilterChange(e.target.value, 'barcodeOrLot')}
+              value={filterValues.keyword}
+              onChange={(e) => onFilterChange(e.target.value, 'keyword')}
             />
 
             <DatePicker.RangePicker
@@ -706,8 +555,18 @@ export const InventoryTransactionsPage = () => {
           </div>
 
           <div className="tx-actions">
+            <Button
+              icon={<ReloadOutlined />}
+              loading={loading}
+              onClick={() => setReloadTick((t) => t + 1)}
+            >
+              Làm mới
+            </Button>
+            <Button onClick={() => navigate('/warehouse/picking-manager')}>
+              Quản lý nhặt mẫu
+            </Button>
             <Button className="tx-btn-back" onClick={() => navigate('/lab-view')}>
-              Quay lại Lab
+              Quay lại Lab-View
             </Button>
           </div>
         </div>
@@ -728,7 +587,7 @@ export const InventoryTransactionsPage = () => {
               setPagination((prev) => ({
                 ...prev,
                 current: pag.current || 1,
-                pageSize: pag.pageSize || 50,
+                pageSize: pag.pageSize || 20,
               }))
             }
             loading={loading}
@@ -736,6 +595,91 @@ export const InventoryTransactionsPage = () => {
           />
         </div>
       </div>
+
+      <Modal
+        title="Chi tiết giao dịch mẫu Lab"
+        open={detailOpen}
+        width={680}
+        onCancel={() => {
+          setDetailOpen(false);
+          setSelectedRow(null);
+        }}
+        footer={[
+          <Button
+            key="close"
+            type="primary"
+            onClick={() => {
+              setDetailOpen(false);
+              setSelectedRow(null);
+            }}
+          >
+            Đóng
+          </Button>,
+        ]}
+      >
+        {selectedRow && (
+          <Descriptions bordered size="small" column={2}>
+            <Descriptions.Item label="Mã phiếu">
+              {selectedRow.refNo ? <span className="tx-mono">{selectedRow.refNo}</span> : '-'}
+            </Descriptions.Item>
+            <Descriptions.Item label="Trạng thái">
+              {STATUS_META[selectedStatusKey] ? (
+                <Tag color={STATUS_META[selectedStatusKey].color}>
+                  {STATUS_META[selectedStatusKey].label}
+                </Tag>
+              ) : (
+                selectedStatusKey || '-'
+              )}
+            </Descriptions.Item>
+
+            <Descriptions.Item label="Kỹ sư yêu cầu">
+              {selectedRow.requesterName || '-'}
+            </Descriptions.Item>
+            <Descriptions.Item label="Người tiếp nhận Lab">
+              {selectedRow.receiverName || '-'}
+            </Descriptions.Item>
+
+            <Descriptions.Item label="Loại mẫu">
+              {selectedRow.sampleType || '-'}
+            </Descriptions.Item>
+            <Descriptions.Item label="Model">
+              {selectedRow.modelName || '-'}
+            </Descriptions.Item>
+
+            <Descriptions.Item label="Barcode">
+              {selectedRow.barcode ? <span className="tx-mono">{selectedRow.barcode}</span> : '-'}
+            </Descriptions.Item>
+            <Descriptions.Item label="VCM_ID">
+              {selectedRow.vcmId ? <span className="tx-mono">{selectedRow.vcmId}</span> : '-'}
+            </Descriptions.Item>
+
+            <Descriptions.Item label="Config">
+              {selectedRow.config ? <span className="tx-mono">{selectedRow.config}</span> : '-'}
+            </Descriptions.Item>
+            <Descriptions.Item label="Trạng thái phân tích">
+              {selectedAnalysisMeta ? (
+                <Tag color={selectedAnalysisMeta.color}>{selectedAnalysisMeta.text}</Tag>
+              ) : (
+                selectedRow.analysisStatus || '-'
+              )}
+            </Descriptions.Item>
+
+            <Descriptions.Item label="SL yêu cầu">
+              {Number(selectedRow.quantity ?? 0)}
+            </Descriptions.Item>
+            <Descriptions.Item label="SL đã nhặt">
+              {Number(selectedRow.confirmedQty ?? 0)}
+            </Descriptions.Item>
+
+            <Descriptions.Item label="Thời gian" span={2}>
+              {formatVietnamDateTime(selectedRow.transactionDate)}
+            </Descriptions.Item>
+            <Descriptions.Item label="Ghi chú" span={2}>
+              {selectedRow.note || '-'}
+            </Descriptions.Item>
+          </Descriptions>
+        )}
+      </Modal>
     </div>
   );
 };

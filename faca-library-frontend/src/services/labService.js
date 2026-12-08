@@ -38,7 +38,15 @@ export const fetchLabDistinctValues = (source, column, { search = '', filters = 
         .then((r) => r.data);
 };
 
+/**
+ * GET /warehouse/lab-options — danh sách Model và Config gợi ý từ DB
+ * dùng cho ô nhập Model / Config trên các form Lab.
+ */
+export const fetchLabModelConfigOptions = () =>
+    apiClient.get(`${BASE}/lab-options`).then((r) => r.data);
+
 export default {
     fetchLabRows,
     fetchLabDistinctValues,
+    fetchLabModelConfigOptions,
 };

@@ -3,6 +3,7 @@ const router = express.Router();
 const authMiddleware = require('../middlewares/authMiddleware');
 const { requireRoles } = require('../middlewares/roleMiddleware');
 
+// --- Warehouse Controllers ---
 const {
   getMaterials,
   getInventoryLotsPaginated,
@@ -12,13 +13,7 @@ const {
 } = require('../controllers/warehouseDataController');
 
 const {
-  createPickingRequest,
-  getPickingRequests,
-  getPickingRequestById,
-  updatePickingRequest,
   getInventoryTransactions,
-  deliverPickingRequest,
-  createLabAnalysis,
 } = require('../controllers/pickingRequestController');
 
 const inboundController = require('../controllers/inboundController');
@@ -27,6 +22,21 @@ const stocktakeController = require('../controllers/stocktakeController');
 const faCheckoutController = require('../controllers/faCheckoutController');
 const postFaController = require('../controllers/postFaController');
 
+// --- Lab Controllers ---
+const {
+  getLabModelConfigOptions,
+} = require('../controllers/warehouseDataController');
+
+const {
+  createPickingRequest,
+  getPickingRequests,
+  getPickingRequestById,
+  updatePickingRequest,
+  deliverPickingRequest,
+  createLabAnalysis,
+} = require('../controllers/pickingRequestController');
+
+// --- Staging & Sync Controllers ---
 const {
   listStagingSbn27,
   listStagingClo27,
@@ -59,24 +69,17 @@ const {
   restoreAuditLogHandler,
   deleteAuditLogHandler,
   distinctColumnValuesHandler,
+  syncLabToIssuesHandler,
+  syncWarehouseToInventoryHandler,
 } = require('../controllers/stagingDataController');
 
 const warehouseEditor = requireRoles([1, 4]);
 
 // ================================================================
-// 1. CÁC ROUTE CỐ ĐỊNH / NGHIỆP VỤ KHO & LAB (PHẢI ĐẶT TRƯỚC /:source)
+// 1A. NGHIỆP VỤ LAB (MẪU LAB / PICKING LAB / LAB-VIEW / PHÂN TÍCH)
 // ================================================================
+router.get('/lab-options', authMiddleware, getLabModelConfigOptions);
 
-router.get('/materials', authMiddleware, getMaterials);
-router.get('/inventory-lots', authMiddleware, getInventoryLotsPaginated);
-router.get('/projects', authMiddleware, getProjectsPaginated);
-router.get('/vendors', authMiddleware, getVendorsPaginated);
-router.get('/builds', authMiddleware, getBuildsPaginated);
-
-// Lịch sử giao dịch kho
-router.get('/inventory-transactions', authMiddleware, getInventoryTransactions);
-
-// Yêu cầu nhặt mẫu / cấp hàng Lab (Picking Requests)
 router.post('/picking-request', authMiddleware, createPickingRequest);
 router.get('/picking-requests', authMiddleware, getPickingRequests);
 router.get('/picking-request/:id', authMiddleware, getPickingRequestById);
@@ -84,7 +87,17 @@ router.put('/picking-request/:id', authMiddleware, warehouseEditor, updatePickin
 router.post('/picking-request/:id/deliver', authMiddleware, deliverPickingRequest);
 router.post('/picking-request/:id/analysis', authMiddleware, createLabAnalysis);
 
-// Nhập kho / Xuất kho / Kiểm kê / FA
+// ================================================================
+// 1B. NGHIỆP VỤ WAREHOUSE (KHO LÔ / TỒN KHO / NHẬP-XUẤT-KIỂM KÊ / LỊCH SỬ)
+// ================================================================
+router.get('/materials', authMiddleware, getMaterials);
+router.get('/inventory-lots', authMiddleware, getInventoryLotsPaginated);
+router.get('/projects', authMiddleware, getProjectsPaginated);
+router.get('/vendors', authMiddleware, getVendorsPaginated);
+router.get('/builds', authMiddleware, getBuildsPaginated);
+
+router.get('/inventory-transactions', authMiddleware, getInventoryTransactions);
+
 router.post('/inbound', authMiddleware, inboundController.createInboundOrder);
 router.post('/outbound', authMiddleware, outboundController.createOutboundOrder);
 router.get('/outbound/:id', authMiddleware, outboundController.getOutboundStatus);
@@ -95,7 +108,6 @@ router.post('/post-fa', authMiddleware, postFaController.createPostFaUpdate);
 // ================================================================
 // 2. 14 NGUỒN STAGING CỐ ĐỊNH & QUẢN LÝ SOURCES / AUDIT LOGS
 // ================================================================
-
 router.get('/sbn27', authMiddleware, listStagingSbn27);
 router.get('/clo27', authMiddleware, listStagingClo27);
 router.get('/sca27', authMiddleware, listStagingSca27);
@@ -122,10 +134,13 @@ router.get('/audit-logs', authMiddleware, listAuditLogsHandler);
 router.post('/audit-logs/:id/restore', authMiddleware, requireRoles([1]), restoreAuditLogHandler);
 router.delete('/audit-logs/:id', authMiddleware, requireRoles([1]), deleteAuditLogHandler);
 
+// Đồng bộ dữ liệu đã staged vào bảng đích (Lab -> dbo.issues / Warehouse -> dbo.InventoryLots)
+router.post('/sync/lab/:source', authMiddleware, warehouseEditor, syncLabToIssuesHandler);
+router.post('/sync/warehouse/:source', authMiddleware, warehouseEditor, syncWarehouseToInventoryHandler);
+
 // ================================================================
 // 3. CÁC ROUTE ĐỘNG THEO :source (LUÔN ĐỂ CUỐI CÙNG)
 // ================================================================
-
 router.get('/:source/distinct/:column', authMiddleware, distinctColumnValuesHandler);
 router.post('/:source/bulk-save', authMiddleware, warehouseEditor, bulkSaveHandler);
 router.get('/:source', authMiddleware, listStagingGeneric);

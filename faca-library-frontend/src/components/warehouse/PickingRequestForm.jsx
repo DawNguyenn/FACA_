@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { Input, Select, Form, message } from 'antd';
+import { useState, useEffect, useCallback } from 'react';
+import { Input, Select, Form, AutoComplete, message } from 'antd';
 import {
   PlusCircleOutlined,
   CloseCircleOutlined,
@@ -8,10 +8,10 @@ import {
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import { fetchLabModelConfigOptions } from '../../services/labService';
 import '../../styles/WarehouseForms.css';
 
 const FormItem = Form.Item;
-const { Option } = Select;
 
 const SAMPLE_TYPE_OPTIONS = [
   { value: 'Module', label: 'Module' },
@@ -19,18 +19,24 @@ const SAMPLE_TYPE_OPTIONS = [
   { value: 'Filter', label: 'Filter' },
 ];
 
-const createEmptyLine = (id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`) => ({
-  id,
-  materialId: '',
-  buildId: '',
-  quantity: '1',
-  sampleType: '',
-  modelName: '',
-  barcode: '',
-  config: '',
+const PROCESS_STAGE_OPTIONS = [
+  { value: 'POST_LINE', label: 'Sau Line (Post-Line)' },
+  { value: 'AGING', label: 'Aging' },
+  { value: 'FINAL_TEST', label: 'Final Test' },
+  { value: 'REWORK', label: 'Rework' },
+];
+
+const createEmptySampleLine = () => ({
+  id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+  Sample_Type: '',
+  Model: '',
+  Barcode: '',
+  VCM_ID: '',
+  Config: '',
+  Process_Stage: 'POST_LINE',
 });
 
-const formatRequiredDate = (val) => {
+const formatDateOnly = (val) => {
   if (!val) return new Date().toISOString().slice(0, 10);
   if (typeof val.format === 'function') return val.format('YYYY-MM-DD');
   const d = new Date(val);
@@ -39,18 +45,50 @@ const formatRequiredDate = (val) => {
     : d.toISOString().slice(0, 10);
 };
 
-export const PickingRequestForm = ({ onRequestCreated }) => {
+const filterOptionByText = (input, option) =>
+  String(option?.value ?? option?.label ?? '')
+    .toLowerCase()
+    .includes(String(input || '').trim().toLowerCase());
+
+export const LabPickingRequestForm = ({ onRequestCreated }) => {
   const [form] = Form.useForm();
-  const [materials, setMaterials] = useState([]);
-  const [builds, setBuilds] = useState([]);
-  const [lines, setLines] = useState(() => [createEmptyLine('line-1')]);
+  const [lines, setLines] = useState(() => [createEmptySampleLine()]);
   const [loading, setLoading] = useState(false);
+  const [models, setModels] = useState([]);
+  const [configs, setConfigs] = useState([]);
   const navigate = useNavigate();
 
-  const getAuthHeaders = () => {
+  const totalSamples = lines.length;
+
+  const getAuthHeaders = useCallback(() => {
     const token = localStorage.getItem('token');
     return token ? { Authorization: `Bearer ${token}` } : {};
-  };
+  }, []);
+
+  // Lấy danh sách Model / Config gợi ý từ DB khi component mount
+  useEffect(() => {
+    const controller = new AbortController();
+    let cancelled = false;
+
+    fetchLabModelConfigOptions()
+      .then((res) => {
+        if (cancelled) return;
+        const data = res && res.success ? res : {};
+        setModels(Array.isArray(data.models) ? data.models : []);
+        setConfigs(Array.isArray(data.configs) ? data.configs : []);
+      })
+      .catch((err) => {
+        if (cancelled || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
+          return;
+        }
+        console.warn('Không tải được danh sách Model/Config Lab:', err.message);
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, []);
 
   useEffect(() => {
     const todayStr = new Date().toISOString().slice(0, 10);
@@ -62,60 +100,17 @@ export const PickingRequestForm = ({ onRequestCreated }) => {
         defaultRequester =
           parsed?.full_name || parsed?.fullName || parsed?.username || '';
       }
-    } catch (_) {
-      // bỏ qua lỗi parse localStorage
+    } catch {
+      // intentionally empty
     }
 
     form.setFieldsValue({
-      requesterName: defaultRequester,
-      requiredDate: todayStr,
-      remark: '',
+      RequesterName: defaultRequester,
+      RequiredDate: todayStr,
+      Process_Stage: 'POST_LINE',
+      Note: '',
     });
   }, [form]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const loadMasterData = async () => {
-      try {
-        const [matRes, buildRes] = await Promise.all([
-          axios.get('/api/warehouse/materials?page=1&limit=200', {
-            headers: getAuthHeaders(),
-            signal: controller.signal,
-          }),
-          axios.get('/api/warehouse/builds?page=1&limit=200', {
-            headers: getAuthHeaders(),
-            signal: controller.signal,
-          }),
-        ]);
-
-        if (matRes.data?.success && Array.isArray(matRes.data.data)) {
-          setMaterials(
-            matRes.data.data.map((m) => ({
-              value: String(m.MaterialID),
-              label: `${m.MaterialName}${m.Config ? ` (${m.Config})` : ''} - ID: ${m.MaterialID}`,
-              defaultConfig: m.Config || '',
-            }))
-          );
-        }
-
-        if (buildRes.data?.success && Array.isArray(buildRes.data.data)) {
-          setBuilds(
-            buildRes.data.data.map((b) => ({
-              value: String(b.BuildID),
-              label: `${b.BuildCode}${b.ProjectCode ? ` - ${b.ProjectCode}` : ''}`,
-              projectCode: b.ProjectCode || '',
-            }))
-          );
-        }
-      } catch (err) {
-        if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED') return;
-        message.warning('Không tải được danh mục vật liệu hoặc Build.');
-      }
-    };
-
-    loadMasterData();
-    return () => controller.abort();
-  }, []);
 
   const updateLine = (id, patch) => {
     setLines((prev) =>
@@ -125,33 +120,47 @@ export const PickingRequestForm = ({ onRequestCreated }) => {
 
   const onFinish = async (values) => {
     try {
-      const requesterName = (values.requesterName || '').trim();
+      const requesterName = (values.RequesterName || '').trim();
       if (!requesterName) {
         message.error('Vui lòng nhập tên kỹ sư yêu cầu');
         return;
       }
 
-      const validLines = lines.map((item, index) => {
-        const qty = parseFloat(item.quantity);
-        if (!item.materialId || Number.isNaN(qty) || qty <= 0) {
+      const headerStage = values.Process_Stage || 'POST_LINE';
+      const requiredDate = formatDateOnly(values.RequiredDate);
+      const noteText = (values.Note || '').trim() || null;
+
+      const validLines = lines.map((item, idx) => {
+        const barcode = (item.Barcode || '').trim();
+        const model = (item.Model || '').trim();
+        const vcmId = (item.VCM_ID || '').trim();
+
+        if (!barcode && !model && !vcmId) {
           throw new Error(
-            `Dòng thứ ${index + 1} không hợp lệ: vui lòng chọn vật liệu và nhập số lượng > 0`
+            `Dòng ${idx + 1}: cần nhập ít nhất Barcode, VCM_ID hoặc Model`
           );
         }
+
+        const sampleType = item.Sample_Type || null;
+        const config = (item.Config || '').trim() || null;
+
         return {
-          MaterialID: parseInt(item.materialId, 10),
-          BuildID: item.buildId ? parseInt(item.buildId, 10) : null,
-          Quantity: qty,
-          SampleType: (item.sampleType || '').trim() || null,
-          ModelName: (item.modelName || '').trim() || null,
-          Barcode: (item.barcode || '').trim() || null,
-          Config: (item.config || '').trim() || null,
+          Sample_Type: sampleType,
+          SampleType: sampleType,
+          Model: model || null,
+          ModelName: model || null,
+          Barcode: barcode || null,
+          VCM_ID: vcmId || null,
+          Config: config,
+          Process_Stage: item.Process_Stage || headerStage,
+          Quantity: 1,
+          Received_Date: requiredDate,
+          Receiver: requesterName,
+          DRI_FA: requesterName,
+          Analysis_Status: 'PENDING',
+          Note: noteText,
         };
       });
-
-      if (validLines.length === 0) {
-        throw new Error('Vui lòng thêm ít nhất 1 dòng mẫu/vật liệu hợp lệ');
-      }
 
       setLoading(true);
       const refNo = `LAB-REQ-${new Date()
@@ -159,29 +168,29 @@ export const PickingRequestForm = ({ onRequestCreated }) => {
         .slice(0, 10)
         .replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
 
-      const headerSampleType =
-        validLines.find((l) => l.SampleType)?.SampleType || null;
-
       await axios.post(
         '/api/warehouse/picking-request',
         {
           RefNo: refNo,
           RequesterName: requesterName,
-          RequiredDate: formatRequiredDate(values.requiredDate),
-          SampleType: headerSampleType,
-          Remark: (values.remark || '').trim() || null,
+          RequiredDate: requiredDate,
+          SampleType: validLines[0]?.Sample_Type || null,
+          Remark: noteText,
+          TotalSamples: validLines.length,
           Lines: validLines,
         },
         { headers: getAuthHeaders() }
       );
 
-      message.success(`Tạo phiếu yêu cầu mẫu Lab (${refNo}) thành công — Trạng thái: PENDING`);
+      message.success(
+        `Đã gửi phiếu yêu cầu ${validLines.length} mẫu Lab (${refNo}) — hiển thị trên Lab-View`
+      );
       onRequestCreated?.();
-      navigate('/lab-picking-manager');
+      navigate('/lab-view');
     } catch (error) {
       const msg =
-        error.response?.data?.message || error.message || 'Lỗi không xác định';
-      message.error(`Lỗi tạo phiếu yêu cầu mẫu Lab: ${msg}`);
+        error.response?.data?.message || error.message || 'Lỗi gửi yêu cầu mẫu Lab';
+      message.error(msg);
     } finally {
       setLoading(false);
     }
@@ -194,18 +203,18 @@ export const PickingRequestForm = ({ onRequestCreated }) => {
           <div className="warehouse-form-header-row">
             <div className="warehouse-form-title-content">
               <h2 className="warehouse-form-title">
-                Phiếu yêu cầu cấp mẫu / nhặt hàng Lab
+                Phiếu yêu cầu cấp / lấy mẫu Lab
               </h2>
               <p className="warehouse-form-subtitle">
-                Gửi yêu cầu lấy mẫu sau chạy line sang hàng đợi phân tích &amp; kiểm nghiệm chất lượng của Lab.
+                Mỗi dòng là 1 mẫu theo Barcode / VCM_ID phục vụ kiểm nghiệm chất lượng — không trừ tồn kho lô.
               </p>
             </div>
             <button
               type="button"
               className="warehouse-form-back-btn"
-              onClick={() => navigate('/lab-picking-manager')}
+              onClick={() => navigate('/lab-view')}
             >
-              Sang trang Lab nhặt hàng
+              Mở bảng Lab-View
             </button>
           </div>
         </div>
@@ -215,23 +224,27 @@ export const PickingRequestForm = ({ onRequestCreated }) => {
             <div className="warehouse-form-section">
               <div className="warehouse-form-grid">
                 <FormItem
-                  label="Kỹ sư yêu cầu"
-                  name="requesterName"
+                  label="Kỹ sư yêu cầu (Receiver / DRI_FA)"
+                  name="RequesterName"
                   rules={[{ required: true, message: 'Vui lòng nhập tên kỹ sư yêu cầu' }]}
                 >
-                  <Input placeholder="Nhập tên kỹ sư yêu cầu" />
+                  <Input placeholder="Tên kỹ sư yêu cầu mẫu" />
                 </FormItem>
 
                 <FormItem
-                  label="Ngày cần nhận"
-                  name="requiredDate"
+                  label="Ngày cần nhận (Received_Date)"
+                  name="RequiredDate"
                   rules={[{ required: true, message: 'Vui lòng chọn ngày cần nhận' }]}
                 >
                   <Input type="date" />
                 </FormItem>
 
-                <FormItem label="Ghi chú" name="remark">
-                  <Input placeholder="Mục đích kiểm nghiệm / ghi chú thêm" />
+                <FormItem label="Công đoạn lấy mẫu (Process_Stage)" name="Process_Stage">
+                  <Select options={PROCESS_STAGE_OPTIONS} />
+                </FormItem>
+
+                <FormItem label="Ghi chú (Note)" name="Note">
+                  <Input placeholder="Mục đích kiểm nghiệm / ghi chú" />
                 </FormItem>
               </div>
             </div>
@@ -239,111 +252,81 @@ export const PickingRequestForm = ({ onRequestCreated }) => {
             <div className="warehouse-form-section">
               <div className="warehouse-form-section-header">
                 <h3 className="warehouse-form-section-title">
-                  Danh sách mẫu / vật liệu cần nhặt
+                  Danh sách mẫu cần lấy vào Lab (Tổng: {totalSamples} mẫu)
                 </h3>
                 <button
                   className="warehouse-add-btn"
                   type="button"
                   disabled={loading}
-                  onClick={() => setLines((prev) => [...prev, createEmptyLine()])}
+                  onClick={() => setLines((prev) => [...prev, createEmptySampleLine()])}
                 >
-                  {loading ? <LoadingOutlined spin /> : <PlusCircleOutlined />} Thêm dòng
+                  {loading ? <LoadingOutlined spin /> : <PlusCircleOutlined />} Thêm mẫu
                 </button>
               </div>
 
               <div className="warehouse-materials-list">
-                {lines.map((item) => (
+                {lines.map((item, index) => (
                   <div
                     key={item.id}
                     className="warehouse-material-row"
                     style={{ flexWrap: 'wrap', gap: 10 }}
                   >
-                    <div className="warehouse-material-field" style={{ flex: '2 1 210px' }}>
-                      <label>Vật liệu</label>
+                    <div
+                      style={{
+                        minWidth: 34,
+                        fontWeight: 600,
+                        display: 'flex',
+                        alignItems: 'center',
+                      }}
+                    >
+                      #{index + 1}
+                    </div>
+
+                    <div className="warehouse-material-field" style={{ flex: '1.1 1 130px' }}>
+                      <label>Loại mẫu (Sample_Type)</label>
                       <Select
-                        showSearch
                         allowClear
-                        value={item.materialId || undefined}
-                        options={materials}
-                        filterOption={(inputValue, option) =>
-                          (option?.label || '').toLowerCase().includes(inputValue.toLowerCase())
-                        }
-                        onChange={(val, option) =>
-                          updateLine(item.id, {
-                            materialId: val || '',
-                            config: item.config || option?.defaultConfig || '',
-                          })
-                        }
+                        value={item.Sample_Type || undefined}
+                        options={SAMPLE_TYPE_OPTIONS}
+                        onChange={(val) => updateLine(item.id, { Sample_Type: val || '' })}
                       />
                     </div>
 
-                    <div className="warehouse-material-field" style={{ flex: '1.2 1 150px' }}>
+                    <div className="warehouse-material-field" style={{ flex: '1.2 1 140px' }}>
                       <label>Model</label>
-                      <Input
-                        value={item.modelName}
-                        onChange={(e) => updateLine(item.id, { modelName: e.target.value })}
+                      <AutoComplete
+                        allowClear
+                        value={item.Model || undefined}
+                        options={models.map((m) => ({ value: m, label: m }))}
+                        filterOption={filterOptionByText}
+                        onChange={(val) => updateLine(item.id, { Model: val || '' })}
                       />
                     </div>
 
-                    <div className="warehouse-material-field" style={{ flex: '1.1 1 140px' }}>
-                      <label>Loại mẫu</label>
-                      <Select
-                        allowClear
-                        value={item.sampleType || undefined}
-                        onChange={(val) => updateLine(item.id, { sampleType: val || '' })}
-                      >
-                        {SAMPLE_TYPE_OPTIONS.map((opt) => (
-                          <Option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </Option>
-                        ))}
-                      </Select>
-                    </div>
-
-                    <div className="warehouse-material-field" style={{ flex: '1.1 1 140px' }}>
+                    <div className="warehouse-material-field" style={{ flex: '1.4 1 170px' }}>
                       <label>Barcode</label>
                       <Input
-                        value={item.barcode}
-                        onChange={(e) => updateLine(item.id, { barcode: e.target.value })}
+                        value={item.Barcode}
+                        onChange={(e) => updateLine(item.id, { Barcode: e.target.value })}
                       />
                     </div>
 
                     <div className="warehouse-material-field" style={{ flex: '1.1 1 130px' }}>
+                      <label>VCM_ID</label>
+                      <Input
+                        value={item.VCM_ID}
+                        onChange={(e) => updateLine(item.id, { VCM_ID: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="warehouse-material-field" style={{ flex: '1 1 120px' }}>
                       <label>Config</label>
-                      <Input
-                        value={item.config}
-                        onChange={(e) => updateLine(item.id, { config: e.target.value })}
-                      />
-                    </div>
-
-                    <div className="warehouse-material-field" style={{ flex: '1.2 1 150px' }}>
-                      <label>BuildID</label>
-                      <Select
-                        showSearch
+                      <AutoComplete
                         allowClear
-                        value={item.buildId || undefined}
-                        options={builds}
-                        filterOption={(inputValue, option) =>
-                          (option?.label || '').toLowerCase().includes(inputValue.toLowerCase()) ||
-                          String(option?.value || '').includes(inputValue)
-                        }
-                        onChange={(val, option) =>
-                          updateLine(item.id, {
-                            buildId: val || '',
-                            modelName: item.modelName || option?.projectCode || '',
-                          })
-                        }
-                      />
-                    </div>
-
-                    <div className="warehouse-material-field" style={{ flex: '0.9 1 105px' }}>
-                      <label>Số lượng</label>
-                      <Input
-                        type="number"
-                        min={0.0001}
-                        step="any"
-                        value={item.quantity}
-                        onChange={(e) => updateLine(item.id, { quantity: e.target.value })}
+                        value={item.Config || undefined}
+                        options={configs.map((c) => ({ value: c, label: c }))}
+                        filterOption={filterOptionByText}
+                        onChange={(val) => updateLine(item.id, { Config: val || '' })}
                       />
                     </div>
 
@@ -352,7 +335,7 @@ export const PickingRequestForm = ({ onRequestCreated }) => {
                         className="warehouse-material-delete-btn"
                         type="button"
                         disabled={loading}
-                        title="Xoá dòng này"
+                        title="Xoá mẫu này"
                         onClick={() =>
                           setLines((prev) => prev.filter((m) => m.id !== item.id))
                         }
@@ -369,12 +352,12 @@ export const PickingRequestForm = ({ onRequestCreated }) => {
               <button
                 className="warehouse-cancel-btn"
                 type="button"
-                onClick={() => navigate('/')}
+                onClick={() => navigate('/lab-view')}
               >
                 Hủy
               </button>
               <button className="warehouse-save-btn" type="submit" disabled={loading}>
-                {loading ? <LoadingOutlined spin /> : <SendOutlined />} Gửi yêu cầu nhặt hàng
+                {loading ? <LoadingOutlined spin /> : <SendOutlined />} Gửi yêu cầu mẫu Lab
               </button>
             </div>
           </Form>
@@ -384,4 +367,4 @@ export const PickingRequestForm = ({ onRequestCreated }) => {
   );
 };
 
-export default PickingRequestForm;
+export default LabPickingRequestForm;

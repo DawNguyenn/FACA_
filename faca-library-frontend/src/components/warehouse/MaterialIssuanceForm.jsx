@@ -8,6 +8,11 @@ import {
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import {
+  fetchMbomConfigs,
+  fetchMbomModels,
+  fetchMbomItems,
+} from '../../services/mbomService';
 import '../../styles/WarehouseForms.css';
 
 const FormItem = Form.Item;
@@ -18,16 +23,48 @@ const IQC_OPTIONS = ['PASS', 'FAIL', 'HOLD', 'PENDING', 'WAIVED'];
 
 const createEmptyLine = (id = Date.now()) => ({
   id,
-  materialId: '',
+  model: '',
+  mbomId: '',
   modelConfigName: '',
-  materialDescription: '',
+  materialType: '',
   lgPartNo: '',
+  materialDescription: '',
   config: '',
   lotId: '',
   quantity: '1',
   unit: 'EA',
   iqcResult: 'PASS',
 });
+
+const distinctMaterialTypes = (items) => {
+  const seen = new Set();
+  const types = [];
+  for (const it of items || []) {
+    const t = String(it.MaterialType || '').trim();
+    if (t && !seen.has(t)) {
+      seen.add(t);
+      types.push(t);
+    }
+  }
+  return types;
+};
+
+// Suy ra Model từ config record (MBOM config) khi ModelName bị trống.
+// Ví dụ: ConfigCode 'PSM_C2001B' -> 'PSM', 'SC_A_C2001B' -> 'SC_A',
+//        BomRefCode 'MBOM-PSM-...' -> 'PSM', 'MBOM-ATW-C2-001' -> 'ATW'.
+const extractModelFromConfig = (c) => {
+  if (!c) return '';
+  const dbModel = String(c.ModelName || '').trim();
+  if (dbModel) return dbModel;
+  const code = String(c.ConfigCode || c.BomRefCode || '').toUpperCase();
+  const known = ['PSM', 'PDX', 'ATW', 'BOS', 'CHS', 'CLO', 'RENO', 'SBN', 'SC_A'];
+  for (const m of known) {
+    if (code.startsWith(`${m}_`) || code.includes(`-${m}-`) || code.includes(`_${m}_`) || code === m) {
+      return m;
+    }
+  }
+  return '';
+};
 
 const getAuthHeaders = () => {
   const token = localStorage.getItem('token');
@@ -52,11 +89,14 @@ export const MaterialIssuanceForm = () => {
   const [form] = Form.useForm();
   const navigate = useNavigate();
 
-  const [materials, setMaterials] = useState([]);
-  const [builds, setBuilds] = useState([]);
+  const [models, setModels] = useState([]);
+  const [mbomConfigs, setMbomConfigs] = useState([]);
+  const [itemsByMbomId, setItemsByMbomId] = useState({});
+  const [loadingMbomIds, setLoadingMbomIds] = useState({});
   const [pmUsers, setPmUsers] = useState([]);
   const [pmLoading, setPmLoading] = useState(false);
   const [pmError, setPmError] = useState('');
+  const [mbomLoading, setMbomLoading] = useState(false);
   const [lines, setLines] = useState(() => [createEmptyLine(1)]);
   const [submitting, setSubmitting] = useState(false);
 
@@ -70,92 +110,101 @@ export const MaterialIssuanceForm = () => {
     });
   }, [form]);
 
+  const loadItemsForMbom = useCallback(async (mbomId) => {
+    if (!mbomId) return;
+    setLoadingMbomIds((prev) => ({ ...prev, [mbomId]: true }));
+    try {
+      const res = await fetchMbomItems({ mbomId }, { headers: getAuthHeaders() });
+      if (res.data?.success) {
+        setItemsByMbomId((prev) => ({ ...prev, [mbomId]: res.data.data || [] }));
+        if (res.data.warning) {
+          message.warning(res.data.warning);
+        }
+      } else {
+        message.error(res.data?.message || 'Không tải được danh sách vật tư MBOM');
+        setItemsByMbomId((prev) => ({ ...prev, [mbomId]: [] }));
+      }
+    } catch (err) {
+      message.error(`Lỗi tải vật tư MBOM: ${err.response?.data?.message || err.message}`);
+      setItemsByMbomId((prev) => ({ ...prev, [mbomId]: [] }));
+    } finally {
+      setLoadingMbomIds((prev) => ({ ...prev, [mbomId]: false }));
+    }
+  }, []);
+
   useEffect(() => {
     const controller = new AbortController();
     const headers = getAuthHeaders();
 
-    const loadMasterAndPm = async () => {
+    const initData = async () => {
+      setMbomLoading(true);
+      setPmLoading(true);
+      setPmError('');
+
       try {
-        const [matRes, buildRes] = await Promise.all([
-          axios.get('/api/warehouse/materials?page=1&limit=200', {
-            headers,
-            signal: controller.signal,
-          }),
-          axios.get('/api/warehouse/builds?page=1&limit=200', {
+        const [modelsRes, configsRes, pmRes] = await Promise.allSettled([
+          fetchMbomModels({ headers, signal: controller.signal }),
+          fetchMbomConfigs(undefined, { headers, signal: controller.signal }),
+          axios.get('/api/npi-requests/pm-users', {
+            params: { limit: 200 },
             headers,
             signal: controller.signal,
           }),
         ]);
 
-        if (matRes.data?.success && Array.isArray(matRes.data.data)) {
-          setMaterials(
-            matRes.data.data.map((m) => ({
-              value: String(m.MaterialID),
-              label: `${m.MaterialName}${m.Config ? ` (${m.Config})` : ''} - ID: ${m.MaterialID}`,
-              materialName: m.MaterialName || '',
-              partNo: m.LG_PartNo || m.PartNo || m.MaterialCode || '',
-              defaultConfig: m.Config || '',
-              defaultUnit: m.Unit || 'EA',
-            }))
+        if (modelsRes.status === 'fulfilled' && modelsRes.value.data?.success) {
+          const list = modelsRes.value.data.data || [];
+          setModels(list.map((m) => ({ value: m, label: m })));
+        }
+
+        if (configsRes.status === 'fulfilled' && configsRes.value.data?.success) {
+          setMbomConfigs(configsRes.value.data.data || []);
+        } else if (configsRes.status === 'rejected' && configsRes.reason?.code !== 'ERR_CANCELED') {
+          message.error(
+            `Lỗi tải cấu hình MBOM: ${configsRes.reason?.response?.data?.message || configsRes.reason?.message}`
           );
         }
 
-        if (buildRes.data?.success && Array.isArray(buildRes.data.data)) {
-          setBuilds(
-            buildRes.data.data.map((b) => ({
-              value: b.ModelConfigName ||
-                (b.ProjectCode && b.BuildCode ? `${b.ProjectCode}-${b.BuildCode}` : b.BuildCode || String(b.BuildID)),
-              label: `${b.BuildCode}${b.ProjectCode ? ` - ${b.ProjectCode}` : ''}`,
-            }))
+        if (pmRes.status === 'fulfilled') {
+          const rawList = Array.isArray(pmRes.value.data?.data)
+            ? pmRes.value.data.data
+            : Array.isArray(pmRes.value.data?.users)
+            ? pmRes.value.data.users
+            : Array.isArray(pmRes.value.data)
+            ? pmRes.value.data
+            : [];
+
+          const mappedPms = rawList
+            .map((u) => {
+              const id = u.user_id ?? u.userId ?? u.UserId ?? u.id;
+              if (id == null) return null;
+              const name = u.full_name || u.fullName || u.username || u.email || `User #${id}`;
+              const roleStr = String(u.role_name || u.roleName || u.role || '').toUpperCase();
+              return {
+                value: Number(id),
+                label: roleStr ? `${name} (${roleStr})` : name,
+              };
+            })
+            .filter(Boolean);
+
+          setPmUsers(mappedPms);
+          if (mappedPms.length === 0) {
+            setPmError('Không có user ADMIN nào đang hoạt động trong hệ thống.');
+          }
+        } else if (pmRes.reason?.code !== 'ERR_CANCELED') {
+          setPmError(
+            pmRes.reason?.response?.data?.message ||
+              pmRes.reason?.message ||
+              'Không load được danh sách PM'
           );
         }
-      } catch (err) {
-        if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED') return;
-        console.error('Không load được master data kho NPI:', err.message);
-      }
-
-      setPmLoading(true);
-      setPmError('');
-      try {
-        const pmRes = await axios.get('/api/npi-requests/pm-users', {
-          params: { limit: 200 },
-          headers,
-          signal: controller.signal,
-        });
-        const rawList = Array.isArray(pmRes.data?.data)
-          ? pmRes.data.data
-          : Array.isArray(pmRes.data?.users)
-          ? pmRes.data.users
-          : Array.isArray(pmRes.data)
-          ? pmRes.data
-          : [];
-
-        const mappedPms = rawList
-          .map((u) => {
-            const id = u.user_id ?? u.userId ?? u.UserId ?? u.id;
-            if (id == null) return null;
-            const name = u.full_name || u.fullName || u.username || u.email || `User #${id}`;
-            const roleStr = String(u.role_name || u.roleName || u.role || '').toUpperCase();
-            return {
-              value: Number(id),
-              label: roleStr ? `${name} (${roleStr})` : name,
-            };
-          })
-          .filter(Boolean);
-
-        setPmUsers(mappedPms);
-        if (mappedPms.length === 0) {
-          setPmError('Không có user ADMIN nào đang hoạt động trong hệ thống.');
-        }
-      } catch (err) {
-        if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED') return;
-        setPmError(err.response?.data?.message || err.message || 'Không load được danh sách PM');
       } finally {
+        setMbomLoading(false);
         setPmLoading(false);
       }
     };
 
-    loadMasterAndPm();
+    initData();
     return () => controller.abort();
   }, []);
 
@@ -166,6 +215,107 @@ export const MaterialIssuanceForm = () => {
   const removeLine = useCallback((id) => {
     setLines((prev) => (prev.length > 1 ? prev.filter((item) => item.id !== id) : prev));
   }, []);
+
+  const handleLineModelChange = useCallback(
+    (lineId, val) => {
+      updateLine(lineId, {
+        model: val || '',
+        mbomId: '',
+        modelConfigName: '',
+        materialType: '',
+        lgPartNo: '',
+        materialDescription: '',
+        config: '',
+        lotId: '',
+      });
+    },
+    [updateLine]
+  );
+
+  const handleLineConfigChange = useCallback(
+    async (lineId, val) => {
+      if (!val) {
+        updateLine(lineId, {
+          mbomId: '',
+          modelConfigName: '',
+          materialType: '',
+          lgPartNo: '',
+          materialDescription: '',
+          config: '',
+          lotId: '',
+        });
+        return;
+      }
+
+      const found = mbomConfigs.find((c) => String(c.MbomId) === String(val));
+      if (!found) return;
+
+      updateLine(lineId, {
+        model: extractModelFromConfig(found) || '',
+        mbomId: found.MbomId,
+        modelConfigName: found.ConfigName || '',
+        config: found.ConfigName || '',
+        materialType: '',
+        lgPartNo: '',
+        materialDescription: '',
+        lotId: '',
+      });
+
+      if (!itemsByMbomId[found.MbomId]) {
+        await loadItemsForMbom(found.MbomId);
+      }
+    },
+    [mbomConfigs, itemsByMbomId, loadItemsForMbom, updateLine]
+  );
+
+  const handleLineMaterialTypeChange = useCallback(
+    (lineId, val) => {
+      updateLine(lineId, {
+        materialType: val || '',
+        lgPartNo: '',
+        materialDescription: '',
+        lotId: '',
+      });
+    },
+    [updateLine]
+  );
+
+  const handleLineLgPartNoChange = useCallback(
+    (lineId, val, option) => {
+      if (!val) {
+        updateLine(lineId, {
+          lgPartNo: '',
+          materialDescription: '',
+          lotId: '',
+        });
+        return;
+      }
+
+      const currentLine = lines.find((l) => l.id === lineId);
+      const items = itemsByMbomId[currentLine?.mbomId] || [];
+      const selected =
+        option?.item ||
+        items.find(
+          (it) =>
+            it.LgPartNo === val &&
+            (!currentLine?.materialType || it.MaterialType === currentLine.materialType)
+        );
+
+      if (!selected) {
+        updateLine(lineId, { lgPartNo: val });
+        return;
+      }
+
+      updateLine(lineId, {
+        lgPartNo: selected.LgPartNo || val,
+        materialDescription: selected.MaterialDescription || '',
+        config: selected.ConfigName || currentLine?.config || '',
+        modelConfigName: selected.ConfigName || currentLine?.modelConfigName || '',
+        lotId: selected.SuggestedLotId || '',
+      });
+    },
+    [lines, itemsByMbomId, updateLine]
+  );
 
   const onFinish = async (values) => {
     const requester = (values.rdDriRequester || '').trim();
@@ -179,17 +329,21 @@ export const MaterialIssuanceForm = () => {
       formattedLines = lines.map((line, index) => {
         const qty = Number(line.quantity);
         const desc = (line.materialDescription || '').trim();
-        if ((!line.materialId && !desc) || Number.isNaN(qty) || qty <= 0) {
+        const partNo = (line.lgPartNo || '').trim();
+
+        if ((!desc && !partNo) || Number.isNaN(qty) || qty <= 0) {
           throw new Error(
-            `Dòng STT ${index + 1} không hợp lệ: cần chọn/nhập vật liệu và số lượng > 0`
+            `Dòng STT ${index + 1} không hợp lệ: cần chọn/nhập LG Part No hoặc Material Description và số lượng > 0`
           );
         }
+
         return {
           STT: index + 1,
-          MaterialID: line.materialId ? Number(line.materialId) : null,
+          MbomId: line.mbomId ? Number(line.mbomId) : null,
           ModelConfigName: (line.modelConfigName || '').trim() || null,
+          MaterialType: (line.materialType || '').trim() || null,
           MaterialDescription: desc || null,
-          LG_PartNo: (line.lgPartNo || '').trim() || null,
+          LG_PartNo: partNo || null,
           Config: (line.config || '').trim() || null,
           LotID: (line.lotId || '').trim() || null,
           Quantity: qty,
@@ -332,148 +486,183 @@ export const MaterialIssuanceForm = () => {
               </div>
 
               <div className="warehouse-materials-list">
-                {lines.map((line, index) => (
-                  <div
-                    key={line.id}
-                    className="warehouse-material-row"
-                    style={{ flexWrap: 'wrap', gap: 10 }}
-                  >
-                    <div className="warehouse-material-field" style={{ flex: '0 0 54px' }}>
-                      <label>STT</label>
-                      <Input value={index + 1} readOnly />
-                    </div>
+                {lines.map((line, index) => {
+                  const configOptions = line.model
+                    ? mbomConfigs.filter(
+                        (c) => String(c.ModelName || '').toUpperCase() === String(line.model).toUpperCase()
+                      )
+                    : mbomConfigs;
 
-                    <div className="warehouse-material-field" style={{ flex: '1.4 1 170px' }}>
-                      <label>Model-Config Name</label>
-                      {builds.length > 0 ? (
+                  const lineItems = itemsByMbomId[line.mbomId] || [];
+                  const isLineItemsLoading = Boolean(loadingMbomIds[line.mbomId]);
+                  const materialTypeOptions = distinctMaterialTypes(lineItems);
+                  const lgPartNoOptions = line.materialType
+                    ? lineItems.filter(
+                        (it) => String(it.MaterialType || '') === String(line.materialType)
+                      )
+                    : [];
+
+                  return (
+                    <div
+                      key={line.id}
+                      className="warehouse-material-row"
+                      style={{ flexWrap: 'wrap', gap: 10 }}
+                    >
+                      <div className="warehouse-material-field" style={{ flex: '0 0 54px' }}>
+                        <label>STT</label>
+                        <Input value={index + 1} readOnly />
+                      </div>
+
+                      <div className="warehouse-material-field" style={{ flex: '0 0 105px' }}>
+                        <label>Model</label>
                         <Select
                           showSearch
                           allowClear
-                          value={line.modelConfigName || undefined}
-                          options={builds}
+                          placeholder="Tất cả"
+                          value={line.model || undefined}
+                          options={models}
                           filterOption={filterByLabel}
-                          onChange={(val) => updateLine(line.id, { modelConfigName: val || '' })}
-                          onSearch={(val) => val && updateLine(line.id, { modelConfigName: val })}
+                          onChange={(val) => handleLineModelChange(line.id, val)}
                         />
-                      ) : (
+                      </div>
+
+                      <div className="warehouse-material-field" style={{ flex: '1.1 1 165px' }}>
+                        <label>Model-Config Name (MBOM)</label>
+                        <Select
+                          showSearch
+                          allowClear
+                          loading={mbomLoading || isLineItemsLoading}
+                          value={line.mbomId ? String(line.mbomId) : undefined}
+                          options={configOptions.map((c) => ({
+                            value: String(c.MbomId),
+                            label: `${c.ConfigName}${c.ConfigCode ? ` (${c.ConfigCode})` : ''}`,
+                            config: c,
+                          }))}
+                          filterOption={filterByLabel}
+                          placeholder="Chọn Config (vd: C5002 Main)"
+                          onChange={(val) => handleLineConfigChange(line.id, val)}
+                        />
+                      </div>
+
+                      <div className="warehouse-material-field" style={{ flex: '0 0 130px' }}>
+                        <label>Loại nguyên vật liệu</label>
+                        <Select
+                          showSearch
+                          allowClear
+                          disabled={!line.mbomId || isLineItemsLoading}
+                          value={line.materialType || undefined}
+                          options={materialTypeOptions.map((t) => ({ value: t, label: t }))}
+                          filterOption={filterByLabel}
+                          placeholder="HTCC, Stiffener..."
+                          onChange={(val) => handleLineMaterialTypeChange(line.id, val)}
+                        />
+                      </div>
+
+                      <div className="warehouse-material-field" style={{ flex: '1.3 1 200px' }}>
+                        <label>LG Part No</label>
+                        <Select
+                          showSearch
+                          allowClear
+                          disabled={!line.materialType || isLineItemsLoading}
+                          value={line.lgPartNo || undefined}
+                          options={lgPartNoOptions.map((it) => ({
+                            value: it.LgPartNo || '',
+                            label: it.MaterialDescription
+                              ? `${it.LgPartNo} — ${it.MaterialDescription}`
+                              : it.LgPartNo || '',
+                            item: it,
+                          }))}
+                          filterOption={filterByLabel}
+                          placeholder="Chọn LG Part No (LGT-...)"
+                          onChange={(val, option) => handleLineLgPartNoChange(line.id, val, option)}
+                        />
+                      </div>
+
+                      <div className="warehouse-material-field" style={{ flex: '1.6 1 220px' }}>
+                        <label>Material Description (Tên NVL_Vendor_Config)</label>
                         <Input
-                          value={line.modelConfigName}
+                          value={line.materialDescription || ''}
                           onChange={(e) =>
-                            updateLine(line.id, { modelConfigName: e.target.value })
+                            updateLine(line.id, { materialDescription: e.target.value })
                           }
+                          placeholder="Tự điền khi chọn LG Part No"
                         />
+                      </div>
+
+                      <div className="warehouse-material-field" style={{ flex: '0 0 130px' }}>
+                        <label>Config</label>
+                        <Input
+                          value={line.config || ''}
+                          onChange={(e) => updateLine(line.id, { config: e.target.value })}
+                          placeholder="Tự điền theo Config"
+                        />
+                      </div>
+
+                      <div className="warehouse-material-field" style={{ flex: '1.2 1 140px' }}>
+                        <label>Lot ID</label>
+                        <Input
+                          value={line.lotId}
+                          onChange={(e) => updateLine(line.id, { lotId: e.target.value })}
+                        />
+                      </div>
+
+                      <div className="warehouse-material-field" style={{ flex: '0.9 1 105px' }}>
+                        <label>Quantity</label>
+                        <Input
+                          type="number"
+                          min={0.0001}
+                          step="any"
+                          value={line.quantity}
+                          onChange={(e) => updateLine(line.id, { quantity: e.target.value })}
+                        />
+                      </div>
+
+                      <div className="warehouse-material-field" style={{ flex: '0.9 1 105px' }}>
+                        <label>Unit</label>
+                        <Select
+                          showSearch
+                          allowClear
+                          value={line.unit || undefined}
+                          onChange={(val) => updateLine(line.id, { unit: val || 'EA' })}
+                          onSearch={(val) => val && updateLine(line.id, { unit: val })}
+                        >
+                          {UNIT_OPTIONS.map((u) => (
+                            <Option key={u} value={u}>
+                              {u}
+                            </Option>
+                          ))}
+                        </Select>
+                      </div>
+
+                      <div className="warehouse-material-field" style={{ flex: '1 1 120px' }}>
+                        <label>IQC Result</label>
+                        <Select
+                          allowClear
+                          value={line.iqcResult || undefined}
+                          onChange={(val) => updateLine(line.id, { iqcResult: val || '' })}
+                        >
+                          {IQC_OPTIONS.map((res) => (
+                            <Option key={res} value={res}>
+                              {res}
+                            </Option>
+                          ))}
+                        </Select>
+                      </div>
+
+                      {lines.length > 1 && (
+                        <button
+                          className="warehouse-material-delete-btn"
+                          type="button"
+                          disabled={submitting}
+                          title="Xoá dòng này"
+                          onClick={() => removeLine(line.id)}
+                        >
+                          <CloseCircleOutlined />
+                        </button>
                       )}
                     </div>
-
-                    <div className="warehouse-material-field" style={{ flex: '2.2 1 240px' }}>
-                      <label>Material Description (Tên NVL_Vendor_Config)</label>
-                      <Select
-                        showSearch
-                        allowClear
-                        value={line.materialDescription || line.materialId || undefined}
-                        options={materials}
-                        filterOption={filterByLabel}
-                        onChange={(val, option) => {
-                          if (!val) {
-                            updateLine(line.id, { materialId: '', materialDescription: '' });
-                            return;
-                          }
-                          updateLine(line.id, {
-                            materialId: option?.value || '',
-                            materialDescription: option?.materialName || val,
-                            lgPartNo: line.lgPartNo || option?.partNo || '',
-                            config: line.config || option?.defaultConfig || '',
-                            unit: option?.defaultUnit || line.unit || 'EA',
-                          });
-                        }}
-                        onSearch={(val) => {
-                          if (val !== undefined) {
-                            updateLine(line.id, { materialDescription: val });
-                          }
-                        }}
-                      />
-                    </div>
-
-                    <div className="warehouse-material-field" style={{ flex: '1.2 1 140px' }}>
-                      <label>LG PartNo</label>
-                      <Input
-                        value={line.lgPartNo}
-                        onChange={(e) => updateLine(line.id, { lgPartNo: e.target.value })}
-                      />
-                    </div>
-
-                    <div className="warehouse-material-field" style={{ flex: '1.1 1 130px' }}>
-                      <label>Config</label>
-                      <Input
-                        value={line.config}
-                        onChange={(e) => updateLine(line.id, { config: e.target.value })}
-                      />
-                    </div>
-
-                    <div className="warehouse-material-field" style={{ flex: '1.2 1 140px' }}>
-                      <label>Lot ID</label>
-                      <Input
-                        value={line.lotId}
-                        onChange={(e) => updateLine(line.id, { lotId: e.target.value })}
-                      />
-                    </div>
-
-                    <div className="warehouse-material-field" style={{ flex: '0.9 1 105px' }}>
-                      <label>Quantity</label>
-                      <Input
-                        type="number"
-                        min={0.0001}
-                        step="any"
-                        value={line.quantity}
-                        onChange={(e) => updateLine(line.id, { quantity: e.target.value })}
-                      />
-                    </div>
-
-                    <div className="warehouse-material-field" style={{ flex: '0.9 1 105px' }}>
-                      <label>Unit</label>
-                      <Select
-                        showSearch
-                        allowClear
-                        value={line.unit || undefined}
-                        onChange={(val) => updateLine(line.id, { unit: val || 'EA' })}
-                        onSearch={(val) => val && updateLine(line.id, { unit: val })}
-                      >
-                        {UNIT_OPTIONS.map((u) => (
-                          <Option key={u} value={u}>
-                            {u}
-                          </Option>
-                        ))}
-                      </Select>
-                    </div>
-
-                    <div className="warehouse-material-field" style={{ flex: '1 1 120px' }}>
-                      <label>IQC Result</label>
-                      <Select
-                        allowClear
-                        value={line.iqcResult || undefined}
-                        onChange={(val) => updateLine(line.id, { iqcResult: val || '' })}
-                      >
-                        {IQC_OPTIONS.map((res) => (
-                          <Option key={res} value={res}>
-                            {res}
-                          </Option>
-                        ))}
-                      </Select>
-                    </div>
-
-                    {lines.length > 1 && (
-                      <button
-                        className="warehouse-material-delete-btn"
-                        type="button"
-                        disabled={submitting}
-                        title="Xoá dòng này"
-                        onClick={() => removeLine(line.id)}
-                      >
-                        <CloseCircleOutlined />
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 

@@ -137,6 +137,7 @@ const Header = () => {
                     ? [{ label: 'Chỉnh sửa dữ liệu kho', to: '/warehouse/edit', icon: Pencil }]
                     : []),
                 { label: 'Yêu cầu cấp liệu', to: '/warehouse/material-issuance', icon: ArrowUpFromLine },
+                { label: 'Quản lý MBOM', to: '/mbom-management', icon: ClipboardList },
                 ...(canConfirmPm
                     ? [{ label: 'Duyệt phiếu NPI', to: '/npi/pm-confirm', icon: ClipboardCheck }]
                     : []),

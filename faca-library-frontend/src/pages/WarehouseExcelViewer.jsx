@@ -1,4 +1,4 @@
-import { useMemo, useState, useCallback } from 'react';
+import { useMemo, useState, useCallback, useEffect } from 'react';
 import WarehouseToolbar from '../components/warehouse/WarehouseToolbar';
 import SheetHeaderCard from '../components/warehouse/SheetHeaderCard';
 import AuditHistoryModal from '../components/Audit/AuditHistoryModal';
@@ -10,24 +10,12 @@ import useWarehouseSources from '../hooks/useWarehouseSources';
 import useWarehouseRows from '../hooks/useWarehouseRows';
 import { PAGE_LIMIT } from '../services/warehouseService';
 
-/**
- * WarehouseExcelViewer — trang "Kho & Vật tư" (/warehouse): CHỈ XEM (read-only) dữ liệu kho.
- *
- * Phần chỉnh sửa (Bảng nhập liệu, Thêm dòng / Thêm cột / Xoá dòng / Lưu dữ liệu / Xoá sheet /
- * Sheet mới) đã được tách sang trang riêng "Edit Warehouse" (/warehouse/edit) dành cho
- * Admin & Warehouse.
- *
- * Cấu trúc:
- *  - Hiển thị   : src/components/warehouse/* (toolbar, bảng chỉ xem, phân trang)
- *  - Nạp dữ liệu: src/hooks/useWarehouseSources.js, src/hooks/useWarehouseRows.js
- *  - Gọi API    : src/services/warehouseService.js
- *  - Cấu hình   : src/components/warehouse/warehouseConfig.js
- */
 export default function WarehouseExcelViewer() {
     // ===== Danh mục sheet động từ backend (GET /warehouse/sources) =====
     const { sources, source, setSource } = useWarehouseSources({ fallbackSources: FALLBACK_SOURCES });
 
     // ===== Dữ liệu bảng xem (phân trang + tìm kiếm + sắp xếp phía Database) =====
+    const warehouseRowsState = useWarehouseRows({ source });
     const {
         tableData,
         columns,
@@ -45,11 +33,38 @@ export default function WarehouseExcelViewer() {
         filters,
         setColumnFilter,
         clearColumnFilter,
-    } = useWarehouseRows({ source });
+    } = warehouseRowsState;
+
+    const triggerRefresh = useCallback(() => {
+        if (typeof warehouseRowsState.refetch === 'function') {
+            warehouseRowsState.refetch();
+        } else if (typeof warehouseRowsState.reload === 'function') {
+            warehouseRowsState.reload();
+        } else if (typeof warehouseRowsState.fetchRows === 'function') {
+            warehouseRowsState.fetchRows();
+        }
+    }, [warehouseRowsState]);
+
+    useEffect(() => {
+        const handleVisibility = () => {
+            if (document.visibilityState === 'visible') {
+                triggerRefresh();
+            }
+        };
+        window.addEventListener('focus', triggerRefresh);
+        window.addEventListener('warehouse:updated', triggerRefresh);
+        window.addEventListener('lab:updated', triggerRefresh);
+        document.addEventListener('visibilitychange', handleVisibility);
+        return () => {
+            window.removeEventListener('focus', triggerRefresh);
+            window.removeEventListener('warehouse:updated', triggerRefresh);
+            window.removeEventListener('lab:updated', triggerRefresh);
+            document.removeEventListener('visibilitychange', handleVisibility);
+        };
+    }, [triggerRefresh]);
 
     // ===== Khối thông tin Header / Metadata của sheet (tên file gốc, người nhập, tổng bản ghi...) =====
     const { header: sheetHeader, loading: sheetHeaderLoading, error: sheetHeaderError } = useSheetHeader(source);
-    // Trạng thái thu gọn được nhớ lại giữa các lần mở trang
     const [headerCollapsed, setHeaderCollapsed] = useState(
         () => localStorage.getItem('warehouse_sheet_header_collapsed') === '1'
     );
@@ -87,8 +102,6 @@ export default function WarehouseExcelViewer() {
 
     return (
         <div className="mx-auto max-w-7xl px-4 py-8">
-            {/* Header thông tin kho + ô Tìm kiếm + badge số bản ghi + Dropdown chọn Sheet.
-                Không còn nút chỉnh sửa (Xoá sheet / Sheet mới) — đã tách sang Edit Warehouse. */}
             <WarehouseToolbar
                 activeSource={activeSource}
                 loading={loading}
@@ -102,7 +115,6 @@ export default function WarehouseExcelViewer() {
                 actionMsg={null}
             />
 
-            {/* Khối thông tin Header / Metadata của sheet (có thể thu gọn) */}
             <SheetHeaderCard
                 header={sheetHeader}
                 loading={sheetHeaderLoading}
@@ -111,7 +123,6 @@ export default function WarehouseExcelViewer() {
                 onToggleCollapse={toggleHeaderCollapsed}
             />
 
-            {/* Bảng dữ liệu CHỈ XEM (Read-only Data Table) */}
             <WarehouseRowsTable
                 allColumns={allColumns}
                 labelFor={labelFor}
@@ -131,7 +142,6 @@ export default function WarehouseExcelViewer() {
                 onClearFilter={clearColumnFilter}
             />
 
-            {/* Footer phân trang */}
             <WarehousePagination
                 page={page}
                 totalPages={totalPages}
@@ -141,7 +151,6 @@ export default function WarehouseExcelViewer() {
                 onPageChange={setPage}
             />
 
-            {/* Modal lịch sử chỉnh sửa của bản ghi */}
             {historyTarget && (
                 <AuditHistoryModal
                     tableName={historyTarget.table}

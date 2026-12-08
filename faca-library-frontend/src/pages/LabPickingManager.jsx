@@ -9,30 +9,51 @@ import {
   message,
   Space,
   Descriptions,
+  AutoComplete,
 } from 'antd';
 import {
   CheckCircleOutlined,
   EyeOutlined,
   ReloadOutlined,
   CloseCircleOutlined,
+  SendOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import { fetchLabModelConfigOptions } from '../services/labService';
 
 const { Option } = Select;
 
 const STATUS_META = {
   PENDING: { label: 'Chờ nhặt', color: 'gold' },
-  CONFIRMED: { label: 'Đã xác nhận', color: 'blue' },
+  IN_PROGRESS: { label: 'Đang nhặt / Đã xác nhận', color: 'blue' },
+  DELIVERED: { label: 'Đã bàn giao Lab', color: 'cyan' },
   COMPLETED: { label: 'Hoàn tất', color: 'green' },
   CANCELLED: { label: 'Đã hủy', color: 'default' },
 };
+
+const SAMPLE_TYPE_OPTIONS = [
+  { value: 'Module', label: 'Module' },
+  { value: 'Cube', label: 'Cube' },
+  { value: 'Filter', label: 'Filter' },
+];
+
+const filterOptionByText = (input, option) =>
+  String(option?.value ?? option?.label ?? '')
+    .toLowerCase()
+    .includes(String(input || '').trim().toLowerCase());
 
 export const LabPickingManager = () => {
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [statusFilter, setStatusFilter] = useState('PENDING');
+  const [sampleTypeFilter, setSampleTypeFilter] = useState('');
+  const [modelFilter, setModelFilter] = useState('');
+  const [configFilter, setConfigFilter] = useState('');
+  const [models, setModels] = useState([]);
+  const [configs, setConfigs] = useState([]);
+
   const [pagination, setPagination] = useState({
     current: 1,
     pageSize: 20,
@@ -46,65 +67,113 @@ export const LabPickingManager = () => {
 
   const navigate = useNavigate();
 
-  const getAuthHeaders = () => {
+  const getAuthHeaders = useCallback(() => {
     const token = localStorage.getItem('token');
     return token ? { Authorization: `Bearer ${token}` } : {};
-  };
+  }, []);
 
-  const fetchRequests = useCallback(async (pageNum = 1, pageSize = 20, status = 'PENDING') => {
-    setLoading(true);
-    try {
-      const res = await axios.get('/api/warehouse/picking-requests', {
-        params: {
-          status: status || 'PENDING',
-          page: pageNum,
-          limit: pageSize,
-        },
-        headers: getAuthHeaders(),
+  // Lấy danh sách Model / Config gợi ý từ DB khi component mount
+  useEffect(() => {
+    const controller = new AbortController();
+    let cancelled = false;
+
+    fetchLabModelConfigOptions()
+      .then((res) => {
+        if (cancelled) return;
+        const data = res && res.success ? res : {};
+        setModels(Array.isArray(data.models) ? data.models : []);
+        setConfigs(Array.isArray(data.configs) ? data.configs : []);
+      })
+      .catch((err) => {
+        if (cancelled || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
+          return;
+        }
+        console.warn('Không tải được danh sách Model/Config Lab:', err.message);
       });
 
-      if (res.data?.success) {
-        const rows = Array.isArray(res.data.data) ? res.data.data : [];
-        setRequests(
-          rows.map((r, idx) => ({
-            ...r,
-            id: r.id ?? r.PickingRequestID ?? idx + 1,
-          }))
-        );
-        setPagination({
-          current: res.data.pagination?.currentPage || pageNum,
-          pageSize: res.data.pagination?.limit || pageSize,
-          total: res.data.pagination?.totalRows ?? rows.length,
-        });
-      }
-    } catch (err) {
-      console.error('Lỗi tải danh sách yêu cầu nhặt hàng:', err.message);
-      message.error('Không thể tải danh sách yêu cầu Yêu cầu cấp liệu');
-    } finally {
-      setLoading(false);
-    }
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, []);
+
+  const fetchRequests = useCallback(
+    async (pageNum = 1, pageSize = 20, status = 'PENDING') => {
+      setLoading(true);
+      try {
+        const res = await axios.get('/api/warehouse/picking-requests', {
+          params: {
+            status: status || 'PENDING',
+            sampleType: sampleTypeFilter || undefined,
+            model: modelFilter.trim() || undefined,
+            config: configFilter.trim() || undefined,
+            page: pageNum,
+            limit: pageSize,
+          },
+          headers: getAuthHeaders(),
+        });
+
+        if (res.data?.success) {
+          const rows = Array.isArray(res.data.data) ? res.data.data : [];
+          setRequests(
+            rows.map((r, idx) => ({
+              ...r,
+              id: r.id ?? r.PickingRequestID ?? idx + 1,
+            }))
+          );
+          setPagination({
+            current: res.data.pagination?.currentPage || pageNum,
+            pageSize: res.data.pagination?.limit || pageSize,
+            total: res.data.pagination?.totalRows ?? rows.length,
+          });
+        }
+      } catch (err) {
+        console.error('Lỗi tải danh sách yêu cầu nhặt mẫu:', err.message);
+        message.error('Không thể tải danh sách yêu cầu nhặt mẫu Lab');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [getAuthHeaders, sampleTypeFilter, modelFilter, configFilter]
+  );
 
   useEffect(() => {
     fetchRequests(1, pagination.pageSize, statusFilter);
-  }, [statusFilter, fetchRequests]);
+  }, [statusFilter, fetchRequests, pagination.pageSize]);
 
-  const openPickModal = (record) => {
-    const reqLines = Array.isArray(record.Lines) ? record.Lines : [];
+  const openPickModal = async (record) => {
+    const reqId = record.id ?? record.PickingRequestID;
+    let detail = record;
+
+    try {
+      const res = await axios.get(`/api/warehouse/picking-requests/${reqId}`, {
+        headers: getAuthHeaders(),
+      });
+      if (res.data?.success && res.data.data) {
+        detail = { ...record, ...res.data.data };
+      }
+    } catch (err) {
+      console.warn(
+        'Không tải được chi tiết phiếu yêu cầu, dùng dữ liệu danh sách:',
+        err.message
+      );
+    }
+
+    const reqLines = Array.isArray(detail.Lines) ? detail.Lines : [];
     const initialMap = {};
     let sumQty = 0;
 
     reqLines.forEach((line, idx) => {
       const key = line.id ?? line.PickingLineID ?? idx;
-      const defaultQty = Number(line.Quantity || 0);
+      const defaultQty = Number(line.Quantity ?? 1);
       initialMap[key] = defaultQty;
       sumQty += defaultQty;
     });
 
     const fallbackTotal =
-      reqLines.length > 0 ? sumQty : Number(record.quantity ?? record.Quantity ?? 0);
+      reqLines.length > 0 ? sumQty : Number(detail.quantity ?? detail.Quantity ?? 1);
 
-    setSelectedRequest(record);
+    setSelectedRequest(detail);
     setLineConfirmQty(initialMap);
     setTotalConfirmQty(fallbackTotal);
     setModalOpen(true);
@@ -135,20 +204,30 @@ export const LabPickingManager = () => {
       const reqLines = Array.isArray(selectedRequest.Lines) ? selectedRequest.Lines : [];
       const lineDetails = reqLines.map((line, idx) => {
         const key = line.id ?? line.PickingLineID ?? idx;
+        const modelVal = line.ModelName ?? line.Model ?? line.modelName ?? null;
+        const sampleTypeVal = line.SampleType ?? line.Sample_Type ?? null;
+        const vcmVal = line.VCM_ID ?? line.vcmId ?? line.vcm_id ?? null;
+
         return {
           PickingLineID: line.id ?? line.PickingLineID ?? null,
-          MaterialID: line.MaterialID,
+          MaterialID: line.MaterialID ?? null,
           BuildID: line.BuildID ?? null,
+          Sample_Type: sampleTypeVal,
+          SampleType: sampleTypeVal,
+          Model: modelVal,
+          ModelName: modelVal,
           Barcode: line.Barcode ?? null,
+          VCM_ID: vcmVal,
+          Config: line.Config ?? null,
           LotCode: line.LotCode ?? null,
-          ConfirmedQty: Number(lineConfirmQty[key] ?? line.Quantity ?? 0),
+          ConfirmedQty: Number(lineConfirmQty[key] ?? line.Quantity ?? 1),
         };
       });
 
       const res = await axios.put(
         `/api/warehouse/picking-request/${reqId}`,
         {
-          status: 'CONFIRMED',
+          status: 'IN_PROGRESS',
           confirmedQty: qtyToConfirm,
           Lines: lineDetails,
         },
@@ -168,6 +247,34 @@ export const LabPickingManager = () => {
     } catch (err) {
       const msg = err.response?.data?.message || err.message || 'Lỗi xác nhận nhặt hàng';
       message.error(msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDeliverToLab = async (record) => {
+    const reqId = record.id ?? record.PickingRequestID;
+    setSubmitting(true);
+    try {
+      const res = await axios.post(
+        `/api/warehouse/picking-request/${reqId}/deliver`,
+        {},
+        { headers: getAuthHeaders() }
+      );
+      if (res.data?.success) {
+        message.success(
+          `Đã bàn giao mẫu phiếu ${record.refNo || record.RefNo || reqId} sang Lab-View`
+        );
+        setModalOpen(false);
+        setSelectedRequest(null);
+        fetchRequests(pagination.current, pagination.pageSize, statusFilter);
+      } else {
+        message.error(res.data?.message || 'Bàn giao mẫu sang Lab thất bại');
+      }
+    } catch (err) {
+      message.error(
+        err.response?.data?.message || err.message || 'Lỗi bàn giao mẫu sang Lab'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -211,12 +318,6 @@ export const LabPickingManager = () => {
       render: (val, row) => val || row.SampleType || '-',
     },
     {
-      title: 'BuildID',
-      dataIndex: 'buildId',
-      key: 'buildId',
-      render: (val, row) => val ?? row.BuildID ?? '-',
-    },
-    {
       title: 'SL yêu cầu',
       dataIndex: 'quantity',
       key: 'quantity',
@@ -257,6 +358,8 @@ export const LabPickingManager = () => {
       render: (_, record) => {
         const st = String(record.status || record.Status || 'PENDING').toUpperCase();
         const isPending = st === 'PENDING';
+        const isInProgress = st === 'IN_PROGRESS';
+
         return (
           <Space>
             <Button
@@ -266,6 +369,19 @@ export const LabPickingManager = () => {
             >
               {isPending ? 'Nhặt & xác nhận' : 'Xem chi tiết'}
             </Button>
+
+            {isInProgress && (
+              <Button
+                size="small"
+                type="primary"
+                icon={<SendOutlined />}
+                disabled={submitting}
+                onClick={() => handleDeliverToLab(record)}
+              >
+                Bàn giao Lab
+              </Button>
+            )}
+
             {isPending && (
               <Button
                 size="small"
@@ -285,63 +401,60 @@ export const LabPickingManager = () => {
 
   const lineColumns = [
     {
-      title: 'Vật liệu',
-      dataIndex: 'MaterialName',
-      key: 'MaterialName',
-      render: (val, row) => val || `ID: ${row.MaterialID}`,
+      title: 'Loại mẫu',
+      dataIndex: 'SampleType',
+      key: 'SampleType',
+      render: (val, row) => val || row.Sample_Type || '-',
     },
     {
       title: 'Model',
       dataIndex: 'ModelName',
       key: 'ModelName',
-      render: (val) => val || '-',
-    },
-    {
-      title: 'Loại mẫu',
-      dataIndex: 'SampleType',
-      key: 'SampleType',
-      render: (val) => val || '-',
+      render: (val, row) => val || row.Model || row.modelName || '-',
     },
     {
       title: 'Barcode',
       dataIndex: 'Barcode',
       key: 'Barcode',
-      render: (val) => val || '-',
+      render: (val, row) => val || row.barcode || '-',
+    },
+    {
+      title: 'VCM_ID',
+      dataIndex: 'VCM_ID',
+      key: 'VCM_ID',
+      render: (val, row) => val || row.vcmId || row.vcm_id || '-',
     },
     {
       title: 'Config',
       dataIndex: 'Config',
       key: 'Config',
-      render: (val) => val || '-',
-    },
-    {
-      title: 'BuildID',
-      dataIndex: 'BuildID',
-      key: 'BuildID',
-      render: (val) => val ?? '-',
+      render: (val, row) => val || row.config || '-',
     },
     {
       title: 'SL yêu cầu',
       dataIndex: 'Quantity',
       key: 'Quantity',
       align: 'right',
+      render: (val) => Number(val ?? 1),
     },
     {
       title: 'SL thực nhặt',
       key: 'confirmInput',
       align: 'right',
       render: (_, row, idx) => {
-        const st = String(selectedRequest?.status || selectedRequest?.Status || '').toUpperCase();
+        const st = String(
+          selectedRequest?.status || selectedRequest?.Status || ''
+        ).toUpperCase();
         const key = row.id ?? row.PickingLineID ?? idx;
         if (st !== 'PENDING') {
-          return Number(row.ConfirmedQty ?? row.Quantity ?? 0);
+          return Number(row.ConfirmedQty ?? row.Quantity ?? 1);
         }
         return (
           <InputNumber
             min={0}
             max={Number(row.Quantity || 999999)}
             step={1}
-            value={lineConfirmQty[key] ?? Number(row.Quantity || 0)}
+            value={lineConfirmQty[key] ?? Number(row.Quantity ?? 1)}
             onChange={(val) => handleLineQtyChange(key, val)}
           />
         );
@@ -349,8 +462,11 @@ export const LabPickingManager = () => {
     },
   ];
 
-  const isSelectedPending =
-    String(selectedRequest?.status || selectedRequest?.Status || '').toUpperCase() === 'PENDING';
+  const selectedStatus = String(
+    selectedRequest?.status || selectedRequest?.Status || ''
+  ).toUpperCase();
+  const isSelectedPending = selectedStatus === 'PENDING';
+  const isSelectedInProgress = selectedStatus === 'IN_PROGRESS';
 
   return (
     <div style={{ padding: 20 }}>
@@ -367,22 +483,52 @@ export const LabPickingManager = () => {
         <div>
           <h2 style={{ margin: 0 }}>Quản lý nhặt mẫu &amp; cấp hàng Lab</h2>
           <span style={{ color: '#666', fontSize: 13 }}>
-            Tiếp nhận yêu cầu PENDING, đối chiếu mẫu/barcode và xác nhận trừ tồn kho
+            Tiếp nhận yêu cầu PENDING, đối chiếu mẫu/barcode và bàn giao sang Lab-View (không trừ tồn kho lô)
           </span>
         </div>
 
         <Space wrap>
           <Select
-            style={{ width: 190 }}
+            style={{ width: 210 }}
             value={statusFilter}
             onChange={(val) => setStatusFilter(val)}
           >
             <Option value="PENDING">Chờ nhặt (PENDING)</Option>
-            <Option value="CONFIRMED">Đã xác nhận (CONFIRMED)</Option>
+            <Option value="IN_PROGRESS">Đang nhặt / Đã xác nhận</Option>
+            <Option value="DELIVERED">Đã bàn giao Lab (DELIVERED)</Option>
             <Option value="COMPLETED">Hoàn tất (COMPLETED)</Option>
             <Option value="CANCELLED">Đã hủy (CANCELLED)</Option>
             <Option value="all">Tất cả trạng thái</Option>
           </Select>
+
+          <Select
+            allowClear
+            style={{ width: 135 }}
+            placeholder="Loại mẫu"
+            value={sampleTypeFilter || undefined}
+            options={SAMPLE_TYPE_OPTIONS}
+            onChange={(val) => setSampleTypeFilter(val || '')}
+          />
+
+          <AutoComplete
+            allowClear
+            style={{ width: 165 }}
+            placeholder="Lọc Model"
+            value={modelFilter || undefined}
+            options={models.map((m) => ({ value: m, label: m }))}
+            filterOption={filterOptionByText}
+            onChange={(val) => setModelFilter(val || '')}
+          />
+
+          <AutoComplete
+            allowClear
+            style={{ width: 150 }}
+            placeholder="Lọc Config"
+            value={configFilter || undefined}
+            options={configs.map((c) => ({ value: c, label: c }))}
+            filterOption={filterOptionByText}
+            onChange={(val) => setConfigFilter(val || '')}
+          />
 
           <Button
             icon={<ReloadOutlined />}
@@ -390,6 +536,10 @@ export const LabPickingManager = () => {
             loading={loading}
           >
             Làm mới
+          </Button>
+
+          <Button onClick={() => navigate('/lab-view')}>
+            Mở Lab-View
           </Button>
 
           <Button type="primary" onClick={() => navigate('/picking-request')}>
@@ -448,21 +598,42 @@ export const LabPickingManager = () => {
                   loading={submitting}
                   onClick={handleConfirmPick}
                 >
-                  Xác nhận nhặt &amp; Yêu cầu cấp liệu
+                  Xác nhận nhặt mẫu
                 </Button>,
               ]
-            : [
-                <Button
-                  key="close"
-                  type="primary"
-                  onClick={() => {
-                    setModalOpen(false);
-                    setSelectedRequest(null);
-                  }}
-                >
-                  Đóng
-                </Button>,
-              ]
+            : isSelectedInProgress
+              ? [
+                  <Button
+                    key="close"
+                    onClick={() => {
+                      setModalOpen(false);
+                      setSelectedRequest(null);
+                    }}
+                  >
+                    Đóng
+                  </Button>,
+                  <Button
+                    key="deliver"
+                    type="primary"
+                    icon={<SendOutlined />}
+                    loading={submitting}
+                    onClick={() => handleDeliverToLab(selectedRequest)}
+                  >
+                    Bàn giao mẫu sang Lab
+                  </Button>,
+                ]
+              : [
+                  <Button
+                    key="close"
+                    type="primary"
+                    onClick={() => {
+                      setModalOpen(false);
+                      setSelectedRequest(null);
+                    }}
+                  >
+                    Đóng
+                  </Button>,
+                ]
         }
       >
         {selectedRequest && (
@@ -482,7 +653,7 @@ export const LabPickingManager = () => {
               {isSelectedPending && (
                 <Descriptions.Item label="Tổng SL xác nhận" span={2}>
                   <InputNumber
-                    min={0.0001}
+                    min={1}
                     step={1}
                     value={totalConfirmQty}
                     onChange={(val) => setTotalConfirmQty(Number(val ?? 0))}

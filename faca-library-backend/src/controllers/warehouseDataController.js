@@ -310,10 +310,86 @@ const getBuildsPaginated = async (req, res) => {
   }
 };
 
+/**
+ * GET /api/warehouse/lab-options
+ * Lấy danh sách Model và Config độc nhất từ DB để gợi ý ô nhập Lab (Model, Config).
+ * Gộp từ:
+ *  - models: dbo.issues(Model), dbo.PickingRequestLines(ModelName), dbo.Projects(ProjectCode)
+ *  - configs: dbo.issues(Config), dbo.PickingRequestLines(Config), dbo.Materials(Config)
+ * Kiểm tra tồn tại bảng/cột trước khi truy vấn để tránh lỗi nếu bảng chưa được tạo.
+ */
+const getLabModelConfigOptions = async (req, res) => {
+  try {
+    const pool = await getPool();
+
+    const tableColumnExists = async (table, column) => {
+      const checkSql = `
+        SELECT COUNT(*) AS Cnt
+        FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = @Table AND COLUMN_NAME = @Column
+      `;
+      const checkRes = await pool.request()
+        .input('Table', sql.VarChar(128), table)
+        .input('Column', sql.VarChar(128), column)
+        .query(checkSql);
+      return (checkRes.recordset?.[0]?.Cnt || 0) > 0;
+    };
+
+    // ---------- Models ----------
+    const modelParts = [];
+    if (await tableColumnExists('issues', 'Model')) {
+      modelParts.push(`SELECT LTRIM(RTRIM(Model)) AS val FROM dbo.issues WHERE Model IS NOT NULL AND LTRIM(RTRIM(Model)) <> ''`);
+    }
+    if (await tableColumnExists('PickingRequestLines', 'ModelName')) {
+      modelParts.push(`SELECT LTRIM(RTRIM(ModelName)) AS val FROM dbo.PickingRequestLines WHERE ModelName IS NOT NULL AND LTRIM(RTRIM(ModelName)) <> ''`);
+    }
+    if (await tableColumnExists('Projects', 'ProjectCode')) {
+      modelParts.push(`SELECT LTRIM(RTRIM(ProjectCode)) AS val FROM dbo.Projects WHERE ProjectCode IS NOT NULL AND LTRIM(RTRIM(ProjectCode)) <> ''`);
+    }
+
+    // ---------- Configs ----------
+    const configParts = [];
+    if (await tableColumnExists('issues', 'Config')) {
+      configParts.push(`SELECT LTRIM(RTRIM(Config)) AS val FROM dbo.issues WHERE Config IS NOT NULL AND LTRIM(RTRIM(Config)) <> ''`);
+    }
+    if (await tableColumnExists('PickingRequestLines', 'Config')) {
+      configParts.push(`SELECT LTRIM(RTRIM(Config)) AS val FROM dbo.PickingRequestLines WHERE Config IS NOT NULL AND LTRIM(RTRIM(Config)) <> ''`);
+    }
+    if (await tableColumnExists('Materials', 'Config')) {
+      configParts.push(`SELECT LTRIM(RTRIM(Config)) AS val FROM dbo.Materials WHERE Config IS NOT NULL AND LTRIM(RTRIM(Config)) <> ''`);
+    }
+
+    const modelsSql = modelParts.length > 0
+      ? `SELECT DISTINCT val FROM (${modelParts.join(' UNION ALL ')}) AS t WHERE val IS NOT NULL AND val <> '' ORDER BY val`
+      : `SELECT CAST(NULL AS NVARCHAR(255)) AS val WHERE 1 = 0`;
+
+    const configsSql = configParts.length > 0
+      ? `SELECT DISTINCT val FROM (${configParts.join(' UNION ALL ')}) AS t WHERE val IS NOT NULL AND val <> '' ORDER BY val`
+      : `SELECT CAST(NULL AS NVARCHAR(255)) AS val WHERE 1 = 0`;
+
+    const [modelsRes, configsRes] = await Promise.all([
+      pool.request().query(modelsSql),
+      pool.request().query(configsSql),
+    ]);
+
+    const models = (modelsRes.recordset || []).map((r) => r.val).filter(Boolean);
+    const configs = (configsRes.recordset || []).map((r) => r.val).filter(Boolean);
+
+    return res.json({ success: true, models, configs });
+  } catch (error) {
+    console.error('Error fetching lab model/config options:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Không tải được danh sách Model/Config Lab: ' + error.message,
+    });
+  }
+};
+
 module.exports = {
   getMaterials,
   getInventoryLotsPaginated,
   getProjectsPaginated,
   getVendorsPaginated,
   getBuildsPaginated,
+  getLabModelConfigOptions,
 };
