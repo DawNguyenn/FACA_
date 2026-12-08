@@ -120,6 +120,24 @@ export const fetchSheetMeta = (source) =>
 export const updateSheetMeta = (source, meta) =>
     sendJSON('put', `/warehouse/sources/${encodeURIComponent(source)}/meta`, meta);
 
+/**
+ * GET /warehouse/projects — danh sách dự án (dùng cho Tab/Sheet lựa chọn Inventory Lots).
+ * @param {{page?: number, limit?: number, search?: string}} opts
+ * @returns {Promise<{data: Array<{ProjectID, ProjectCode, ProjectName}>, pagination}>}
+ */
+export const getProjectsPaginated = ({
+    page = 1,
+    limit = 100,
+    search = '',
+} = {}) => {
+    const params = new URLSearchParams({
+        page: String(page),
+        limit: String(limit),
+    });
+    if (search) params.set('search', search);
+    return getJSON(`/warehouse/projects?${params.toString()}`);
+};
+
 export default {
     fetchWarehouseSources,
     fetchWarehouseRows,

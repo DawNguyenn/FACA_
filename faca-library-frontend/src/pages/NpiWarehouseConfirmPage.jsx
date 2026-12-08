@@ -182,6 +182,19 @@ export const NpiWarehouseConfirmPage = () => {
       setConfirmModal(false);
       setSelectedRequest(null);
       await loadData();
+
+      // Phát sự kiện đồng bộ cross-component và cross-tab để Warehouse View tự refresh
+      try {
+        const syncDetail = { requestId, docNo: selectedRequest?.DocNo };
+        window.dispatchEvent(new CustomEvent('facts:warehouse-updated', { detail: syncDetail }));
+        if (typeof BroadcastChannel !== 'undefined') {
+          const bc = new BroadcastChannel('facts_warehouse_sync');
+          bc.postMessage(syncDetail);
+          bc.close();
+        }
+      } catch (ev) {
+        console.warn('[NpiWarehouseConfirm] Gửi sự kiện đồng bộ kho thất bại:', ev.message);
+      }
     } catch (err) {
       message.error(
         `Xác nhận xuất kho thất bại: ${err.response?.data?.message || err.message}`

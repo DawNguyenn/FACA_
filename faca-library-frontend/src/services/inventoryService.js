@@ -71,6 +71,7 @@ export const getPaginatedInventory = async (params = {}) => {
 
 /** R&D Sample Inventory APIs - Khác với inventory import cũ */
 /** Lấy danh sách lô tồn kho có phân trang và filter theo Project/Build/Material/Lot */
+/** Tham số bổ sung: sortBy, sortDir để sắp xếp server-side */
 export const getPaginatedInventoryRnD = async ({
     page = 1,
     limit = 50,
@@ -79,9 +80,21 @@ export const getPaginatedInventoryRnD = async ({
     build,
     material,
     lotCode,
+    sortBy,
+    sortDir,
 } = {}) => {
     const { data } = await apiClient.get('/warehouse/inventory-lots', {
-        params: { page, limit, search, project, build, material, lotCode },
+        params: {
+            page,
+            limit,
+            search,
+            project,
+            build,
+            material,
+            lotCode,
+            sortBy,
+            sortDir,
+        },
     });
     return data;
 };

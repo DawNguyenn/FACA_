@@ -581,8 +581,33 @@ exports.warehouseConfirmRequest = async (req, res) => {
 
       finalLinesSnapshot.push({ ...line, LotID: lotId, IQC_Result: iqcResult, Quantity: qtyToIssue });
 
-      if (line.MaterialID) {
-        const materialId = Number(line.MaterialID);
+      // Resolve MaterialID nếu dòng NPI thiếu MaterialID (tra cứu từ dbo.Materials theo LG_PartNo / MaterialDescription)
+      let materialId = line.MaterialID ? Number(line.MaterialID) : null;
+      if (!materialId && (line.LG_PartNo || line.MaterialDescription)) {
+        try {
+          const matReq = new sql.Request(tx)
+            .input('LGPartNo', sql.VarChar(100), line.LG_PartNo || null)
+            .input('MaterialDesc', sql.NVarChar(255), line.MaterialDescription || null);
+          const matRes = await matReq.query(`
+            SELECT TOP 1 MaterialID
+            FROM dbo.Materials
+            WHERE (@LGPartNo IS NOT NULL AND LG_PartNo = @LGPartNo)
+               OR (@MaterialDesc IS NOT NULL AND MaterialDescription = @MaterialDesc)
+            ORDER BY MaterialID ASC
+          `);
+          if (matRes.recordset && matRes.recordset.length > 0) {
+            materialId = Number(matRes.recordset[0].MaterialID);
+            await new sql.Request(tx)
+              .input('LineID', sql.Int, line.LineID)
+              .input('MaterialID', sql.Int, materialId)
+              .query(`UPDATE dbo.NPI_MaterialRequestLines SET MaterialID = @MaterialID WHERE LineID = @LineID;`);
+          }
+        } catch (_) {
+          // Bỏ qua lỗi tra cứu MaterialID, tiếp tục xử lý nếu có thể
+        }
+      }
+
+      if (materialId) {
         let lotRow = null;
         let matchedLotId = null;
 
@@ -629,11 +654,7 @@ exports.warehouseConfirmRequest = async (req, res) => {
             .query(`UPDATE dbo.NPI_MaterialRequestLines SET LotID = @LotID WHERE LineID = @LineID;`);
         }
 
-        await new sql.Request(tx)
-          .input('InventoryLotID', sql.Int, lotRow.InventoryLotID)
-          .input('Qty', sql.Decimal(18, 4), qtyToIssue)
-          .query(`\n            UPDATE dbo.InventoryLots\n            SET StockQty = StockQty - @Qty\n            WHERE LotRecordId = @InventoryLotID AND StockQty >= @Qty;\n          `);
-
+        // Trừ tồn kho trên dbo.InventoryLots (CHỈ 1 lần — đã fix bug trùng lặp)
         await new sql.Request(tx)
           .input('InventoryLotID', sql.Int, lotRow.InventoryLotID)
           .input('Qty', sql.Decimal(18, 4), qtyToIssue)
@@ -643,15 +664,42 @@ exports.warehouseConfirmRequest = async (req, res) => {
             WHERE LotRecordId = @InventoryLotID AND StockQty >= @Qty;
           `);
 
+        // Ghi log giao dịch xuất kho vào dbo.InventoryTransactions (chuẩn hóa: OUTBOUND, Quantity DECIMAL, ReferenceNo = DocNo)
         await new sql.Request(tx)
           .input('InventoryLotID', sql.Int, lotRow.InventoryLotID)
-          .input('TransactionType', sql.VarChar(20), 'ADJUSTMENT')
-          .input('Quantity', sql.Int, Math.max(1, Math.round(qtyToIssue)))
+          .input('TransactionType', sql.VarChar(20), 'OUTBOUND')
+          .input('TransactionDate', sql.Date, new Date().toISOString().slice(0, 10))
+          .input('Quantity', sql.Decimal(18, 4), qtyToIssue)
           .input('EmployeeID', sql.Int, Number(actor.userId))
+          .input('Note', sql.NVarChar(500), 'Xuất kho NPI phiếu ' + header.DocNo)
+          .input('ReferenceNo', sql.NVarChar(60), String(header.DocNo || '').slice(0, 60))
+          .input('LotCode', sql.NVarChar(50), String(lotId || matchedLotId || '').slice(0, 50))
+          .input('MaterialID', sql.Int, materialId)
+          .input('BuildID', sql.Int, null)
+          .input('CreatedBy', sql.Int, Number(actor.userId))
           .query(`
-            INSERT INTO dbo.InventoryTransactions (InventoryLotID, TransactionType, Quantity, EmployeeID, CreatedAt)
-            VALUES (@InventoryLotID, @TransactionType, @Quantity, @EmployeeID, GETDATE());
+            INSERT INTO dbo.InventoryTransactions (
+              InventoryLotID, TransactionType, TransactionDate, Quantity, EmployeeID,
+              Note, ReferenceNo, LotCode, MaterialID, BuildID, CreatedBy
+            )
+            VALUES (
+              @InventoryLotID, @TransactionType, @TransactionDate, @Quantity, @EmployeeID,
+              @Note, @ReferenceNo, @LotCode, @MaterialID, @BuildID, @CreatedBy
+            );
           `);
+
+        // Đồng bộ xuất kho sang bảng dbo.Staging_* (trong cùng transaction)
+        try {
+          const syncResult = await syncNpiOutboundToStaging(
+            pool, tx, line, qtyToIssue, lotId || matchedLotId || null, actor.name, Number(actor.userId), String(header.DocNo || '')
+          );
+          if (!syncResult.synced) {
+            console.warn('[NPI Warehouse Confirm] Staging sync skipped for line STT ' + line.STT + ': ' + syncResult.reason);
+          }
+        } catch (syncErr) {
+          console.warn('[NPI Warehouse Confirm] Staging sync error for line STT ' + line.STT + ':', syncErr.message);
+          // Không rollback toàn bộ giao dịch do lỗi sync staging — chỉ log cảnh báo
+        }
       }
     }
 

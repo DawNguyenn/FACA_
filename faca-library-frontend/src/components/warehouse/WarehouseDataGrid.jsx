@@ -232,6 +232,41 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
 
     useEffect(() => { loadData(); }, [loadData]);
 
+    // ===== Lắng nghe sự kiện đồng bộ kho từ NPI Warehouse Confirm (cross-tab / cross-component) =====
+    const loadDataRef = useRef(loadData);
+    useEffect(() => { loadDataRef.current = loadData; }, [loadData]);
+
+    const handleWarehouseSync = useCallback(() => {
+      loadDataRef.current?.();
+    }, []);
+
+    useEffect(() => {
+      window.addEventListener('facts:warehouse-updated', handleWarehouseSync);
+      return () => window.removeEventListener('facts:warehouse-updated', handleWarehouseSync);
+    }, [handleWarehouseSync]);
+
+    useEffect(() => {
+      let bc = null;
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('facts_warehouse_sync');
+        bc.addEventListener('message', handleWarehouseSync);
+      }
+      return () => { if (bc) bc.close(); };
+    }, [handleWarehouseSync]);
+
+    useEffect(() => {
+      const onVisibilityChange = () => {
+        if (document.visibilityState === 'visible') handleWarehouseSync();
+      };
+      const onFocus = () => handleWarehouseSync();
+      window.addEventListener('visibilitychange', onVisibilityChange);
+      window.addEventListener('focus', onFocus);
+      return () => {
+        window.removeEventListener('visibilitychange', onVisibilityChange);
+        window.removeEventListener('focus', onFocus);
+      };
+    }, [handleWarehouseSync]);
+
     // Rời sheet đang có thay đổi chưa lưu -> cảnh báo (chỉ cảnh báo khi rời trang)
     useEffect(() => {
         if (!dirty) return;
