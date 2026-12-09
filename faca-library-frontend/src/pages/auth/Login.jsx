@@ -6,6 +6,7 @@ import { login as loginRequest } from '../../services/authService';
 import LanguageSwitcher from '../../components/common/LanguageSwitcher';
 import PasswordInput from '../../components/common/PasswordInput';
 import { useToast } from '../../hooks/useToast';
+import { useAuth } from '../../hooks/useAuth';
 import i18n from '../../i18n';
 import '../../styles/Auth.css';
 
@@ -13,6 +14,7 @@ const Login = () => {
     const { t } = useTranslation();
     const navigate = useNavigate();
     const toast = useToast();
+    const { setAuthUser } = useAuth();
 
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
@@ -58,11 +60,9 @@ const Login = () => {
                 language: localStorage.getItem('app_language') || i18n.language || 'vi',
             });
             if (res.data.success) {
-                // Lưu cả token và user vào LocalStorage
+                // Lưu token và đồng bộ user vào AuthContext + LocalStorage
                 localStorage.setItem('token', res.data.token);
-                localStorage.setItem('user', JSON.stringify(res.data.user));
-                // Điều hướng MƯỢT qua React Router — KHÔNG reload toàn trang.
-                // Header tự gọi lại /auth/me khi mount nên không cần reload để nhận dữ liệu.
+                setAuthUser(res.data.user);
                 navigate('/', { replace: true });
                 toast.success('Đăng nhập thành công!');
             }

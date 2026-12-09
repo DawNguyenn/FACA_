@@ -1,21 +1,15 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Save, Loader, User, Pencil, Link, ShieldCheck, IdCard } from 'lucide-react';
-import { getMyProfile, updateMyProfile } from '../services/profileService';
+import { updateMyProfile } from '../services/profileService';
+import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
 import { LANGUAGES } from '../i18n';
 import i18n from '../i18n';
+import { ROLE_NAME } from '../services/authUtils';
 import '../styles/Profile.css';
 
 const EMPLOYEE_CODE_REGEX = /^[A-Z]{2}\d{4,6}$/;
-const FALLBACK_ROLE_NAMES = {
-    1: 'Admin',
-    2: 'Staff',
-    3: 'Engineer',
-    4: 'WareHouse',
-    5: 'QA',
-    6: 'User',
-};
 const EMPTY_FORM = {
     full_name: '',
     employee_code: '',
@@ -45,40 +39,30 @@ const isValidUrl = (str) => {
 const isValidEmployeeCode = (code) => !code || EMPLOYEE_CODE_REGEX.test(code.trim().toUpperCase());
 
 const pickRole = (u = {}) => {
-    const rawId = u.role_id ?? u.RoleId ?? u.roleId ?? u.RoleID ?? null;
+    const rawId = u.role_id ?? null;
     const id = rawId === null || rawId === undefined || rawId === '' ? null : Number(rawId);
     const roleId = Number.isNaN(id) ? null : id;
-    const name = u.role_name || u.RoleName || u.roleName || FALLBACK_ROLE_NAMES[roleId] || '';
-    return { id: roleId, name, description: u.role_description || u.RoleDescription || '' };
+    const name = u.role_name || ROLE_NAME[roleId] || '';
+    return { id: roleId, name, description: '' };
 };
 
 const extractProfileData = (u = {}) => ({
-    full_name: u.full_name || u.fullName || u.FullName || '',
-    employee_code: u.employee_code || u.employeeCode || u.EmployeeCode || '',
-    department: u.department || u.Department || '',
-    avatar_url: u.avatar_url || u.AvatarUrl || u.avatarUrl || '',
-    language: u.language || u.Language || 'vi',
+    full_name: u.full_name || '',
+    employee_code: u.employee_code || '',
+    department: u.department || '',
+    avatar_url: u.avatar_url || '',
+    language: u.language || 'vi',
 });
-
-const syncCachedUser = (patch) => {
-    try {
-        const cached = localStorage.getItem('user');
-        if (cached) {
-            localStorage.setItem('user', JSON.stringify({ ...JSON.parse(cached), ...patch }));
-        }
-    } catch {
-        // Ignore invalid JSON in localStorage
-    }
-};
 
 const ProfilePage = () => {
     const { t } = useTranslation();
     const toast = useToast();
+    const { user: authUser, loading: authLoading, setAuthUser } = useAuth();
     const [isEditing, setIsEditing] = useState(false);
-    const [formData, setFormData] = useState(EMPTY_FORM);
-    const [original, setOriginal] = useState(EMPTY_FORM);
-    const [userRole, setUserRole] = useState({ id: null, name: '', description: '' });
-    const [loading, setLoading] = useState(true);
+    const [formData, setFormData] = useState(() => (authUser ? extractProfileData(authUser) : EMPTY_FORM));
+    const [original, setOriginal] = useState(() => (authUser ? extractProfileData(authUser) : EMPTY_FORM));
+    const [userRole, setUserRole] = useState(() => (authUser ? pickRole(authUser) : { id: null, name: '', description: '' }));
+    const loading = authLoading && !authUser;
     const [saving, setSaving] = useState(false);
 
     const previewUrl = useMemo(
@@ -86,36 +70,15 @@ const ProfilePage = () => {
         [formData.avatar_url],
     );
 
-    const applyUserState = (user, setOrig = false) => {
-        const data = extractProfileData(user);
-        setFormData(data);
-        if (setOrig) setOriginal(data);
-        setUserRole(pickRole(user));
-        applyLanguage(data.language);
-        return data;
-    };
-
     useEffect(() => {
-        const loadProfile = async () => {
-            try {
-                applyUserState(await getMyProfile(), true);
-            } catch {
-                const cached = localStorage.getItem('user');
-                if (cached) {
-                    try {
-                        applyUserState(JSON.parse(cached), false);
-                    } catch {
-        // Ignore invalid JSON in localStorage
-    }
-                }
-                toast.error(t('profile.loadFailed') || 'Không thể tải thông tin.');
-            } finally {
-                setLoading(false);
-            }
-        };
-        loadProfile();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+        if (!authUser || isEditing) return;
+        const data = extractProfileData(authUser);
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setFormData(data);
+        setOriginal(data);
+        setUserRole(pickRole(authUser));
+        applyLanguage(data.language);
+    }, [authUser, isEditing]);
 
     const handleCancel = () => {
         setFormData({ ...original });
@@ -162,20 +125,17 @@ const ProfilePage = () => {
             };
             const updated = await updateMyProfile(payload);
             const merged = {
-                ...payload,
-                full_name: updated.full_name ?? updated.FullName ?? payload.full_name,
-                employee_code: updated.employee_code ?? updated.EmployeeCode ?? (trimmedEmpCode || ''),
-                department: updated.department ?? updated.Department ?? payload.department,
-                avatar_url: updated.avatar_url ?? updated.AvatarUrl ?? (payload.avatar_url || ''),
-                language: updated.language ?? updated.Language ?? payload.language,
+                full_name: updated.full_name ?? payload.full_name,
+                employee_code: updated.employee_code ?? (trimmedEmpCode || ''),
+                department: updated.department ?? payload.department,
+                avatar_url: updated.avatar_url ?? (payload.avatar_url || ''),
+                language: updated.language ?? payload.language,
             };
 
             setFormData(merged);
             setOriginal(merged);
-            syncCachedUser(merged);
-            // Đồng bộ Header và các thành phần khác đang lắng nghe user:updated
-            // để hiển thị đúng employee_code mới sau khi lưu (tránh mất khi F5).
-            window.dispatchEvent(new Event('user:updated'));
+            // Cập nhật trực tiếp vào AuthContext + localStorage (không cần gọi lại /auth/me)
+            setAuthUser({ ...(authUser || {}), ...merged });
 
             const nextRole = pickRole(updated);
             if (nextRole.name) setUserRole(nextRole);

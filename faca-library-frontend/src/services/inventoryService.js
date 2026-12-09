@@ -69,31 +69,80 @@ export const getPaginatedInventory = async (params = {}) => {
     return data;
 };
 
-/** R&D Sample Inventory APIs - Khác với inventory import cũ */
-/** Lấy danh sách lô tồn kho có phân trang và filter theo Project/Build/Material/Lot */
-/** Tham số bổ sung: sortBy, sortDir để sắp xếp server-side */
+/** R&D Sample Inventory APIs - Đọc từ Core View dbo.vw_Web_Inventory_WithOutbounds */
+/** Hỗ trợ phân trang server-side (page, pageSize), lọc và sắp xếp */
 export const getPaginatedInventoryRnD = async ({
     page = 1,
+    pageSize,
     limit = 50,
+    keyword,
     search,
+    projectId,
     project,
+    buildId,
+    buildCode,
     build,
+    itemCategory,
     material,
     lotCode,
     sortBy,
+    sortOrder,
     sortDir,
+    all,
 } = {}) => {
+    const resolvedSize = pageSize ?? limit;
+    const resolvedKeyword = keyword ?? search;
+    const resolvedOrder = sortOrder ?? sortDir;
     const { data } = await apiClient.get('/warehouse/inventory-lots', {
         params: {
             page,
-            limit,
-            search,
+            pageSize: resolvedSize,
+            limit: resolvedSize,
+            keyword: resolvedKeyword,
+            search: resolvedKeyword,
+            projectId,
             project,
-            build,
+            buildId,
+            buildCode: buildCode ?? build,
+            itemCategory,
             material,
             lotCode,
             sortBy,
-            sortDir,
+            sortOrder: resolvedOrder,
+            sortDir: resolvedOrder,
+            all,
+        },
+    });
+    return data;
+};
+
+/** Lấy danh sách Lab FA / LeftOver từ Core View dbo.vw_Web_Issues_Unified có phân trang server-side */
+export const getPaginatedIssues = async ({
+    page = 1,
+    pageSize = 50,
+    dataGroup,
+    projectId,
+    buildId,
+    buildCode,
+    status,
+    keyword,
+    sortBy,
+    sortOrder,
+    all,
+} = {}) => {
+    const { data } = await apiClient.get('/issues', {
+        params: {
+            page,
+            pageSize,
+            dataGroup,
+            projectId,
+            buildId,
+            buildCode,
+            status,
+            keyword,
+            sortBy,
+            sortOrder,
+            all,
         },
     });
     return data;

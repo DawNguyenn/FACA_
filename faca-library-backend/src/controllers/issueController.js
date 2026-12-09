@@ -1,27 +1,200 @@
 const { poolPromise, sql } = require('../config/db');
 const { toSqlDateOrNull, toDecimalOrNull } = require('../services/labSyncService');
+const { parsePagination, normalizeSortDir, buildPaginatedResponse } = require('../utils/pagination');
 
-// 1. LẤY DANH SÁCH & TÌM KIẾM ISSUES (Dành cho cả Staff, Admin và /lab-view)
+const ISSUE_SORT_MAP = {
+    IssueId: 'v.IssueId',
+    ReceivedDate: 'v.ReceivedDate',
+    Received_Date: 'v.ReceivedDate',
+    CreatedAt: 'v.CreatedAt',
+    created_at: 'v.CreatedAt',
+    Model: 'v.Model',
+    BuildCode: 'v.BuildCode',
+    Barcode: 'v.Barcode',
+    VcmId: 'v.VcmId',
+    Config: 'v.Config',
+    AnalysisStatus: 'v.AnalysisStatus',
+    FailureStatus: 'v.FailureStatus',
+    DriFa: 'v.DriFa',
+    DeliveryDate: 'v.DeliveryDate',
+    ReturnDate: 'v.ReturnDate',
+};
+
+// 1. LẤY DANH SÁCH & TÌM KIẾM ISSUES (Core View dbo.vw_Web_Issues_Unified + Phân trang Server-side)
 const getIssues = async (req, res) => {
     try {
         const {
             search,
+            keyword,
+            dataGroup,
+            data_group,
+            projectId,
+            buildId,
+            buildCode,
             category_id,
             config_name,
             process_stage,
             sample_type,
             barcode,
             model,
+            status,
             analysis_status,
             dri_fa,
+            sortBy,
+            sortOrder,
+            sortDir,
         } = req.query;
+
+        const { page, pageSize, offset, isAll } = parsePagination(req.query, { defaultLimit: 50, maxLimit: 200 });
+        const searchTerm = String(keyword ?? search ?? '').trim();
+        const groupFilter = String(dataGroup ?? data_group ?? '').trim().toUpperCase();
+        const statusFilter = String(status ?? analysis_status ?? '').trim();
+        const sortExpr = ISSUE_SORT_MAP[String(sortBy || '').trim()] || 'v.ReceivedDate';
+        const safeDir = normalizeSortDir(sortOrder ?? sortDir ?? 'desc', 'DESC');
+
         const pool = await poolPromise;
-        
-        let query = `
+        const countReq = pool.request();
+        const dataReq = pool.request();
+
+        if (!isAll) {
+            dataReq.input('Offset', sql.Int, offset);
+            dataReq.input('PageSize', sql.Int, pageSize);
+        }
+
+        const baseConds = [];
+        const viewConds = [];
+
+        if (groupFilter === 'LAB' || groupFilter === 'LEFTOVER') {
+            if (groupFilter === 'LEFTOVER') {
+                baseConds.push("(LOWER(ISNULL(i.SourceKey, N'')) LIKE N'leftover%' OR UPPER(ISNULL(i.Process_Stage, N'')) = N'LEFTOVER' OR UPPER(ISNULL(ic.category_name, N'')) = N'LEFTOVER')");
+            } else {
+                baseConds.push("NOT (LOWER(ISNULL(i.SourceKey, N'')) LIKE N'leftover%' OR UPPER(ISNULL(i.Process_Stage, N'')) = N'LEFTOVER' OR UPPER(ISNULL(ic.category_name, N'')) = N'LEFTOVER')");
+            }
+            dataReq.input('DataGroup', sql.NVarChar(20), groupFilter);
+            viewConds.push('v.DataGroup = @DataGroup');
+        }
+
+        if (projectId && !Number.isNaN(parseInt(projectId, 10))) {
+            const pid = parseInt(projectId, 10);
+            countReq.input('ProjectId', sql.Int, pid);
+            dataReq.input('ProjectId', sql.Int, pid);
+            baseConds.push('i.ProjectId = @ProjectId');
+            viewConds.push('v.ProjectId = @ProjectId');
+        }
+
+        if (buildId && !Number.isNaN(parseInt(buildId, 10))) {
+            const bid = parseInt(buildId, 10);
+            countReq.input('BuildId', sql.Int, bid);
+            dataReq.input('BuildId', sql.Int, bid);
+            baseConds.push('i.BuildId = @BuildId');
+            viewConds.push('v.BuildId = @BuildId');
+        } else if (buildCode && String(buildCode).trim()) {
+            const bc = String(buildCode).trim();
+            countReq.input('BuildCode', sql.NVarChar(100), bc);
+            dataReq.input('BuildCode', sql.NVarChar(100), bc);
+            baseConds.push('COALESCE(b.BuildCode, i.BuildCode) = @BuildCode');
+            viewConds.push('v.BuildCode = @BuildCode');
+        }
+
+        if (category_id && !Number.isNaN(parseInt(category_id, 10))) {
+            const cid = parseInt(category_id, 10);
+            countReq.input('CategoryId', sql.Int, cid);
+            dataReq.input('CategoryId', sql.Int, cid);
+            baseConds.push('i.category_id = @CategoryId');
+            viewConds.push('v.CategoryId = @CategoryId');
+        }
+
+        if (config_name) {
+            const likeVal = `%${String(config_name).trim()}%`;
+            countReq.input('ConfigName', sql.NVarChar(150), likeVal);
+            dataReq.input('ConfigName', sql.NVarChar(150), likeVal);
+            baseConds.push('i.Config LIKE @ConfigName');
+            viewConds.push('v.Config LIKE @ConfigName');
+        }
+
+        if (process_stage) {
+            const val = String(process_stage).trim();
+            countReq.input('ProcessStage', sql.NVarChar(100), val);
+            dataReq.input('ProcessStage', sql.NVarChar(100), val);
+            baseConds.push('i.Process_Stage = @ProcessStage');
+            viewConds.push('v.ProcessStage = @ProcessStage');
+        }
+
+        if (sample_type) {
+            const likeVal = `%${String(sample_type).trim()}%`;
+            countReq.input('SampleType', sql.NVarChar(100), likeVal);
+            dataReq.input('SampleType', sql.NVarChar(100), likeVal);
+            baseConds.push('i.Sample_Type LIKE @SampleType');
+            viewConds.push('v.SampleType LIKE @SampleType');
+        }
+
+        if (barcode) {
+            const likeVal = `%${String(barcode).trim()}%`;
+            countReq.input('Barcode', sql.NVarChar(100), likeVal);
+            dataReq.input('Barcode', sql.NVarChar(100), likeVal);
+            baseConds.push('i.Barcode LIKE @Barcode');
+            viewConds.push('v.Barcode LIKE @Barcode');
+        }
+
+        if (model) {
+            const likeVal = `%${String(model).trim()}%`;
+            countReq.input('Model', sql.NVarChar(150), likeVal);
+            dataReq.input('Model', sql.NVarChar(150), likeVal);
+            baseConds.push('COALESCE(i.Model, p.ProjectCode) LIKE @Model');
+            viewConds.push('v.Model LIKE @Model');
+        }
+
+        if (statusFilter) {
+            countReq.input('StatusFilter', sql.NVarChar(50), statusFilter);
+            dataReq.input('StatusFilter', sql.NVarChar(50), statusFilter);
+            baseConds.push('(i.Analysis_Status = @StatusFilter OR i.Failure_Status = @StatusFilter OR i.status = @StatusFilter)');
+            viewConds.push('(v.AnalysisStatus = @StatusFilter OR v.FailureStatus = @StatusFilter OR v.Status = @StatusFilter)');
+        }
+
+        if (dri_fa) {
+            const likeVal = `%${String(dri_fa).trim()}%`;
+            countReq.input('DriFa', sql.NVarChar(150), likeVal);
+            dataReq.input('DriFa', sql.NVarChar(150), likeVal);
+            baseConds.push('i.DRI_FA LIKE @DriFa');
+            viewConds.push('v.DriFa LIKE @DriFa');
+        }
+
+        if (searchTerm) {
+            const likeVal = `%${searchTerm}%`;
+            countReq.input('Search', sql.NVarChar(255), likeVal);
+            dataReq.input('Search', sql.NVarChar(255), likeVal);
+            baseConds.push(`(
+                COALESCE(i.Current_Symptom, i.symptom) LIKE @Search OR i.root_cause LIKE @Search OR i.solution LIKE @Search
+                OR i.Barcode LIKE @Search OR COALESCE(i.Model, p.ProjectCode) LIKE @Search OR i.VCM_ID LIKE @Search
+                OR COALESCE(i.Failure_Type, ic.category_name) LIKE @Search OR i.DRI_FA LIKE @Search OR i.note LIKE @Search
+            )`);
+            viewConds.push(`(
+                v.Title LIKE @Search OR v.CurrentSymptom LIKE @Search OR v.RootCause LIKE @Search OR v.Solution LIKE @Search
+                OR v.Barcode LIKE @Search OR v.Model LIKE @Search OR v.VcmId LIKE @Search
+                OR v.FailureType LIKE @Search OR v.DriFa LIKE @Search OR v.Note LIKE @Search
+            )`);
+        }
+
+        const baseWhereSql = baseConds.length > 0 ? ' AND ' + baseConds.join(' AND ') : '';
+        const viewWhereSql = viewConds.length > 0 ? ' AND ' + viewConds.join(' AND ') : '';
+
+        // 1. Dem truc tiep tren bang goc dbo.issues JOIN dbo.issue_categories
+        const countSql = `
+            SELECT COUNT(1) AS TotalCount
+            FROM dbo.issues i
+            LEFT JOIN dbo.issue_categories ic ON i.category_id = ic.category_id
+            LEFT JOIN dbo.Projects p ON i.ProjectId = p.ProjectId
+            LEFT JOIN dbo.Builds b ON i.BuildId = b.BuildId
+            WHERE 1=1${baseWhereSql}
+            OPTION (RECOMPILE);
+        `;
+
+        // 2. Truy van du lieu trang tu Core View dbo.vw_Web_Issues_Unified
+        const pagingClause = isAll ? '' : 'OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY';
+        const dataSql = `
             SELECT
+                v.*,
                 v.IssueId         AS issue_id,
-                v.DataGroup,
-                v.SourceKey,
                 v.Title           AS title,
                 v.Config          AS config_name,
                 v.ProcessStage    AS process_step,
@@ -29,97 +202,41 @@ const getIssues = async (req, res) => {
                 v.RootCause       AS root_cause,
                 v.Solution        AS solution,
                 v.Status          AS status,
-                v.FailureStatus,
                 v.CreatedAt       AS created_at,
                 v.UpdatedAt       AS updated_at,
                 v.SampleType      AS Sample_Type,
-                v.Model,
-                v.Barcode,
                 v.VcmId           AS VCM_ID,
-                v.Config,
                 v.ProcessStage    AS Process_Stage,
                 v.FailureType     AS Failure_Type,
                 v.ErrorNo         AS Error_No,
                 v.ReceivedDate    AS Received_Date,
-                v.Receiver,
                 v.AnalysisStatus  AS Analysis_Status,
                 v.DriFa           AS DRI_FA,
                 v.DeliveryDate    AS Delivery_Date,
                 v.TimeHour        AS Time_Hour,
                 v.CurrentSymptom  AS Current_Symptom,
                 v.ReturnDate      AS Return_Date,
-                v.Note,
                 v.DataGroup       AS category_name,
                 v.CreatedByName   AS created_by_name,
                 v.Department      AS department
-            FROM dbo.vw_Web_LabAndLeftOver v
-            WHERE 1=1
+            FROM dbo.vw_Web_Issues_Unified v
+            WHERE 1=1${viewWhereSql}
+            ORDER BY ${sortExpr} ${safeDir}, v.IssueId DESC
+            ${pagingClause}
+            OPTION (RECOMPILE);
         `;
 
-        const request = pool.request();
+        const [countResult, dataResult] = await Promise.all([
+            countReq.query(countSql),
+            dataReq.query(dataSql),
+        ]);
 
-        // Lọc theo từ khóa tìm kiếm
-        if (search) {
-            query += ` AND (
-                v.Title LIKE @search OR v.CurrentSymptom LIKE @search OR v.RootCause LIKE @search OR v.Solution LIKE @search
-                OR v.Barcode LIKE @search OR v.Model LIKE @search OR v.VcmId LIKE @search
-                OR v.FailureType LIKE @search OR v.DriFa LIKE @search OR v.Note LIKE @search
-            )`;
-            request.input('search', sql.NVarChar, `%${search}%`);
-        }
+        const totalItems = (countResult.recordset[0] && countResult.recordset[0].TotalCount) || 0;
+        const rows = dataResult.recordset || [];
 
-        // Lọc theo Loại lỗi / nhóm dữ liệu
-        if (category_id) {
-            query += ` AND v.CategoryId = @category_id`;
-            request.input('category_id', sql.Int, category_id);
-        }
-
-        // Lọc theo Mã Config Camera
-        if (config_name) {
-            query += ` AND v.Config LIKE @config_name`;
-            request.input('config_name', sql.NVarChar, `%${config_name}%`);
-        }
-
-        if (process_stage) {
-            query += ` AND v.ProcessStage = @process_stage`;
-            request.input('process_stage', sql.NVarChar(100), process_stage);
-        }
-
-        if (sample_type) {
-            query += ` AND v.SampleType LIKE @sample_type`;
-            request.input('sample_type', sql.NVarChar(100), `%${sample_type}%`);
-        }
-
-        if (barcode) {
-            query += ` AND v.Barcode LIKE @barcode`;
-            request.input('barcode', sql.NVarChar(100), `%${barcode}%`);
-        }
-
-        if (model) {
-            query += ` AND v.Model LIKE @model`;
-            request.input('model', sql.NVarChar(150), `%${model}%`);
-        }
-
-        if (analysis_status) {
-            query += ` AND v.AnalysisStatus = @analysis_status`;
-            request.input('analysis_status', sql.NVarChar(50), analysis_status);
-        }
-
-        if (dri_fa) {
-            query += ` AND v.DriFa LIKE @dri_fa`;
-            request.input('dri_fa', sql.NVarChar(150), `%${dri_fa}%`);
-        }
-
-        query += ` ORDER BY v.CreatedAt DESC, v.IssueId DESC`;
-
-        const result = await request.query(query);
-
-        res.status(200).json({
-            success: true,
-            count: result.recordset.length,
-            data: result.recordset
-        });
-
+        res.status(200).json(
+            buildPaginatedResponse(rows, { page, pageSize, totalItems, isAll }, { count: rows.length })
+        );
     } catch (error) {
         console.error('Lỗi khi lấy danh sách Issues:', error);
         res.status(500).json({

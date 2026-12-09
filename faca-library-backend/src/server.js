@@ -40,6 +40,15 @@ app.use(cors());
 app.use(express.json({ limit: '64mb' }));
 app.use(express.urlencoded({ extended: true, limit: '64mb' }));
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+app.use(
+  '/cache/slides',
+  express.static(path.join(__dirname, '..', 'cache', 'slides'), {
+    maxAge: '1d',
+    setHeaders: (res) => {
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+    },
+  })
+);
 
 // ==========================================
 // 2. API ROUTES

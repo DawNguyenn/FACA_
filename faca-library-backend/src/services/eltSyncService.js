@@ -9,15 +9,20 @@
 // ============================================================================
 const crypto = require('crypto');
 const { sql } = require('../config/db');
+const { invalidateMasterDataCache } = require('./masterData.service');
 
 const VIEWS = {
-  LAB_LEFTOVER: 'dbo.vw_Web_LabAndLeftOver',
-  INVENTORY_SUMMARY: 'dbo.vw_Web_InventorySummary',
-  INVENTORY_PIVOT: 'dbo.vw_Web_InventoryOutboundPivot',
+  LAB_LEFTOVER: 'dbo.vw_Web_Issues_Unified',
+  ISSUES_UNIFIED: 'dbo.vw_Web_Issues_Unified',
+  INVENTORY_MASTER: 'dbo.vw_Web_Inventory_Master',
+  INVENTORY_SUMMARY: 'dbo.vw_Web_Inventory_Master',
+  INVENTORY_WITH_OUTBOUNDS: 'dbo.vw_Web_Inventory_WithOutbounds',
+  INVENTORY_PIVOT: 'dbo.vw_Web_Inventory_WithOutbounds',
   TRANSACTION_HISTORY: 'dbo.vw_Web_TransactionHistory',
 };
 
-const PIVOT_SOURCE_KEYS = new Set(['cap', 'tray', 'smt', 'sparepart']);
+// In-memory lock cho sp_ETL_RunAll de tranh chay song song 2 luong cung luc
+let activeFullEtlPromise = null;
 
 // In-memory lock theo sourceKey de tranh chay song song 2 luong ELT cho cung 1 bang
 const activeSyncLocks = new Map();
@@ -151,19 +156,8 @@ function resolveCoreViewConfig(sourceKey) {
     };
   }
 
-  if (PIVOT_SOURCE_KEYS.has(key)) {
-    return {
-      viewName: VIEWS.INVENTORY_PIVOT,
-      idCol: 'LotRecordId',
-      baseWhere: 'SourceKey = @SourceKey',
-      sourceKeyParam: key,
-      colMap: INVENTORY_COL_MAP,
-      defaultOrderBy: 'ChangeDate DESC, LotRecordId DESC',
-    };
-  }
-
   return {
-    viewName: VIEWS.INVENTORY_SUMMARY,
+    viewName: VIEWS.INVENTORY_WITH_OUTBOUNDS,
     idCol: 'LotRecordId',
     baseWhere: 'SourceKey = @SourceKey',
     sourceKeyParam: key,
@@ -210,6 +204,7 @@ async function syncSourceToCore(pool, sourceKey, importBatchId = null) {
       .execute('dbo.sp_ELT_SyncSource');
 
     const row = rs.recordset && rs.recordset[0] ? rs.recordset[0] : null;
+    invalidateMasterDataCache(['projects', 'builds', 'vendors', 'materials', 'issue_categories']);
     return {
       sourceKey: row?.SourceKey || normalizedKey,
       sourceTable: row?.SourceTable || null,
@@ -238,6 +233,7 @@ async function syncAllToCore(pool, importBatchId = null) {
     .input('ImportBatchId', sql.NVarChar(64), batchId)
     .execute('dbo.sp_ELT_SyncAll');
 
+  invalidateMasterDataCache();
   return {
     importBatchId: batchId,
     results: rs.recordset || [],
@@ -260,6 +256,30 @@ async function getViewRowCount(pool, sourceKey) {
   }
 }
 
+/**
+ * Goi Stored Procedure dbo.sp_ETL_RunAll (MasterData -> Issues -> Inventory + UPDATE STATISTICS).
+ * Co in-memory lock de tranh chay song song nhieu luong khi upload Excel lien tiep.
+ */
+async function runFullEtl(pool) {
+  if (activeFullEtlPromise) {
+    return activeFullEtlPromise;
+  }
+
+  activeFullEtlPromise = (async () => {
+    const rs = await pool.request().execute('dbo.sp_ETL_RunAll');
+    invalidateMasterDataCache();
+    return {
+      summary: rs.recordset || [],
+    };
+  })();
+
+  try {
+    return await activeFullEtlPromise;
+  } finally {
+    activeFullEtlPromise = null;
+  }
+}
+
 module.exports = {
   VIEWS,
   LAB_COL_MAP,
@@ -269,5 +289,6 @@ module.exports = {
   mapColumnToView,
   syncSourceToCore,
   syncAllToCore,
+  runFullEtl,
   getViewRowCount,
 };

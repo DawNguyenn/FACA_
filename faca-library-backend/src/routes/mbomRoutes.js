@@ -2,7 +2,7 @@
 const express = require('express');
 const router = express.Router();
 const authMiddleware = require('../middlewares/authMiddleware');
-const { requireRoles } = require('../middlewares/roleMiddleware');
+const { requireAdmin } = require('../middlewares/roleMiddleware');
 const controller = require('../controllers/mbomController');
 
 // Tất cả endpoint MBOM yêu cầu đăng nhập
@@ -39,7 +39,7 @@ router.get('/:mbomId/processes', controller.listProcesses);
 // POST /api/mbom/import — import file .xlsx (chỉ Admin), transaction
 router.post(
   '/import',
-  requireRoles([1]),
+  requireAdmin,
   (req, res, next) => {
     controller.upload.single('file')(req, res, (err) => {
       if (err) {

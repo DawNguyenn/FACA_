@@ -4,7 +4,6 @@ import {
   Input,
   Button,
   message,
-  Space,
   Typography,
   Spin,
   Tabs,
@@ -23,6 +22,11 @@ import {
   fetchMbomItems,
   fetchMbomProcesses,
 } from '../services/mbomService';
+import {
+  PageContainer,
+  PageHeaderCard,
+  PageContentCard,
+} from '../components/common/PageContainer';
 
 const { Text } = Typography;
 
@@ -477,36 +481,13 @@ export const MbomManagement = () => {
   ];
 
   return (
-    <div style={{ padding: 24 }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 16,
-          marginBottom: 16,
-          flexWrap: 'wrap',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <TabletOutlined style={{ fontSize: 22, color: '#1677ff' }} />
-          <div>
-            <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600 }}>Quản lý MBOM</h2>
-            <Text type="secondary">
-              Chia 4 tab theo cấu trúc file MBOM: Thông tin chung, Combination IBOM LGIT Part No, Material Combination và Process.
-            </Text>
-          </div>
-        </div>
-
-        <Space wrap>
-          <Input
-            allowClear
-            prefix={<SearchOutlined />}
-            placeholder="Tìm Config / Config Code / ID / ZE Code / APN..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            style={{ width: 280 }}
-          />
+    <PageContainer>
+      <PageHeaderCard
+        accent="blue"
+        icon={<TabletOutlined />}
+        title="Quản lý MBOM"
+        subtitle="Chia 4 tab theo cấu trúc file MBOM: Thông tin chung, Combination IBOM LGIT Part No, Material Combination và Process."
+        actions={
           <Button
             icon={<ReloadOutlined />}
             onClick={() => {
@@ -517,47 +498,48 @@ export const MbomManagement = () => {
           >
             Làm mới
           </Button>
-        </Space>
-      </div>
+        }
+        filters={
+          <div className="flex flex-wrap items-center justify-between gap-3 w-full">
+            <Input
+              allowClear
+              prefix={<SearchOutlined />}
+              placeholder="Tìm Config / Config Code / ID / ZE Code / APN..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              style={{ width: 340, maxWidth: '100%' }}
+            />
+            {selectedConfig && (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-xs">
+                <Text strong>Đang chọn:</Text>
+                <Text code>{selectedConfig.ConfigName}</Text>
+                {selectedConfig.ConfigCode && (
+                  <Text type="secondary">
+                    Code: <Text strong>{selectedConfig.ConfigCode}</Text>
+                  </Text>
+                )}
+                {selectedConfig.BomRefCode && (
+                  <Text type="secondary">
+                    ID: <Text strong>{selectedConfig.BomRefCode}</Text>
+                  </Text>
+                )}
+              </div>
+            )}
+          </div>
+        }
+      />
 
-      {selectedConfig && (
-        <div
-          style={{
-            marginBottom: 12,
-            padding: '8px 14px',
-            borderRadius: 6,
-            background: '#f5f8ff',
-            border: '1px solid #d6e4ff',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 12,
-            flexWrap: 'wrap',
-          }}
-        >
-          <Text strong>Đang chọn cấu hình:</Text>
-          <Text code>{selectedConfig.ConfigName}</Text>
-          {selectedConfig.ConfigCode && (
-            <Text type="secondary">
-              Config Code: <Text strong>{selectedConfig.ConfigCode}</Text>
-            </Text>
-          )}
-          {selectedConfig.BomRefCode && (
-            <Text type="secondary">
-              ID: <Text strong>{selectedConfig.BomRefCode}</Text>
-            </Text>
-          )}
-        </div>
-      )}
-
-      <Spin spinning={configsLoading}>
-        <Tabs
-          activeKey={activeTab}
-          onChange={setActiveTab}
-          items={tabItems}
-          type="card"
-        />
-      </Spin>
-    </div>
+      <PageContentCard padded>
+        <Spin spinning={configsLoading}>
+          <Tabs
+            activeKey={activeTab}
+            onChange={setActiveTab}
+            items={tabItems}
+            type="card"
+          />
+        </Spin>
+      </PageContentCard>
+    </PageContainer>
   );
 };
 

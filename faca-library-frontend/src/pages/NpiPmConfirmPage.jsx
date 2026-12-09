@@ -27,18 +27,21 @@ import {
   fetchNpiRequestDetail,
   confirmNpiRequestPm,
 } from '../services/npiRequestService';
-import { getUserRoleId, ROLE_ID } from '../services/authUtils';
+import { canApproveMaterialRequestUser } from '../services/authUtils';
 import { getCurrentUser, stripEmailPrefix } from '../utils/userHelpers';
 import { formatVnDate, formatVnDateTime } from '../utils/vnDateTime';
 import { NPI_LINE_COLUMNS as LINE_COLUMNS, NPI_PM_STATUS_BADGE as STATUS_BADGE } from '../components/npi/npiConfig';
+import {
+  PageContainer,
+  PageHeaderCard,
+  PageContentCard,
+} from '../components/common/PageContainer';
 
 const { Text } = Typography;
 
-const isAdminUser = (user) => getUserRoleId(user) === ROLE_ID.ADMIN;
-
 export const NpiPmConfirmPage = () => {
   const currentUser = getCurrentUser();
-  const isAdmin = isAdminUser(currentUser);
+  const canApprovePm = canApproveMaterialRequestUser(currentUser);
   const currentUserId = currentUser?.user_id ?? currentUser?.userId ?? currentUser?.id ?? null;
   const defaultSignature = stripEmailPrefix(
     currentUser?.full_name || currentUser?.fullName || currentUser?.username || ''
@@ -241,8 +244,8 @@ export const NpiPmConfirmPage = () => {
       width: 235,
       align: 'center',
       render: (_, record) => {
-        if (!isAdmin) {
-          return <span style={{ color: '#999', fontSize: 12 }}>Chỉ ADMIN duyệt</span>;
+        if (!canApprovePm) {
+          return <span style={{ color: '#999', fontSize: 12 }}>Chỉ PM / Admin duyệt</span>;
         }
         return (
           <Space size="small">
@@ -351,112 +354,101 @@ export const NpiPmConfirmPage = () => {
   ];
 
   return (
-    <div style={{ padding: 24 }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 16,
-          marginBottom: 16,
-          flexWrap: 'wrap',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
-          <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600 }}>
-            <ClockCircleOutlined /> Duyệt phiếu cấp phát NPI
-          </h2>
-          <Text type="secondary">
-            Kiểm tra vật tư, ký tên duyệt/từ chối và theo dõi lịch sử đơn đã xử lý.
-          </Text>
-        </div>
-        <Space>
-          <Segmented
-            value={activeTab}
-            onChange={(val) => setActiveTab(val)}
-            options={[
-              {
-                label: `Chờ duyệt (${requests.length})`,
-                value: 'pending',
-                icon: <ClockCircleOutlined />,
-              },
-              {
-                label: `Lịch sử đã xử lý (${historyList.length})`,
-                value: 'history',
-                icon: <HistoryOutlined />,
-              },
-            ]}
-          />
+    <PageContainer>
+      <PageHeaderCard
+        accent="amber"
+        icon={<ClockCircleOutlined />}
+        title="Duyệt phiếu cấp phát NPI"
+        subtitle="Kiểm tra vật tư, ký tên duyệt/từ chối và theo dõi lịch sử đơn đã xử lý."
+        actions={
           <Button icon={<ReloadOutlined />} onClick={loadData} loading={loading}>
             Làm mới
           </Button>
-        </Space>
-      </div>
-
-      {activeTab === 'history' && (
-        <div style={{ marginBottom: 14 }}>
-          <Segmented
-            size="small"
-            value={historyFilter}
-            onChange={setHistoryFilter}
-            options={[
-              { label: `Tất cả (${historyList.length})`, value: 'ALL' },
-              {
-                label: `Đã đồng ý (${historyList.filter((r) => r.Status !== 'REJECTED').length})`,
-                value: 'APPROVED',
-              },
-              {
-                label: `Đã từ chối (${historyList.filter((r) => r.Status === 'REJECTED').length})`,
-                value: 'REJECTED',
-              },
-            ]}
-          />
-        </div>
-      )}
-
-      {loading ? (
-        <div style={{ display: 'flex', justifyContent: 'center', padding: 40 }}>
-          <Spin />
-        </div>
-      ) : !isAdmin ? (
-        <div
-          style={{
-            padding: 32,
-            textAlign: 'center',
-            color: '#f5222d',
-            backgroundColor: '#fff1f0',
-            border: '1px dashed #ffa39e',
-            borderRadius: 8,
-            margin: 24,
-          }}
-        >
-          <ExclamationCircleOutlined style={{ fontSize: 32, marginBottom: 12, display: 'block' }} />
-          <div style={{ fontSize: 16, fontWeight: 600 }}>Không có quyền duyệt phiếu NPI</div>
-          <div style={{ marginTop: 8 }}>
-            Chỉ tài khoản có vai trò <strong>ADMIN</strong> mới được duyệt hoặc từ chối phiếu tại bước R&D PM Confirm.
+        }
+        filters={
+          <div className="flex flex-wrap items-center justify-between gap-3 w-full">
+            <Segmented
+              value={activeTab}
+              onChange={(val) => setActiveTab(val)}
+              options={[
+                {
+                  label: `Chờ duyệt (${requests.length})`,
+                  value: 'pending',
+                  icon: <ClockCircleOutlined />,
+                },
+                {
+                  label: `Lịch sử đã xử lý (${historyList.length})`,
+                  value: 'history',
+                  icon: <HistoryOutlined />,
+                },
+              ]}
+            />
+            {activeTab === 'history' && (
+              <Segmented
+                size="small"
+                value={historyFilter}
+                onChange={setHistoryFilter}
+                options={[
+                  { label: `Tất cả (${historyList.length})`, value: 'ALL' },
+                  {
+                    label: `Đã đồng ý (${historyList.filter((r) => r.Status !== 'REJECTED').length})`,
+                    value: 'APPROVED',
+                  },
+                  {
+                    label: `Đã từ chối (${historyList.filter((r) => r.Status === 'REJECTED').length})`,
+                    value: 'REJECTED',
+                  },
+                ]}
+              />
+            )}
           </div>
-        </div>
-      ) : activeTab === 'pending' ? (
-        <Table
-          rowKey="RequestID"
-          columns={pendingColumns}
-          dataSource={requests}
-          loading={loading}
-          size="middle"
-          scroll={{ x: 'max-content' }}
-          locale={{ emptyText: 'Không có phiếu nào chờ duyệt PM.' }}
-        />
-      ) : (
-        <Table
-          rowKey="RequestID"
-          columns={historyColumns}
-          dataSource={filteredHistory}
-          loading={loading}
-          size="middle"
-          scroll={{ x: 'max-content' }}
-          locale={{ emptyText: 'Chưa có đơn nào được PM duyệt hoặc từ chối.' }}
-        />
-      )}
+        }
+      />
+
+      <PageContentCard padded>
+        {loading ? (
+          <div style={{ display: 'flex', justifyContent: 'center', padding: 40 }}>
+            <Spin />
+          </div>
+        ) : !canApprovePm ? (
+          <div
+            style={{
+              padding: 32,
+              textAlign: 'center',
+              color: '#f5222d',
+              backgroundColor: '#fff1f0',
+              border: '1px dashed #ffa39e',
+              borderRadius: 8,
+            }}
+          >
+            <ExclamationCircleOutlined style={{ fontSize: 32, marginBottom: 12, display: 'block' }} />
+            <div style={{ fontSize: 16, fontWeight: 600 }}>Không có quyền duyệt phiếu NPI</div>
+            <div style={{ marginTop: 8 }}>
+              Chỉ tài khoản có vai trò <strong>PM</strong> hoặc <strong>Admin</strong> mới được duyệt hoặc từ chối phiếu tại bước R&D PM Confirm.
+            </div>
+          </div>
+        ) : activeTab === 'pending' ? (
+          <Table
+            rowKey="RequestID"
+            columns={pendingColumns}
+            dataSource={requests}
+            loading={loading}
+            size="middle"
+            scroll={{ x: 'max-content' }}
+            locale={{ emptyText: 'Không có phiếu nào chờ duyệt PM.' }}
+          />
+        ) : (
+          <Table
+            rowKey="RequestID"
+            columns={historyColumns}
+            dataSource={filteredHistory}
+            loading={loading}
+            size="middle"
+            scroll={{ x: 'max-content' }}
+            locale={{ emptyText: 'Chưa có đơn nào được PM duyệt hoặc từ chối.' }}
+          />
+        )}
+      </PageContentCard>
 
       <Modal
         title={
@@ -606,7 +598,7 @@ export const NpiPmConfirmPage = () => {
           />
         </div>
       </Modal>
-    </div>
+    </PageContainer>
   );
 };
 

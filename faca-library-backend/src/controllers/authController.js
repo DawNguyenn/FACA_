@@ -1,8 +1,29 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { sql, poolPromise } = require('../config/db');
+const { ROLES } = require('../utils/roles');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_key_faca_library';
+
+const setNoStoreHeaders = (res) => {
+    res.set({
+        'Cache-Control': 'no-store, no-cache, must-revalidate, private',
+        Pragma: 'no-cache',
+        Expires: '0',
+    });
+};
+
+const serializeAuthUser = (row) => ({
+    user_id: row.user_id,
+    full_name: row.full_name || row.email || '',
+    email: row.email || '',
+    employee_code: row.employee_code || '',
+    department: row.department || '',
+    avatar_url: row.avatar_url || '',
+    language: row.language || 'vi',
+    role_id: row.role_id,
+    role_name: row.role_name || '',
+});
 
 // 1. Đăng ký tài khoản
 exports.register = async (req, res) => {
@@ -90,7 +111,7 @@ exports.register = async (req, res) => {
             ? department.trim()
             : null;
 
-        // Thêm user mới vào SQL Server (Mặc định role_id = 2 - Staff, status = 'active')
+        // Thêm user mới vào SQL Server (Mặc định role_id = 6 - User, status = 'active')
         await pool.request()
             .input('email', sql.VarChar(255), normalizedEmail)
             .input('password_hash', sql.VarChar(255), password_hash)
@@ -98,6 +119,7 @@ exports.register = async (req, res) => {
             .input('department', sql.NVarChar(100), normalizedDepartment)
             .input('language', sql.VarChar(10), selectedLanguage)
             .input('employee_code', sql.VarChar(50), normalizedEmployeeCode)
+            .input('role_id', sql.Int, ROLES.USER)
             .input('status', sql.VarChar(20), 'active')
             .query(`
                 INSERT INTO dbo.users (
@@ -119,7 +141,7 @@ exports.register = async (req, res) => {
                     @department,
                     @language,
                     @employee_code,
-                    2,
+                    @role_id,
                     1,
                     @status,
                     GETDATE()
@@ -147,10 +169,25 @@ exports.login = async (req, res) => {
     try {
         const pool = await poolPromise;
         
-        // Lấy thêm role_id và is_active
+        // Lấy explicit các cột cần thiết + role_name (tuyệt đối không SELECT *)
         const result = await pool.request()
             .input('email', sql.VarChar, email)
-            .query('SELECT user_id, email, password_hash, full_name, department, language, role_id, is_active FROM dbo.users WHERE email = @email');
+            .query(`
+                SELECT u.user_id,
+                       u.email,
+                       u.password_hash,
+                       u.full_name,
+                       u.employee_code,
+                       u.department,
+                       u.avatar_url,
+                       ISNULL(u.language, 'vi') AS language,
+                       u.role_id,
+                       r.role_name,
+                       u.is_active
+                FROM dbo.users u
+                LEFT JOIN dbo.roles r ON u.role_id = r.role_id
+                WHERE u.email = @email
+            `);
 
         if (result.recordset.length === 0) {
             return res.status(401).json({ 
@@ -212,19 +249,12 @@ exports.login = async (req, res) => {
             { expiresIn: '8h' }
         );
 
+        setNoStoreHeaders(res);
         return res.json({
             success: true,
             message: 'Đăng nhập thành công!',
             token,
-            user: {
-                UserId: user.user_id,
-                Username: user.full_name || user.username || user.email,
-                Email: user.email,
-                RoleId: user.role_id,
-                Department: user.department,
-                language: user.language || 'vi',
-                EmployeeCode: user.employee_code || ''
-            }
+            user: serializeAuthUser(user),
         });
 
     } catch (error) {
@@ -238,6 +268,8 @@ exports.login = async (req, res) => {
 
 // 3. Lấy thông tin cá nhân qua token (GET /api/auth/me)
 exports.getMe = async (req, res) => {
+    setNoStoreHeaders(res);
+
     // req.user được middleware authMiddleware đính từ JWT payload
     const userId = req.user.userId;
 
@@ -251,23 +283,19 @@ exports.getMe = async (req, res) => {
     try {
         const pool = await poolPromise;
 
-        // Query lại thông tin user từ SQL Server dựa trên UserId trong token
-        // JOIN dbo.roles để lấy tên vai trò (hiển thị ở trang cá nhân)
+        // Explicit SELECT các cột tối thiểu cần thiết (Data Minimization)
         const result = await pool.request()
             .input('user_id', sql.Int, userId)
             .query(`
-                SELECT u.user_id AS UserId,
-                       u.full_name AS full_name,
-                       u.employee_code AS employee_code,
-                       COALESCE(NULLIF(u.full_name, ''), u.email) AS Username,
-                       u.email AS Email,
-                       u.role_id AS RoleId,
-                       r.role_name AS role_name,
-                       r.description AS role_description,
-                       u.department AS Department,
-                       u.department AS department,
-                       u.avatar_url AS avatar_url,
+                SELECT u.user_id,
+                       u.full_name,
+                       u.email,
+                       u.employee_code,
+                       u.department,
+                       u.avatar_url,
                        ISNULL(u.language, 'vi') AS language,
+                       u.role_id,
+                       r.role_name,
                        u.is_active
                 FROM dbo.users u
                 LEFT JOIN dbo.roles r ON u.role_id = r.role_id
@@ -292,23 +320,7 @@ exports.getMe = async (req, res) => {
 
         return res.json({
             success: true,
-            user: {
-                UserId: user.UserId,
-                Username: user.Username,
-                Email: user.Email,
-                RoleId: user.RoleId,
-                Department: user.Department,
-                // Các trường đầy đủ phục vụ trang /profile
-                full_name: user.full_name,
-                department: user.department,
-                avatar_url: user.avatar_url || '',
-                language: user.language || 'vi',
-                employee_code: user.employee_code || '',
-                // Vai trò (lấy từ dbo.roles) để trang cá nhân hiển thị — chỉ xem, không sửa
-                role_id: user.RoleId,
-                role_name: user.role_name || '',
-                role_description: user.role_description || ''
-            }
+            user: serializeAuthUser(user),
         });
 
     } catch (error) {

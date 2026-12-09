@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const authMiddleware = require('../middlewares/authMiddleware');
-const { requireRoles } = require('../middlewares/roleMiddleware');
+const { requireAdmin, requireWarehouseLab } = require('../middlewares/roleMiddleware');
 
 // --- Warehouse Controllers ---
 const {
@@ -73,7 +73,7 @@ const {
   syncWarehouseToInventoryHandler,
 } = require('../controllers/stagingDataController');
 
-const warehouseEditor = requireRoles([1, 4]);
+const warehouseEditor = requireWarehouseLab;
 
 // ================================================================
 // 1A. NGHIỆP VỤ LAB (MẪU LAB / PICKING LAB / LAB-VIEW / PHÂN TÍCH)
@@ -98,12 +98,12 @@ router.get('/builds', authMiddleware, getBuildsPaginated);
 
 router.get('/inventory-transactions', authMiddleware, getInventoryTransactions);
 
-router.post('/inbound', authMiddleware, inboundController.createInboundOrder);
-router.post('/outbound', authMiddleware, outboundController.createOutboundOrder);
+router.post('/inbound', authMiddleware, warehouseEditor, inboundController.createInboundOrder);
+router.post('/outbound', authMiddleware, warehouseEditor, outboundController.createOutboundOrder);
 router.get('/outbound/:id', authMiddleware, outboundController.getOutboundStatus);
-router.post('/stocktake', authMiddleware, stocktakeController.createStocktake);
-router.post('/fa-checkout', authMiddleware, faCheckoutController.createFaCheckout);
-router.post('/post-fa', authMiddleware, postFaController.createPostFaUpdate);
+router.post('/stocktake', authMiddleware, warehouseEditor, stocktakeController.createStocktake);
+router.post('/fa-checkout', authMiddleware, warehouseEditor, faCheckoutController.createFaCheckout);
+router.post('/post-fa', authMiddleware, warehouseEditor, postFaController.createPostFaUpdate);
 
 // ================================================================
 // 2. 14 NGUỒN STAGING CỐ ĐỊNH & QUẢN LÝ SOURCES / AUDIT LOGS
@@ -131,8 +131,8 @@ router.put('/sources/:source/meta', authMiddleware, warehouseEditor, updateSheet
 
 router.get('/audit-logs/tables', authMiddleware, listAuditTablesHandler);
 router.get('/audit-logs', authMiddleware, listAuditLogsHandler);
-router.post('/audit-logs/:id/restore', authMiddleware, requireRoles([1]), restoreAuditLogHandler);
-router.delete('/audit-logs/:id', authMiddleware, requireRoles([1]), deleteAuditLogHandler);
+router.post('/audit-logs/:id/restore', authMiddleware, requireAdmin, restoreAuditLogHandler);
+router.delete('/audit-logs/:id', authMiddleware, requireAdmin, deleteAuditLogHandler);
 
 // Đồng bộ dữ liệu đã staged vào bảng đích (Lab -> dbo.issues / Warehouse -> dbo.InventoryLots)
 router.post('/sync/lab/:source', authMiddleware, warehouseEditor, syncLabToIssuesHandler);

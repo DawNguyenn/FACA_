@@ -1364,7 +1364,7 @@ async function createLabAnalysis(req, res) {
 
     await new sql.Request(transaction)
       .input('ID', sql.Int, id)
-      .input('AnalysisIssueId', sql.Int, issueId)
+      .input('AnalysisIssueId', sql.BigInt, issueId)
       .query(`
         UPDATE dbo.PickingRequests
         SET AnalysisIssueId = @AnalysisIssueId,

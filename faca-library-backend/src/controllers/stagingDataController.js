@@ -343,10 +343,12 @@ const listStaging = (sourceKey) => async (req, res) => {
             });
         }
 
-        // Data Grid nhập liệu gọi ?all=1 để nạp nhiều dòng trong 1 request (tối đa GRID_MAX_ROWS)
-        const maxLimit = req.query.all === '1' ? GRID_MAX_ROWS : 500;
-        const { page, limit } = parsePagination(req.query, { defaultLimit: 50, maxLimit });
-        const search = String(req.query.search || '').trim();
+        // Data Grid nhập liệu hoặc xuất Excel gọi ?all=1 / ?all=true để nạp toàn bộ (tối đa GRID_MAX_ROWS)
+        const isAllReq = req.query.all === '1' || req.query.all === 'true';
+        const maxLimit = isAllReq ? GRID_MAX_ROWS : 200;
+        const { page, pageSize, offset } = parsePagination(req.query, { defaultLimit: 50, maxLimit });
+        const limit = pageSize;
+        const search = String(req.query.keyword ?? req.query.search ?? '').trim();
 
         const pool = await poolPromise;
         source = await resolveSource(pool, sourceKey);
@@ -386,26 +388,11 @@ const listStaging = (sourceKey) => async (req, res) => {
             const vc = displayToView.get(dispCol);
             if (vc) viewFilters[vc] = vals;
         }
-
-        // 1. Đếm tổng số dòng từ Core SQL View
-        const countReq = pool.request()
-            .input('SourceKey', sql.NVarChar(50), viewCfg.sourceKeyParam)
-            .input('Search', sql.NVarChar(255), `%${search}%`);
-        const columnFilterSql = buildColumnFilterSql(viewFilters, countReq);
-        const countResult = await countReq
-            .query(`
-                SELECT COUNT(*) AS TotalCount
-                FROM ${viewCfg.viewName}
-                WHERE ${viewCfg.baseWhere}${searchFilter}${columnFilterSql};
-            `);
-        const totalRows = countResult.recordset[0].TotalCount;
-        const totalPages = Math.max(1, Math.ceil(totalRows / limit));
-        const safePage = Math.min(page, totalPages);
-        const offset = (safePage - 1) * limit;
+        const hasViewFilter = Boolean(searchFilter) || Object.keys(viewFilters).length > 0;
 
         // Sắp xếp động theo cột người dùng click trên header bảng (map sang cột Core View)
         const rawSortBy = String(req.query.sortBy || '').trim();
-        const sortDir = String(req.query.sortDir || '').trim().toLowerCase() === 'desc' ? 'DESC' : 'ASC';
+        const sortDir = String(req.query.sortOrder ?? req.query.sortDir ?? '').trim().toLowerCase() === 'desc' ? 'DESC' : 'ASC';
         let orderBy = viewCfg.defaultOrderBy;
         if (rawSortBy) {
             if (rawSortBy.toLowerCase() === 'stagingid' || rawSortBy.toLowerCase() === viewCfg.idCol.toLowerCase()) {
@@ -419,7 +406,31 @@ const listStaging = (sourceKey) => async (req, res) => {
             }
         }
 
-        // 2. Lấy đúng 1 trang dữ liệu từ Core SQL View (OFFSET/FETCH)
+        // 1. Đếm tổng số dòng (ưu tiên COUNT(1) trực tiếp trên bảng gốc khi không lọc theo cột tính toán của View)
+        const countReq = pool.request()
+            .input('SourceKey', sql.NVarChar(50), viewCfg.sourceKeyParam);
+        let countSql;
+        if (!hasViewFilter) {
+            const isIssuesView = viewCfg.idCol === 'IssueId';
+            const baseTable = isIssuesView ? 'dbo.issues' : 'dbo.InventoryLots';
+            countSql = `
+                SELECT COUNT(1) AS TotalCount
+                FROM ${baseTable}
+                WHERE SourceKey = @SourceKey
+                OPTION (RECOMPILE);
+            `;
+        } else {
+            countReq.input('Search', sql.NVarChar(255), `%${search}%`);
+            const columnFilterSql = buildColumnFilterSql(viewFilters, countReq);
+            countSql = `
+                SELECT COUNT(1) AS TotalCount
+                FROM ${viewCfg.viewName}
+                WHERE ${viewCfg.baseWhere}${searchFilter}${columnFilterSql}
+                OPTION (RECOMPILE);
+            `;
+        }
+
+        // 2. Lấy đúng 1 trang dữ liệu từ Core SQL View (OFFSET/FETCH + OPTION RECOMPILE)
         const selectParts = [
             `COALESCE(SourceStagingID, CAST([${viewCfg.idCol}] AS BIGINT)) AS [StagingID]`,
             `[${viewCfg.idCol}]`,
@@ -435,17 +446,25 @@ const listStaging = (sourceKey) => async (req, res) => {
             .input('Offset', sql.Int, offset)
             .input('Limit', sql.Int, limit);
         const dataFilterSql = buildColumnFilterSql(viewFilters, dataReq);
-        const dataResult = await dataReq
-            .query(`
-                SELECT ${selectParts.join(', ')}
-                FROM ${viewCfg.viewName}
-                WHERE ${viewCfg.baseWhere}${searchFilter}${dataFilterSql}
-                ORDER BY ${orderBy}
-                OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
-            `);
+        const dataSql = `
+            SELECT ${selectParts.join(', ')}
+            FROM ${viewCfg.viewName}
+            WHERE ${viewCfg.baseWhere}${searchFilter}${dataFilterSql}
+            ORDER BY ${orderBy}
+            OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY
+            OPTION (RECOMPILE);
+        `;
 
-        // Thông tin header/metadata của sheet (số bản ghi đọc từ Core View)
-        const sheetHeader = await buildSheetHeader(pool, source);
+        // Chạy song song COUNT(1) và SELECT trang dữ liệu
+        const [countResult, dataResult, sheetHeader] = await Promise.all([
+            countReq.query(countSql),
+            dataReq.query(dataSql),
+            buildSheetHeader(pool, source),
+        ]);
+
+        const totalRows = (countResult.recordset[0] && countResult.recordset[0].TotalCount) || 0;
+        const totalPages = Math.max(1, Math.ceil(totalRows / limit));
+        const safePage = Math.min(page, totalPages);
 
         return res.json({
             success: true,
@@ -459,12 +478,14 @@ const listStaging = (sourceKey) => async (req, res) => {
             data: dataResult.recordset,
             pagination: {
                 page: safePage,
+                pageSize: limit,
                 limit,
+                totalItems: totalRows,
                 totalRows,
                 totalPages,
                 hasNextPage: safePage < totalPages,
                 totalColumns: allowedDisplayCols.length,
-                all: req.query.all === '1' ? 1 : 0,
+                all: isAllReq ? 1 : 0,
             },
         });
     } catch (error) {

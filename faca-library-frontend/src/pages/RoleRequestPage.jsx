@@ -1,7 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ShieldCheck, Send, Loader, CheckCircle2, Clock, Ban, Trash2, X } from 'lucide-react';
-import { fetchCurrentUser } from '../services/authService';
 import {
     fetchAvailableRoles,
     fetchMyRoleRequests,
@@ -9,6 +8,7 @@ import {
     deleteRoleRequest,
 } from '../services/roleRequestService';
 import { ROLE_NAME } from '../services/authUtils';
+import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
 import '../styles/Pages.css';
 
@@ -18,9 +18,9 @@ const RoleRequestPage = () => {
     const { t } = useTranslation();
     const toast = useToast();
 
+    const { user: currentUser } = useAuth();
     const [roles, setRoles] = useState([]);
     const [myRequests, setMyRequests] = useState([]);
-    const [currentUser, setCurrentUser] = useState(null);
     const [selectedRole, setSelectedRole] = useState('');
     const [reason, setReason] = useState('');
     const [loading, setLoading] = useState(true);
@@ -36,15 +36,9 @@ const RoleRequestPage = () => {
                     fetchAvailableRoles(),
                     fetchMyRoleRequests(),
                 ]);
-                let me = null;
-                try {
-                    const meRes = await fetchCurrentUser();
-                    me = meRes.data?.user || meRes.data;
-                } catch { me = null; }
 
                 setRoles(rolesRes.data.data || []);
                 setMyRequests(requestsRes.data.data || []);
-                setCurrentUser(me);
             } catch (err) {
                 toast.error(err.message || t('pages.loadFail'));
             } finally {
@@ -114,7 +108,7 @@ const RoleRequestPage = () => {
         );
     }
 
-    const currentRoleId = currentUser?.RoleId || currentUser?.RoleID || currentUser?.role_id;
+    const currentRoleId = currentUser?.role_id ?? null;
     // Tên vai trò hiện tại: ưu tiên role_name do /auth/me trả (nguồn: dbo.roles),
     // sau đó tra trong danh sách roles của API, cuối cùng mới dùng map dự phòng.
     const currentRoleName =

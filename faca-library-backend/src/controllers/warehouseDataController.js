@@ -1,19 +1,47 @@
 const { sql, poolPromise } = require('../config/db');
-const { parsePagination, normalizeSortDir } = require('../utils/pagination');
+const { parsePagination, normalizeSortDir, buildPaginatedResponse } = require('../utils/pagination');
+const masterData = require('../services/masterData.service');
 
 async function getPool() {
   return poolPromise;
 }
 
 /**
- * Danh sách cột cho phép sort (whitelist) để tránh SQL injection.
+ * Whitelist cột cho phép ORDER BY (chống SQL Injection) ánh xạ sang biểu thức cột trên Core View.
  */
-const ALLOWED_SORT_COLS = new Set([
-  'LotCode', 'ProjectCode', 'ProjectName', 'BuildCode', 'MaterialName',
-  'VendorName', 'MaterialDescription', 'ReceiveDate', 'ShipmentQty',
-  'StockQty', 'IQAScrapQty', 'QtyBefore', 'QtyAfter', 'CreateDate',
-  'DRI',
-]);
+const INVENTORY_SORT_MAP = {
+  CreateDate: 'v.CreatedAt',
+  CreatedAt: 'v.CreatedAt',
+  ChangeDate: 'v.ChangeDate',
+  LotId: 'v.LotId',
+  LotCode: 'v.LotId',
+  ItemCategory: 'v.ItemCategory',
+  ProjectCode: 'v.ProjectCode',
+  ProjectName: 'v.ProjectName',
+  Model: 'v.Model',
+  BuildCode: 'v.BuildCode',
+  Build: 'v.Build',
+  MaterialName: 'v.MaterialName',
+  Material: 'v.Material',
+  VendorName: 'v.VendorName',
+  Vendor: 'v.Vendor',
+  MaterialDescription: "(ISNULL(v.MaterialName, '') + '_' + ISNULL(v.VendorName, '') + '_' + ISNULL(v.Config, ''))",
+  ReceiveDate: 'v.ReceivedDate',
+  ReceivedDate: 'v.ReceivedDate',
+  ShipmentQty: 'v.ShipmentQty',
+  QtyXuatHang: 'v.QtyXuatHang',
+  QtyTonKho: 'v.QtyTonKho',
+  TongQtyTonCaDon: 'v.TongQtyTonCaDon',
+  StockQty: 'v.QtyTonKho',
+  IQAScrapQty: 'v.IQAScrap',
+  QtyBefore: 'v.ShipmentQty',
+  QtyAfter: 'v.QtyTonKho',
+  Bill: 'v.Bill',
+  BillNo: 'v.Bill',
+  IV: 'v.IV',
+  InvoiceNo: 'v.IV',
+  DRI: 'v.DRI',
+};
 
 /**
  * Ghép mô tả vật liệu chuẩn: [Tên NVL]_[Vendor]_[Config]
@@ -30,46 +58,48 @@ const formatMaterialDescription = (materialName, vendorName, config) => {
  * Helper phân trang + tìm kiếm dùng chung cho danh mục Master Data
  * (Materials, Projects, Vendors, Builds) — giữ nguyên 100% JSON contract.
  */
-async function runPaginatedSearchList(req, res, { countFromSql, selectColsSql, fromSql, searchWhereSql, orderBySql, errorLabel }) {
+async function runPaginatedSearchList(req, res, { cacheFetcher, countFromSql, selectColsSql, fromSql, searchWhereSql, orderBySql, errorLabel }) {
   try {
-    const { page, limit, offset } = parsePagination(req.query, { defaultLimit: 20, maxLimit: 100 });
-    const search = (req.query.search || '').trim();
-    const pool = await getPool();
+    const { page, pageSize, offset } = parsePagination(req.query, { defaultLimit: 20, maxLimit: 200 });
+    const search = (req.query.keyword ?? req.query.search ?? '').trim();
 
+    // Khi khong co search -> doc nhanh tu Master Data in-memory cache
+    if (!search && typeof cacheFetcher === 'function') {
+      const allRows = await cacheFetcher();
+      const pagedRows = allRows.slice(offset, offset + pageSize);
+      return res.json(buildPaginatedResponse(pagedRows, { page, pageSize, totalItems: allRows.length }));
+    }
+
+    const pool = await getPool();
     const searchSql = search ? ` AND (${searchWhereSql})` : '';
     const searchParam = '%' + search + '%';
 
     const countReq = pool.request();
-    if (search) countReq.input('search', sql.NVarChar(255), searchParam);
-    const countResult = await countReq.query(`SELECT COUNT(*) AS TotalCount FROM ${countFromSql} WHERE 1=1${searchSql}`);
-    const totalCount = (countResult.recordset[0] && countResult.recordset[0].TotalCount) || 0;
-
     const dataReq = pool.request()
       .input('Offset', sql.Int, offset)
-      .input('Limit', sql.Int, limit);
-    if (search) dataReq.input('search', sql.NVarChar(255), searchParam);
+      .input('Limit', sql.Int, pageSize);
+    if (search) {
+      countReq.input('search', sql.NVarChar(255), searchParam);
+      dataReq.input('search', sql.NVarChar(255), searchParam);
+    }
 
-    const dataResult = await dataReq.query(`
-      SELECT ${selectColsSql}
-      FROM ${fromSql}
-      WHERE 1=1${searchSql}
-      ORDER BY ${orderBySql}
-      OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
-    `);
+    const [countResult, dataResult] = await Promise.all([
+      countReq.query(`SELECT COUNT(1) AS TotalCount FROM ${countFromSql} WHERE 1=1${searchSql} OPTION (RECOMPILE)`),
+      dataReq.query(`
+        SELECT ${selectColsSql}
+        FROM ${fromSql}
+        WHERE 1=1${searchSql}
+        ORDER BY ${orderBySql}
+        OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY
+        OPTION (RECOMPILE);
+      `),
+    ]);
+    const totalCount = (countResult.recordset[0] && countResult.recordset[0].TotalCount) || 0;
 
-    res.json({
-      success: true,
-      data: dataResult.recordset,
-      pagination: {
-        currentPage: page,
-        pageSize: limit,
-        totalCount,
-        totalPages: Math.max(1, Math.ceil(totalCount / limit) || 1),
-      },
-    });
+    return res.json(buildPaginatedResponse(dataResult.recordset, { page, pageSize, totalItems: totalCount }));
   } catch (error) {
     console.error(`Error fetching ${errorLabel}:`, error);
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: `Không thể tải danh sách ${errorLabel}: ` + error.message,
     });
@@ -77,6 +107,7 @@ async function runPaginatedSearchList(req, res, { countFromSql, selectColsSql, f
 }
 
 const getMaterials = (req, res) => runPaginatedSearchList(req, res, {
+  cacheFetcher: masterData.getMaterials,
   countFromSql: 'dbo.Materials m LEFT JOIN dbo.Vendors v ON v.VendorID = m.VendorID',
   selectColsSql: 'm.MaterialID, m.MaterialName, m.Description, m.Config, m.VendorID, v.VendorName',
   fromSql: 'dbo.Materials m LEFT JOIN dbo.Vendors v ON v.VendorID = m.VendorID',
@@ -87,136 +118,150 @@ const getMaterials = (req, res) => runPaginatedSearchList(req, res, {
 
 /**
  * GET /api/warehouse/inventory-lots
- * Query: page, limit, search, project, build, material, lotCode, sortBy, sortDir
+ * Query: page, pageSize (or limit), all, keyword (or search), projectId, project,
+ *        buildId, buildCode (or build), itemCategory, material, lotCode, sortBy, sortOrder (or sortDir)
+ * Toi uu 10.000+ dong:
+ *   - Chay song song Promise.all:
+ *       1) COUNT(1) truc tiep tren bang goc dbo.InventoryLots (tranh OVER PARTITION + pivot 8 cot)
+ *       2) SELECT 1 trang tu dbo.vw_Web_Inventory_WithOutbounds + OFFSET/FETCH + OPTION (RECOMPILE)
  */
 const getInventoryLotsPaginated = async (req, res) => {
   try {
-    const { page, limit, offset } = parsePagination(req.query, { defaultLimit: 50, maxLimit: 100 });
-    const search = (req.query.search || '').trim();
+    const { page, pageSize, offset, isAll } = parsePagination(req.query, { defaultLimit: 50, maxLimit: 200 });
+    const keyword = (req.query.keyword ?? req.query.search ?? '').trim();
+    const projectId = req.query.projectId ? parseInt(req.query.projectId, 10) : null;
     const project = (req.query.project || '').trim();
-    const build = (req.query.build || '').trim();
+    const buildId = req.query.buildId ? parseInt(req.query.buildId, 10) : null;
+    const buildCode = (req.query.buildCode ?? req.query.build ?? '').trim();
+    const itemCategory = (req.query.itemCategory || '').trim();
     const material = (req.query.material || '').trim();
-    const lotCode = (req.query.lotCode || '').trim();
-    const sortBy = req.query.sortBy || 'CreateDate';
-    const sortDir = normalizeSortDir(req.query.sortDir || 'desc', 'DESC');
+    const lotCode = (req.query.lotCode ?? req.query.lotId ?? '').trim();
+    const sortBy = (req.query.sortBy || 'CreatedAt').trim();
+    const sortDir = normalizeSortDir(req.query.sortOrder ?? req.query.sortDir ?? 'desc', 'DESC');
 
-    const safeSortBy = ALLOWED_SORT_COLS.has(sortBy) ? sortBy : 'CreateDate';
+    const sortExpr = INVENTORY_SORT_MAP[sortBy] || 'v.CreatedAt';
     const pool = await getPool();
 
     const reqCount = pool.request();
     const reqData = pool.request();
 
-    // Chỉ khai báo tham số phân trang trên reqData (countSql không dùng OFFSET/FETCH)
-    reqData.input('Offset', sql.Int, offset);
-    reqData.input('Limit', sql.Int, limit);
-    reqData.input('safeSortBy', sql.NVarChar(50), safeSortBy);
-
-    // Khai báo mỗi tham số lọc đúng 1 lần trên reqCount và reqData
-    const filterConds = [];
-
-    if (search) {
-      const searchLike = '%' + search + '%';
-      reqCount.input('search', sql.NVarChar(255), searchLike);
-      reqData.input('search', sql.NVarChar(255), searchLike);
-      filterConds.push(
-        '(v.LotId LIKE @search OR v.ProjectName LIKE @search OR v.ProjectCode LIKE @search ' +
-        'OR v.BuildCode LIKE @search OR v.MaterialName LIKE @search OR v.VendorName LIKE @search ' +
-        'OR v.Config LIKE @search OR v.Bill LIKE @search OR v.IV LIKE @search ' +
-        'OR CAST(v.QtyTonKho AS NVARCHAR(50)) LIKE @search OR CAST(v.ShipmentQty AS NVARCHAR(50)) LIKE @search)'
-      );
+    if (!isAll) {
+      reqData.input('Offset', sql.Int, offset);
+      reqData.input('PageSize', sql.Int, pageSize);
     }
 
-    if (project && project.toLowerCase() !== 'all') {
-      reqCount.input('project', sql.NVarChar(100), project);
-      reqData.input('project', sql.NVarChar(100), project);
-      filterConds.push('(v.ProjectCode = @project OR v.ProjectName = @project)');
+    const baseConds = [];
+    const viewConds = [];
+
+    if (projectId && !Number.isNaN(projectId)) {
+      reqCount.input('ProjectId', sql.Int, projectId);
+      reqData.input('ProjectId', sql.Int, projectId);
+      baseConds.push('lot.ProjectId = @ProjectId');
+      viewConds.push('v.ProjectId = @ProjectId');
+    } else if (project && project.toLowerCase() !== 'all') {
+      reqCount.input('Project', sql.NVarChar(100), project);
+      reqData.input('Project', sql.NVarChar(100), project);
+      baseConds.push('(p.ProjectCode = @Project OR p.ProjectName = @Project)');
+      viewConds.push('(v.ProjectCode = @Project OR v.ProjectName = @Project)');
     }
 
-    if (build) {
-      reqCount.input('build', sql.NVarChar(100), build);
-      reqData.input('build', sql.NVarChar(100), build);
-      filterConds.push('v.BuildCode = @build');
+    if (buildId && !Number.isNaN(buildId)) {
+      reqCount.input('BuildId', sql.Int, buildId);
+      reqData.input('BuildId', sql.Int, buildId);
+      baseConds.push('lot.BuildId = @BuildId');
+      viewConds.push('v.BuildId = @BuildId');
+    } else if (buildCode) {
+      reqCount.input('BuildCode', sql.NVarChar(100), buildCode);
+      reqData.input('BuildCode', sql.NVarChar(100), buildCode);
+      baseConds.push('b.BuildCode = @BuildCode');
+      viewConds.push('v.BuildCode = @BuildCode');
+    }
+
+    if (itemCategory && itemCategory.toLowerCase() !== 'all') {
+      reqCount.input('ItemCategory', sql.VarChar(30), itemCategory);
+      reqData.input('ItemCategory', sql.VarChar(30), itemCategory);
+      baseConds.push("COALESCE(lot.ItemCategory, 'NVL') = @ItemCategory");
+      viewConds.push('v.ItemCategory = @ItemCategory');
     }
 
     if (material) {
       const materialLike = '%' + material + '%';
-      reqCount.input('material', sql.NVarChar(255), materialLike);
-      reqData.input('material', sql.NVarChar(255), materialLike);
-      filterConds.push('(v.MaterialName LIKE @material OR v.Description LIKE @material)');
+      reqCount.input('Material', sql.NVarChar(255), materialLike);
+      reqData.input('Material', sql.NVarChar(255), materialLike);
+      baseConds.push('(m.MaterialName LIKE @Material OR m.Description LIKE @Material OR lot.PartNo LIKE @Material)');
+      viewConds.push('(v.MaterialName LIKE @Material OR v.Description LIKE @Material OR v.PartNo LIKE @Material)');
     }
 
     if (lotCode) {
       const lotCodeLike = '%' + lotCode + '%';
-      reqCount.input('lotCode', sql.NVarChar(100), lotCodeLike);
-      reqData.input('lotCode', sql.NVarChar(100), lotCodeLike);
-      filterConds.push('v.LotId LIKE @lotCode');
+      reqCount.input('LotCode', sql.NVarChar(100), lotCodeLike);
+      reqData.input('LotCode', sql.NVarChar(100), lotCodeLike);
+      baseConds.push('lot.Lot_ID LIKE @LotCode');
+      viewConds.push('v.LotId LIKE @LotCode');
     }
 
-    const whereSql = filterConds.length > 0 ? ' AND ' + filterConds.join(' AND ') : '';
+    if (keyword) {
+      const searchLike = '%' + keyword + '%';
+      reqCount.input('Keyword', sql.NVarChar(255), searchLike);
+      reqData.input('Keyword', sql.NVarChar(255), searchLike);
+      baseConds.push(
+        '(lot.Lot_ID LIKE @Keyword OR p.ProjectName LIKE @Keyword OR p.ProjectCode LIKE @Keyword ' +
+        'OR b.BuildCode LIKE @Keyword OR m.MaterialName LIKE @Keyword OR ven.VendorName LIKE @Keyword ' +
+        'OR COALESCE(lot.Config, m.Config) LIKE @Keyword OR lot.BillNo LIKE @Keyword OR lot.InvoiceNo LIKE @Keyword ' +
+        'OR lot.PartNo LIKE @Keyword OR lot.Location LIKE @Keyword)'
+      );
+      viewConds.push(
+        '(v.LotId LIKE @Keyword OR v.ProjectName LIKE @Keyword OR v.ProjectCode LIKE @Keyword ' +
+        'OR v.BuildCode LIKE @Keyword OR v.MaterialName LIKE @Keyword OR v.VendorName LIKE @Keyword ' +
+        'OR v.Config LIKE @Keyword OR v.Bill LIKE @Keyword OR v.IV LIKE @Keyword ' +
+        'OR v.PartNo LIKE @Keyword OR v.Location LIKE @Keyword)'
+      );
+    }
 
+    const baseWhereSql = baseConds.length > 0 ? ' AND ' + baseConds.join(' AND ') : '';
+    const viewWhereSql = viewConds.length > 0 ? ' AND ' + viewConds.join(' AND ') : '';
+
+    // 1. Dem truc tiep tren bang goc dbo.InventoryLots (bo qua window function & pivot)
     const countSql = `
-      SELECT COUNT(*) AS TotalCount
-      FROM dbo.vw_Web_InventorySummary v
-      WHERE 1=1${whereSql}`;
-    const countResult = await reqCount.query(countSql);
-    const totalCount = (countResult.recordset[0] && countResult.recordset[0].TotalCount) || 0;
-    const totalPages = Math.max(1, Math.ceil(totalCount / limit));
+      SELECT COUNT(1) AS TotalCount
+      FROM dbo.InventoryLots lot
+      LEFT JOIN dbo.Projects  p   ON lot.ProjectId = p.ProjectId
+      LEFT JOIN dbo.Builds    b   ON lot.BuildId = b.BuildId
+      LEFT JOIN dbo.Materials m   ON lot.MaterialID = m.MaterialID
+      LEFT JOIN dbo.Vendors   ven ON COALESCE(lot.VendorId, m.VendorId) = ven.VendorId
+      WHERE 1=1${baseWhereSql}
+      OPTION (RECOMPILE);`;
 
-    // Doc 100% tu Core SQL View dbo.vw_Web_InventorySummary (tinh ton kho dong tu InventoryTransactions)
+    // 2. Truy van du lieu trang tu Core View dbo.vw_Web_Inventory_WithOutbounds
+    const pagingClause = isAll ? '' : 'OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY';
     const dataSql = `
       SELECT
+        v.*,
         v.LotRecordId AS InventoryLotID,
-        v.LotRecordId,
         v.LotId AS LotCode,
-        v.ItemCategory,
         v.ReceivedDate AS ReceiveDate,
-        v.ShipmentQty,
-        v.QtyXuatHang,
         v.IQAScrap AS IQAScrapQty,
-        v.QtyTonKho AS StockQty,
-        v.TongQtyTonCaDon,
         v.Bill AS BillNo,
         v.IV AS InvoiceNo,
-        v.Location,
-        v.IQAResult,
-        v.DRI,
         v.CreatedAt AS CreateDate,
-        v.CreatedAt,
         ISNULL(LTRIM(RTRIM(v.Config)), '') AS LotConfig,
         v.ProjectId AS ProjectID,
-        v.ProjectCode,
-        v.ProjectName,
         v.BuildId AS BuildID,
-        v.BuildCode,
-        v.MaterialID,
-        v.MaterialName,
         v.Description AS MaterialDescRaw,
-        v.VendorName,
         CAST(v.ShipmentQty AS FLOAT) AS QtyBefore,
         CAST(v.QtyTonKho AS FLOAT) AS QtyAfter
-      FROM dbo.vw_Web_InventorySummary v
-      WHERE 1=1${whereSql}
-      ORDER BY
-        CASE WHEN @safeSortBy = 'CreateDate' THEN v.CreatedAt END ${sortDir},
-        CASE WHEN @safeSortBy = 'LotCode' THEN v.LotId END ${sortDir},
-        CASE WHEN @safeSortBy = 'ProjectCode' THEN v.ProjectCode END ${sortDir},
-        CASE WHEN @safeSortBy = 'ProjectName' THEN v.ProjectName END ${sortDir},
-        CASE WHEN @safeSortBy = 'BuildCode' THEN v.BuildCode END ${sortDir},
-        CASE WHEN @safeSortBy = 'MaterialName' THEN v.MaterialName END ${sortDir},
-        CASE WHEN @safeSortBy = 'VendorName' THEN v.VendorName END ${sortDir},
-        CASE WHEN @safeSortBy = 'MaterialDescription' THEN (ISNULL(v.MaterialName, '') + '_' + ISNULL(v.VendorName, '') + '_' + ISNULL(v.Config, '')) END ${sortDir},
-        CASE WHEN @safeSortBy = 'ReceiveDate' THEN v.ReceivedDate END ${sortDir},
-        CASE WHEN @safeSortBy = 'ShipmentQty' THEN v.ShipmentQty END ${sortDir},
-        CASE WHEN @safeSortBy = 'QtyBefore' THEN v.ShipmentQty END ${sortDir},
-        CASE WHEN @safeSortBy = 'QtyAfter' THEN v.QtyTonKho END ${sortDir},
-        CASE WHEN @safeSortBy = 'StockQty' THEN v.QtyTonKho END ${sortDir},
-        CASE WHEN @safeSortBy = 'IQAScrapQty' THEN v.IQAScrap END ${sortDir},
-        CASE WHEN @safeSortBy = 'DRI' THEN v.DRI END ${sortDir},
-        v.CreatedAt DESC,
-        v.LotRecordId DESC
-      OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;`;
+      FROM dbo.vw_Web_Inventory_WithOutbounds v
+      WHERE 1=1${viewWhereSql}
+      ORDER BY ${sortExpr} ${sortDir}, v.LotRecordId DESC
+      ${pagingClause}
+      OPTION (RECOMPILE);`;
 
-    const dataResult = await reqData.query(dataSql);
+    const [countResult, dataResult] = await Promise.all([
+      reqCount.query(countSql),
+      reqData.query(dataSql),
+    ]);
+
+    const totalItems = (countResult.recordset[0] && countResult.recordset[0].TotalCount) || 0;
 
     const lots = (dataResult.recordset || []).map((row) => {
       const materialDescription = formatMaterialDescription(
@@ -227,41 +272,35 @@ const getInventoryLotsPaginated = async (req, res) => {
 
       const qtyBefore = Number(row.QtyBefore) || 0;
       const qtyAfter = Number(row.QtyAfter) || 0;
+      const receivedIso = row.ReceivedDate ? new Date(row.ReceivedDate).toISOString().split('T')[0] : '';
+      const createdIso = row.CreatedAt ? new Date(row.CreatedAt).toISOString() : '';
 
       return {
+        ...row,
         InventoryLotID: row.InventoryLotID,
         LotRecordId: row.LotRecordId,
+        LotId: row.LotId,
         LotCode: row.LotCode,
-        ProjectName: row.ProjectName,
-        ProjectCode: row.ProjectCode,
-        BuildCode: row.BuildCode,
-        MaterialName: row.MaterialName,
-        VendorName: row.VendorName,
-        MaterialDescription: materialDescription,
-        ReceiveDate: row.ReceiveDate ? new Date(row.ReceiveDate).toISOString().split('T')[0] : '',
-        ShipmentQty: row.ShipmentQty ?? 0,
-        StockQty: row.StockQty ?? 0,
+        Bill: row.Bill,
         BillNo: row.BillNo,
+        IV: row.IV,
         InvoiceNo: row.InvoiceNo,
-        CreateDate: row.CreateDate ? new Date(row.CreateDate).toISOString() : '',
-        CreatedAt: row.CreatedAt ? new Date(row.CreatedAt).toISOString() : '',
+        MaterialDescription: materialDescription,
+        ReceivedDate: receivedIso,
+        ReceiveDate: receivedIso,
+        ShipmentQty: row.ShipmentQty ?? 0,
+        QtyXuatHang: row.QtyXuatHang ?? 0,
+        QtyTonKho: row.QtyTonKho ?? 0,
+        TongQtyTonCaDon: row.TongQtyTonCaDon ?? 0,
+        StockQty: row.QtyTonKho ?? row.StockQty ?? 0,
+        CreateDate: createdIso,
+        CreatedAt: createdIso,
         QtyBefore: qtyBefore,
         QtyAfter: qtyAfter,
       };
     });
 
-    res.json({
-      success: true,
-      data: lots,
-      pagination: {
-        currentPage: page,
-        pageSize: limit,
-        totalCount,
-        totalPages,
-        hasNextPage: page < totalPages,
-        hasPrevPage: page > 1,
-      },
-    });
+    res.json(buildPaginatedResponse(lots, { page, pageSize, totalItems, isAll }));
   } catch (error) {
     console.error('Error fetching inventory lots:', error);
     res.status(500).json({
@@ -276,6 +315,7 @@ const getInventoryLotsPaginated = async (req, res) => {
  * Query: page, limit, search
  */
 const getProjectsPaginated = (req, res) => runPaginatedSearchList(req, res, {
+  cacheFetcher: masterData.getProjects,
   countFromSql: 'dbo.Projects',
   selectColsSql: 'ProjectID, ProjectCode, ProjectName',
   fromSql: 'dbo.Projects',
@@ -289,11 +329,12 @@ const getProjectsPaginated = (req, res) => runPaginatedSearchList(req, res, {
  * Paginated vendors list with optional search.
  */
 const getVendorsPaginated = (req, res) => runPaginatedSearchList(req, res, {
+  cacheFetcher: masterData.getVendors,
   countFromSql: 'dbo.Vendors',
-  selectColsSql: 'VendorID, VendorName, Country, ContactName, Phone, Email, IsActive',
+  selectColsSql: 'VendorId AS VendorID, VendorName, Country, IsActive',
   fromSql: 'dbo.Vendors',
   searchWhereSql: 'VendorName LIKE @search OR Country LIKE @search',
-  orderBySql: 'VendorName ASC, VendorID DESC',
+  orderBySql: 'VendorName ASC, VendorId DESC',
   errorLabel: 'nhà cung cấp',
 });
 
@@ -302,6 +343,7 @@ const getVendorsPaginated = (req, res) => runPaginatedSearchList(req, res, {
  * Paginated builds list with optional search.
  */
 const getBuildsPaginated = (req, res) => runPaginatedSearchList(req, res, {
+  cacheFetcher: masterData.getBuilds,
   countFromSql: 'dbo.Builds b INNER JOIN dbo.Projects p ON p.ProjectID = b.ProjectID',
   selectColsSql: 'b.BuildID, b.BuildCode, b.ProjectID, p.ProjectCode, p.ProjectName',
   fromSql: 'dbo.Builds b INNER JOIN dbo.Projects p ON p.ProjectID = b.ProjectID',

@@ -12,11 +12,42 @@
  * ve thu muc local "mirror") nen ket qua duoc khu trung theo TEN FILE, uu tien ban co noi dung slide.
  */
 const { poolPromise, sql } = require('../config/db');
+const { parsePagination, buildPaginatedResponse } = require('../utils/pagination');
 const { ensureSlideIndexesTable } = require('../services/slideIndexer');
-const { renderSlidePng } = require('../services/slideRenderer');
+const { renderSlideImage, getCachedSlideInfo } = require('../services/slideRenderer');
 const fs = require('fs');
 const path = require('path');
 const { convertPptxToPdf } = require('../services/pdfConverter');
+
+// Cache trang thai Full-Text Index tren dbo.SlideIndexes (kiem tra 1 lan / tien trinh)
+let cachedFtsAvailable = null;
+
+const hasFullTextIndexOnSlides = async (pool) => {
+    if (cachedFtsAvailable !== null) return cachedFtsAvailable;
+    try {
+        const rs = await pool.request().query(`
+            SELECT
+                FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') AS installed,
+                CASE WHEN EXISTS (
+                    SELECT 1 FROM sys.fulltext_indexes
+                    WHERE object_id = OBJECT_ID(N'dbo.SlideIndexes') AND is_enabled = 1
+                ) THEN 1 ELSE 0 END AS indexed
+        `);
+        const row = rs.recordset && rs.recordset[0];
+        cachedFtsAvailable = Boolean(row && Number(row.installed) === 1 && Number(row.indexed) === 1);
+    } catch {
+        cachedFtsAvailable = false;
+    }
+    return cachedFtsAvailable;
+};
+
+/** Tao chuoi truy van CONTAINS an toan cho SQL Server Full-Text Search. */
+const buildFtsContainsExpr = (keyword) => {
+    const clean = String(keyword || '').replace(/["'*]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!clean) return null;
+    const tokens = clean.split(' ').filter(Boolean).map((t) => `"${t}*"`);
+    return tokens.join(' AND ');
+};
 
 /**
  * Giai ma fileId tu query (dung chung cho /file va /pdf):
@@ -94,94 +125,159 @@ const toOfficeViewerUrl = (webUrl, slideIndex) => {
     return `https://view.officeapps.live.com/op/embed.aspx?src=${src}`;
 };
 
-/** Cat doan snippet quanh tu khoa (toi da 220 ky tu). */
-const buildSnippet = (text, keyword, maxLen = 220) => {
-    const t = String(text || '');
-    if (!keyword) return t.slice(0, maxLen);
+/** Cat doan snippet ngan (~150 ky tu) quanh tu khoa tim thay — KHONG tra ve nguyen SlideText. */
+const buildSnippet = (text, keyword, maxLen = 150) => {
+    const t = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!t) return '';
+    if (!keyword) return t.slice(0, maxLen) + (t.length > maxLen ? '...' : '');
     const idx = t.toLowerCase().indexOf(String(keyword).toLowerCase());
-    if (idx < 0) return t.slice(0, maxLen);
-    const start = Math.max(0, idx - 60);
+    if (idx < 0) return t.slice(0, maxLen) + (t.length > maxLen ? '...' : '');
+    const half = Math.floor((maxLen - keyword.length) / 2);
+    const start = Math.max(0, idx - Math.max(30, half));
     const cut = t.slice(start, start + maxLen);
     return (start > 0 ? '...' : '') + cut + (start + maxLen < t.length ? '...' : '');
 };
 
-/** Tang 1: tim theo NOI DUNG slide (dbo.SlideIndexes). */
-const searchSlideRows = async (pool, keyword, top) => {
-    const result = await pool.request()
-        .input('Keyword', sql.NVarChar(200), `%${escapeLike(keyword)}%`)
-        .input('Top', sql.Int, top)
-        .query(`
-            SELECT TOP (@Top)
-                si.FileId, si.FileName, si.SharePointEmbedUrl, si.SlideIndex, si.SlideText,
-                pr.category_code, pr.sharepoint_web_url, pr.powerpoint_app_url, si.FileId AS file_path
+/** Tang 1: tim theo NOI DUNG slide (dbo.SlideIndexes) — tu dong dung FTS CONTAINS neu co, fallback LIKE + OFFSET/FETCH. */
+const searchSlideRows = async (pool, keyword, { offset, pageSize, categoryCode }) => {
+    const useFts = await hasFullTextIndexOnSlides(pool);
+    const ftsExpr = useFts ? buildFtsContainsExpr(keyword) : null;
+
+    const countReq = pool.request();
+    const dataReq = pool.request()
+        .input('Offset', sql.Int, offset)
+        .input('PageSize', sql.Int, pageSize);
+
+    let matchCond;
+    if (ftsExpr) {
+        countReq.input('FtsQuery', sql.NVarChar(400), ftsExpr);
+        dataReq.input('FtsQuery', sql.NVarChar(400), ftsExpr);
+        matchCond = 'CONTAINS(si.SlideText, @FtsQuery)';
+    } else {
+        const likeVal = `%${escapeLike(keyword)}%`;
+        countReq.input('Keyword', sql.NVarChar(250), likeVal);
+        dataReq.input('Keyword', sql.NVarChar(250), likeVal);
+        matchCond = "si.SlideText COLLATE Latin1_General_CI_AI LIKE @Keyword ESCAPE '\\'";
+    }
+
+    let catCond = '';
+    if (categoryCode && categoryCode.toLowerCase() !== 'all') {
+        countReq.input('CategoryCode', sql.NVarChar(50), categoryCode);
+        dataReq.input('CategoryCode', sql.NVarChar(50), categoryCode);
+        catCond = ' AND pr.category_code = @CategoryCode';
+    }
+
+    const [countRes, dataRes] = await Promise.all([
+        countReq.query(`
+            SELECT COUNT(1) AS TotalCount
             FROM dbo.SlideIndexes si
             LEFT JOIN dbo.PresentationReports pr ON pr.full_local_path = si.FileId
             WHERE si.SlideIndex > 0
-              AND si.SlideText COLLATE Latin1_General_CI_AI LIKE @Keyword ESCAPE '\\'
-            ORDER BY si.FileName, si.SlideIndex;
-        `);
-    return (result.recordset || []).map((r) => ({
-        type: 'slide',
-        fileId: r.FileId,
-        fileName: r.FileName,
-        slideIndex: r.SlideIndex,
-        snippet: buildSnippet(r.SlideText, keyword),
-        // Embed Viewer chuan cua SharePoint: ?action=embedview&wdSlideIndex=N
-        embedUrl: toEmbedUrl(r.SharePointEmbedUrl, r.SlideIndex),
-        // Backup: dich vu cong cong cua Microsoft (can file public)
-        officeViewerUrl: toOfficeViewerUrl(r.sharepoint_web_url, r.SlideIndex),
-        webUrl: r.sharepoint_web_url || null,
-        appUrl: r.powerpoint_app_url || null,
-        // Duong dan luu tren may (hien thi o thanh header cua khung xem)
-        filePath: r.file_path || r.FileId || null,
-        categoryCode: r.category_code || null,
-        contentIndexed: true,
-    }));
+              AND ${matchCond}${catCond}
+            OPTION (RECOMPILE);
+        `),
+        dataReq.query(`
+            SELECT
+                si.IndexId, si.FileId, si.FileName, si.SharePointEmbedUrl, si.SlideIndex, si.SlideText,
+                pr.report_id, pr.category_code, pr.sharepoint_web_url, pr.powerpoint_app_url,
+                pr.file_size_mb, pr.last_modified, si.FileId AS file_path,
+                (SELECT MAX(s2.SlideIndex) FROM dbo.SlideIndexes s2 WHERE s2.FileId = si.FileId) AS total_slides
+            FROM dbo.SlideIndexes si
+            LEFT JOIN dbo.PresentationReports pr ON pr.full_local_path = si.FileId
+            WHERE si.SlideIndex > 0
+              AND ${matchCond}${catCond}
+            ORDER BY si.FileName, si.SlideIndex
+            OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY
+            OPTION (RECOMPILE);
+        `),
+    ]);
+
+    const totalItems = (countRes.recordset[0] && countRes.recordset[0].TotalCount) || 0;
+    const rows = (dataRes.recordset || []).map((r) => {
+        const cached = getCachedSlideInfo(r.FileId, r.SlideIndex, r.report_id);
+        return {
+            type: 'slide',
+            IndexId: r.IndexId,
+            indexId: r.IndexId,
+            reportId: r.report_id ?? null,
+            fileId: r.FileId,
+            fileName: r.FileName,
+            slideIndex: r.SlideIndex,
+            totalSlides: cached?.totalSlides ?? r.total_slides ?? null,
+            snippet: buildSnippet(r.SlideText, keyword, 150),
+            SharePointEmbedUrl: toEmbedUrl(r.SharePointEmbedUrl, r.SlideIndex),
+            embedUrl: toEmbedUrl(r.SharePointEmbedUrl, r.SlideIndex),
+            officeViewerUrl: toOfficeViewerUrl(r.sharepoint_web_url, r.SlideIndex),
+            webUrl: r.sharepoint_web_url || null,
+            sharepoint_web_url: r.sharepoint_web_url || null,
+            appUrl: r.powerpoint_app_url || null,
+            powerpoint_app_url: r.powerpoint_app_url || null,
+            cachedImageUrl: cached ? cached.staticUrl : null,
+            filePath: r.file_path || r.FileId || null,
+            categoryCode: r.category_code || null,
+            fileSizeMb: r.file_size_mb ?? null,
+            lastModified: r.last_modified || null,
+            contentIndexed: true,
+        };
+    });
+
+    return { rows, totalItems, ftsUsed: Boolean(ftsExpr) };
 };
 
 /** Tang 2: tim theo TEN FILE / duong dan (gom ca file OneDrive chua tai ve may). */
-const searchFileRows = async (pool, keyword, top) => {
-    const result = await pool.request()
-        .input('Keyword', sql.NVarChar(200), `%${escapeLike(keyword)}%`)
-        .input('Top', sql.Int, top)
-        .query(`
-            SELECT TOP (@Top)
-                pr.report_id, pr.file_name, pr.full_local_path, pr.relative_path,
+const searchFileRows = async (pool, keyword, top, categoryCode = '') => {
+    const reqDb = pool.request()
+        .input('Keyword', sql.NVarChar(250), `%${escapeLike(keyword)}%`)
+        .input('Top', sql.Int, top);
+    let catCond = '';
+    if (categoryCode && categoryCode.toLowerCase() !== 'all') {
+        reqDb.input('CategoryCode', sql.NVarChar(50), categoryCode);
+        catCond = ' AND pr.category_code = @CategoryCode';
+    }
+    const result = await reqDb.query(`
+        SELECT TOP (@Top)
+            pr.report_id, pr.file_name, pr.full_local_path, pr.relative_path,
             pr.full_local_path AS file_path,
-                pr.sharepoint_web_url, pr.powerpoint_app_url, pr.category_code,
-                pr.file_size_mb, pr.last_modified,
-                CASE WHEN EXISTS (
-                        SELECT 1 FROM dbo.SlideIndexes si
-                        WHERE si.FileId = pr.full_local_path AND si.SlideIndex > 0
-                     ) THEN 1 ELSE 0 END AS is_indexed
-            FROM dbo.PresentationReports pr
-            WHERE pr.file_name COLLATE Latin1_General_CI_AI LIKE @Keyword ESCAPE '\\'
-               OR pr.relative_path COLLATE Latin1_General_CI_AI LIKE @Keyword ESCAPE '\\'
-               -- Ten file dung '_' thay cho dau cach (Lens_Blur_Report) nen doi '_' -> ' '
-               -- truoc khi so khop de go "lens blur" van tim thay.
-               OR REPLACE(pr.file_name, '_', ' ') COLLATE Latin1_General_CI_AI LIKE @Keyword ESCAPE '\\'
-               OR REPLACE(pr.relative_path, '_', ' ') COLLATE Latin1_General_CI_AI LIKE @Keyword ESCAPE '\\'
-            ORDER BY pr.file_name;
-        `);
-    return (result.recordset || []).map((r) => ({
-        type: 'file',
-        fileId: r.full_local_path,
-        fileName: r.file_name,
-        relativePath: r.relative_path,
-        slideIndex: null,
-        snippet: r.relative_path || '',
-        // File chua co slide duoc index -> mac dinh slide 1 de embed URL luon hop le
-        // (truoc day nhanh bi bo qua wdSlideIndex -> trinh duyet co the tai file ve may).
-        embedUrl: toEmbedUrl(r.sharepoint_web_url, 1),
-        officeViewerUrl: toOfficeViewerUrl(r.sharepoint_web_url, 1),
-        webUrl: r.sharepoint_web_url || null,
-        appUrl: r.powerpoint_app_url || null,
-        filePath: r.file_path || r.full_local_path || null,
-        categoryCode: r.category_code || null,
-        fileSizeMb: r.file_size_mb ?? null,
-        lastModified: r.last_modified || null,
-        contentIndexed: !!r.is_indexed,
-    }));
+            pr.sharepoint_web_url, pr.powerpoint_app_url, pr.category_code,
+            pr.file_size_mb, pr.last_modified,
+            (SELECT MAX(si.SlideIndex) FROM dbo.SlideIndexes si WHERE si.FileId = pr.full_local_path AND si.SlideIndex > 0) AS total_slides
+        FROM dbo.PresentationReports pr
+        WHERE (
+            pr.file_name COLLATE Latin1_General_CI_AI LIKE @Keyword ESCAPE '\\'
+            OR pr.relative_path COLLATE Latin1_General_CI_AI LIKE @Keyword ESCAPE '\\'
+            OR REPLACE(pr.file_name, '_', ' ') COLLATE Latin1_General_CI_AI LIKE @Keyword ESCAPE '\\'
+            OR REPLACE(pr.relative_path, '_', ' ') COLLATE Latin1_General_CI_AI LIKE @Keyword ESCAPE '\\'
+        )${catCond}
+        ORDER BY pr.file_name
+        OPTION (RECOMPILE);
+    `);
+    return (result.recordset || []).map((r) => {
+        const cached = getCachedSlideInfo(r.full_local_path, 1, r.report_id);
+        return {
+            type: 'file',
+            IndexId: null,
+            reportId: r.report_id ?? null,
+            fileId: r.full_local_path,
+            fileName: r.file_name,
+            relativePath: r.relative_path,
+            slideIndex: null,
+            totalSlides: cached?.totalSlides ?? r.total_slides ?? null,
+            snippet: buildSnippet(r.relative_path || '', keyword, 150),
+            SharePointEmbedUrl: toEmbedUrl(r.sharepoint_web_url, 1),
+            embedUrl: toEmbedUrl(r.sharepoint_web_url, 1),
+            officeViewerUrl: toOfficeViewerUrl(r.sharepoint_web_url, 1),
+            webUrl: r.sharepoint_web_url || null,
+            sharepoint_web_url: r.sharepoint_web_url || null,
+            appUrl: r.powerpoint_app_url || null,
+            powerpoint_app_url: r.powerpoint_app_url || null,
+            cachedImageUrl: cached ? cached.staticUrl : null,
+            filePath: r.file_path || r.full_local_path || null,
+            categoryCode: r.category_code || null,
+            fileSizeMb: r.file_size_mb ?? null,
+            lastModified: r.last_modified || null,
+            contentIndexed: Boolean(r.total_slides),
+        };
+    });
 };
 
 /** Thong ke do phu cua chi muc (hien banner canh bao tren UI). */
@@ -215,20 +311,23 @@ const searchSlides = async (req, res) => {
 
         const pool = await poolPromise;
         await ensureSlideIndexesTable(pool);
-        const top = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 200);
-        // includeFiles=0 -> chi tim theo noi dung slide (mac dinh 1: gom ca khop ten file)
+        const { page, pageSize, offset } = parsePagination(req.query, { defaultLimit: 50, maxLimit: 200 });
+        const categoryCode = String(req.query.categoryCode ?? req.query.category ?? '').trim();
         const includeFiles = String(req.query.includeFiles ?? '1') !== '0';
 
-        const slides = await searchSlideRows(pool, keyword, top);
+        const [slideRes, fileMatches, stats] = await Promise.all([
+            searchSlideRows(pool, keyword, { offset, pageSize, categoryCode }),
+            includeFiles && page === 1 ? searchFileRows(pool, keyword, pageSize, categoryCode) : Promise.resolve([]),
+            loadIndexStats(pool),
+        ]);
+
+        const slides = slideRes.rows;
         let files = [];
-        if (includeFiles) {
-            // Cung 1 file co the khop o NHIEU goc (OneDrive cloud-only + ban sao trong thu muc
-            // mirror) va o ca 2 tang -> khu trung theo TEN FILE, uu tien ket qua co noi dung slide.
-            // Chuan hoa NFC truoc khi so sanh: ten file tieng Viet co the o dang NFC/NFD khac nhau.
+        if (fileMatches.length > 0) {
             const normName = (v) => String(v || '').normalize('NFC').toLowerCase();
             const seenIds = new Set(slides.map((s) => String(s.fileId || '').toLowerCase()));
             const seenNames = new Set(slides.map((s) => normName(s.fileName)));
-            files = (await searchFileRows(pool, keyword, top)).filter((f) => {
+            files = fileMatches.filter((f) => {
                 const id = String(f.fileId || '').toLowerCase();
                 const name = normName(f.fileName);
                 if (seenIds.has(id) || seenNames.has(name)) return false;
@@ -237,20 +336,27 @@ const searchSlides = async (req, res) => {
                 return true;
             });
         }
-        const stats = await loadIndexStats(pool);
-        return res.json({
-            success: true,
-            keyword,
-            count: slides.length + files.length,
-            slideCount: slides.length,
-            fileCount: files.length,
-            stats,
-            // Con file chua tai ve may thi chi tim duoc theo TEN FILE -> nhac nguoi dung
-            note: stats.pendingFiles > 0
-                ? `Con ${stats.pendingFiles}/${stats.totalFiles} file chua tai ve may nen chi tim duoc theo TEN FILE (chua co noi dung slide).`
-                : null,
-            data: [...slides, ...files],
-        });
+
+        const combined = [...slides, ...files];
+        const totalItems = slideRes.totalItems + files.length;
+
+        return res.json(
+            buildPaginatedResponse(
+                combined,
+                { page, pageSize, totalItems },
+                {
+                    keyword,
+                    ftsUsed: slideRes.ftsUsed,
+                    count: combined.length,
+                    slideCount: slides.length,
+                    fileCount: files.length,
+                    stats,
+                    note: stats.pendingFiles > 0
+                        ? `Con ${stats.pendingFiles}/${stats.totalFiles} file chua tai ve may nen chi tim duoc theo TEN FILE (chua co noi dung slide).`
+                        : null,
+                },
+            ),
+        );
     } catch (error) {
         console.error('Loi search slide:', error);
         return res.status(500).json({ success: false, message: 'Loi he thong khi tim slide.', error: error.message });
@@ -258,42 +364,48 @@ const searchSlides = async (req, res) => {
 };
 
 /**
- * GET /api/slides/image?fileId=<duong dan local>&slideIndex=N
- *
- * Tra ve ANH PNG cua 1 slide de hien thi trong web (khu vuc den cua iframe SharePoint).
- * - `fileId` la DUONG DAN LOCAL cua file .pptx lay tu DB (frontend khong tu nhap gi).
- *   Server LUON kiem tra lai duong dan nay co that trong dbo.PresentationReports
- *   -> chong doc file ngoai thu vien.
- * - Token nhan qua query `?token=` vi the <img src> khong gui duoc header Authorization.
- *   Route nay da qua authMiddleware (hoac qua kiem tra token noi bo o day).
+ * GET /api/slides/image?fileId=<duong dan local>&slideIndex=N&reportId=...
+ * Tra ve anh nen JPEG (80%, rong 1280px) tu cache/slides/{report_id}/slide-{N}.jpg.
+ * Neu chua co cache: mo file 1 lan trong COM xuat tron cum [N-1, N, N+1, N+2].
  */
 const getSlideImage = async (req, res) => {
     try {
-        const fileId = String(req.query.fileId || '').trim();
+        const rawFileId = String(req.query.fileId || '').trim();
+        const reportIdParam = req.query.reportId ? parseInt(req.query.reportId, 10) : null;
         const slideIndex = Math.max(1, parseInt(req.query.slideIndex, 10) || 1);
-        if (!fileId) return res.status(400).json({ success: false, message: 'Thieu fileId.' });
+        if (!rawFileId && !reportIdParam) {
+            return res.status(400).json({ success: false, message: 'Thieu fileId hoac reportId.' });
+        }
 
         const pool = await poolPromise;
-        // Bat buoc: chi render file da duoc quet vao DB -> khong lo doc file bat ky.
-        const check = await pool.request()
-            .input('fileId', sql.NVarChar(255), fileId.slice(0, 255))
-            .query('SELECT TOP 1 full_local_path FROM dbo.PresentationReports WHERE full_local_path = @fileId');
-        const row = check.recordset && check.recordset[0];
+        let row = null;
+        if (reportIdParam && !Number.isNaN(reportIdParam)) {
+            const check = await pool.request()
+                .input('reportId', sql.Int, reportIdParam)
+                .query('SELECT TOP 1 report_id, full_local_path FROM dbo.PresentationReports WHERE report_id = @reportId');
+            row = check.recordset && check.recordset[0];
+        }
+        if (!row && rawFileId) {
+            const fileId = decodeFileId(rawFileId);
+            const check = await pool.request()
+                .input('fileId', sql.NVarChar(1000), fileId.slice(0, 1000))
+                .query('SELECT TOP 1 report_id, full_local_path FROM dbo.PresentationReports WHERE full_local_path = @fileId');
+            row = check.recordset && check.recordset[0];
+        }
         if (!row) {
             return res.status(404).json({ success: false, message: 'Khong tim thay file trong thu vien.' });
         }
 
-        const out = await renderSlidePng(row.full_local_path, slideIndex);
-        // res.sendFile tu dong nem loi 404/500 -> chi can set header roi tra file.
-        res.setHeader('Content-Type', 'image/png');
-        res.setHeader('Cache-Control', 'private, max-age=86400');
+        const out = await renderSlideImage(row.full_local_path, slideIndex, { reportId: row.report_id });
+        res.setHeader('Content-Type', out.contentType || 'image/jpeg');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader('X-Slide-Cached', out.cached ? '1' : '0');
+        if (out.totalSlides != null) res.setHeader('X-Slide-Total', String(out.totalSlides));
         return res.sendFile(out.file, (err) => {
-            if (err) console.error('Loi gui anh slide:', err.message);
+            if (err && !res.headersSent) console.error('Loi gui anh slide:', err.message);
         });
     } catch (error) {
         console.error('Loi render slide:', error);
-        // Khong tra nguyen loi PowerShell cho client (nhieu dong, lo thong tin may).
-        // Lay dung thong diep de nguoi dung hieu vi sao khong xem duoc.
         const raw = String(error && error.message ? error.message : '');
         let friendly = 'Khong render duoc anh slide.';
         if (/ngoai khoang 1\.\./i.test(raw)) {
@@ -302,7 +414,7 @@ const getSlideImage = async (req, res) => {
             friendly = 'File .pptx chua duoc tai ve may (OneDrive cloud-only) - hay tai ve file roi quet lai chi muc.';
         } else if (/Chi ho tro file/i.test(raw)) {
             friendly = 'Chi ho tro file .pptx.';
-        } else if (/PowerPoint khong xuat duoc/i.test(raw)) {
+        } else if (/PowerPoint khong xuat duoc|vuot qua thoi gian cho/i.test(raw)) {
             friendly = 'PowerPoint khong xuat duoc anh slide. Hay thu lai hoac mo file bang PowerPoint de kiem tra.';
         }
         return res.status(500).json({ success: false, message: friendly });

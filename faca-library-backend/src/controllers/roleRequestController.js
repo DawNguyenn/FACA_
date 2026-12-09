@@ -1,12 +1,12 @@
 const { sql, poolPromise } = require('../config/db');
+const { isAdmin: isAdminRole } = require('../utils/roles');
+const { getRoles: getCachedRoles } = require('../services/masterData.service');
 
-// 1. GET /api/role-requests/roles — danh sách vai trò (để người dùng chọn)
+// 1. GET /api/role-requests/roles — danh sách vai trò (từ MasterData cache)
 const getRoles = async (req, res) => {
     try {
-        const pool = await poolPromise;
-        const result = await pool.request()
-            .query('SELECT role_id AS id, role_name AS name FROM dbo.roles ORDER BY role_id');
-        res.status(200).json({ success: true, data: result.recordset });
+        const roles = await getCachedRoles();
+        res.status(200).json({ success: true, data: roles });
     } catch (error) {
         console.error('Lỗi khi lấy danh sách vai trò:', error);
         res.status(500).json({ success: false, message: 'Lỗi hệ thống khi tải vai trò.', error: error.message });
@@ -250,7 +250,7 @@ const deleteMyRequest = async (req, res) => {
         }
 
         const pool = await poolPromise;
-        const isAdmin = Number(req.user?.roleId) === 1;
+        const isAdmin = isAdminRole(req.user);
 
         // 1) Quản trị viên: xóa vĩnh viễn (bản ghi mất khỏi cả trang Admin)
         if (isAdmin) {

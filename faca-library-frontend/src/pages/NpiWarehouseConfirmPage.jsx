@@ -8,7 +8,6 @@ import {
   Select,
   Tag,
   message,
-  Space,
   Typography,
   Badge,
   Spin,
@@ -27,18 +26,25 @@ import {
   fetchNpiRequestDetail,
   confirmNpiRequestWarehouse,
 } from '../services/npiRequestService';
+import { canEditWarehouseUser } from '../services/authUtils';
 import { getCurrentUser, stripEmailPrefix } from '../utils/userHelpers';
 import { formatVnDate, formatVnDateTime } from '../utils/vnDateTime';
 import {
   IQC_RESULT_OPTIONS,
   NPI_WH_STATUS_BADGE as STATUS_BADGE,
 } from '../components/npi/npiConfig';
+import {
+  PageContainer,
+  PageHeaderCard,
+  PageContentCard,
+} from '../components/common/PageContainer';
 
 const { Text } = Typography;
 const { Option } = Select;
 
 export const NpiWarehouseConfirmPage = () => {
   const currentUser = getCurrentUser();
+  const canConfirmWarehouse = canEditWarehouseUser(currentUser);
   const defaultWarehouseSignature = stripEmailPrefix(
     currentUser?.full_name || currentUser?.fullName || currentUser?.username || ''
   );
@@ -259,16 +265,21 @@ export const NpiWarehouseConfirmPage = () => {
       key: 'action',
       width: 155,
       align: 'center',
-      render: (_, record) => (
-        <Button
-          type="primary"
-          icon={<InboxOutlined />}
-          onClick={() => openRequestModal(record, false)}
-          disabled={loading}
-        >
-          Xác nhận xuất kho
-        </Button>
-      ),
+      render: (_, record) => {
+        if (!canConfirmWarehouse) {
+          return <span style={{ color: '#999', fontSize: 12 }}>Chỉ WareHouse / Admin</span>;
+        }
+        return (
+          <Button
+            type="primary"
+            icon={<InboxOutlined />}
+            onClick={() => openRequestModal(record, false)}
+            disabled={loading}
+          >
+            Xác nhận xuất kho
+          </Button>
+        );
+      },
     },
   ];
 
@@ -492,26 +503,18 @@ export const NpiWarehouseConfirmPage = () => {
     : '-';
 
   return (
-    <div style={{ padding: 24 }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 16,
-          marginBottom: 20,
-          flexWrap: 'wrap',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
-          <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600 }}>
-            <InboxOutlined /> Xác nhận xuất kho NPI (R&D Warehouse Staff)
-          </h2>
-          <Text type="secondary">
-            Xác nhận cấp phát vật tư sau duyệt PM và đối chiếu lịch sử phiếu đã xuất kho.
-          </Text>
-        </div>
-        <Space>
+    <PageContainer>
+      <PageHeaderCard
+        accent="emerald"
+        icon={<InboxOutlined />}
+        title="Xác nhận xuất kho NPI (R&D Warehouse Staff)"
+        subtitle="Xác nhận cấp phát vật tư sau duyệt PM và đối chiếu lịch sử phiếu đã xuất kho."
+        actions={
+          <Button icon={<ReloadOutlined />} onClick={loadData} loading={loading}>
+            Làm mới
+          </Button>
+        }
+        filters={
           <Segmented
             value={activeTab}
             onChange={(val) => setActiveTab(val)}
@@ -528,33 +531,32 @@ export const NpiWarehouseConfirmPage = () => {
               },
             ]}
           />
-          <Button icon={<ReloadOutlined />} onClick={loadData} loading={loading}>
-            Làm mới
-          </Button>
-        </Space>
-      </div>
+        }
+      />
 
-      {activeTab === 'pending' ? (
-        <Table
-          rowKey="RequestID"
-          columns={pendingColumns}
-          dataSource={requests}
-          loading={loading}
-          size="middle"
-          scroll={{ x: 'max-content' }}
-          locale={{ emptyText: 'Không có phiếu nào chờ kho xác nhận xuất.' }}
-        />
-      ) : (
-        <Table
-          rowKey="RequestID"
-          columns={historyColumns}
-          dataSource={historyList}
-          loading={loading}
-          size="middle"
-          scroll={{ x: 'max-content' }}
-          locale={{ emptyText: 'Chưa có phiếu nào được xác nhận xuất kho.' }}
-        />
-      )}
+      <PageContentCard padded>
+        {activeTab === 'pending' ? (
+          <Table
+            rowKey="RequestID"
+            columns={pendingColumns}
+            dataSource={requests}
+            loading={loading}
+            size="middle"
+            scroll={{ x: 'max-content' }}
+            locale={{ emptyText: 'Không có phiếu nào chờ kho xác nhận xuất.' }}
+          />
+        ) : (
+          <Table
+            rowKey="RequestID"
+            columns={historyColumns}
+            dataSource={historyList}
+            loading={loading}
+            size="middle"
+            scroll={{ x: 'max-content' }}
+            locale={{ emptyText: 'Chưa có phiếu nào được xác nhận xuất kho.' }}
+          />
+        )}
+      </PageContentCard>
 
       <Modal
         title={
@@ -673,7 +675,7 @@ export const NpiWarehouseConfirmPage = () => {
           </>
         )}
       </Modal>
-    </div>
+    </PageContainer>
   );
 };
 

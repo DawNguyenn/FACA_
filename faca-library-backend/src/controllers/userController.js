@@ -1,4 +1,4 @@
-﻿const { poolPromise, sql } = require('../config/db');
+const { poolPromise, sql } = require('../config/db');
 
 const VALID_STATUSES = ['active', 'inactive', 'blocked'];
 const VALID_LANGUAGES = ['vi', 'en', 'ko'];
@@ -48,10 +48,11 @@ const normalizeEmployeeCode = (code) => {
 const isValidEmployeeCode = (code) => !code || EMPLOYEE_CODE_REGEX.test(code);
 
 async function findRoleId(roleName) {
+    if (!roleName) return null;
     const pool = await poolPromise;
     const result = await pool.request()
-        .input('role_name', sql.NVarChar, roleName)
-        .query('SELECT role_id FROM dbo.roles WHERE role_name = @role_name');
+        .input('role_name', sql.NVarChar, String(roleName).trim())
+        .query('SELECT role_id FROM dbo.roles WHERE LOWER(LTRIM(RTRIM(role_name))) = LOWER(@role_name)');
     return result.recordset.length ? result.recordset[0].role_id : null;
 }
 

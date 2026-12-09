@@ -18,6 +18,7 @@ const {
     buildWarehouseRowPayload,
     syncWarehouseRows,
 } = require('./warehouseSyncService');
+const { runFullEtl } = require('./eltSyncService');
 
 // Column variants for dynamic header mapping (Case-insensitive & Trim)
 // Used to match Excel header names against multiple possible variants
@@ -580,6 +581,18 @@ async function processExcelStream(filePath, importId, userId) {
     }
 
     // ----------------------------------------------------------------
+    // 2c. Tu dong kich hoat ETL tong (EXEC dbo.sp_ETL_RunAll) trong try/catch
+    //     de dong bo du lieu tu Staging -> Core + UPDATE STATISTICS ngay lap tuc.
+    // ----------------------------------------------------------------
+    let etlSummary = null;
+    try {
+        const etlResult = await runFullEtl(pool);
+        etlSummary = etlResult?.summary || null;
+    } catch (etlErr) {
+        console.error('[importService] Tự động chạy sp_ETL_RunAll sau import thất bại:', etlErr.message);
+    }
+
+    // ----------------------------------------------------------------
     // 3. Clean up the uploaded temp file and the reordered copy (if any)
     // ----------------------------------------------------------------
     fs.unlink(filePath, (err) => {
@@ -601,6 +614,7 @@ async function processExcelStream(filePath, importId, userId) {
         totalWarehouseLotsSynced,
         totalWarehouseTxInserted,
         spResult: spResult?.recordset?.[0] || null,
+        etlSummary,
         sheetStats,
         sheetTitle: primarySheetTitle,
         sheetTitles,

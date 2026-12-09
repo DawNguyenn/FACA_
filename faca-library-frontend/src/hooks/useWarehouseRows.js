@@ -160,7 +160,7 @@ export default function useWarehouseRows({ source, onLoaded }) {
                     setTableData(res.data || []);
                     const pg = res.pagination || {};
                     setTotalPages(pg.totalPages || 1);
-                    setTotalRows(pg.totalRows || 0);
+                    setTotalRows(pg.totalItems ?? pg.totalRows ?? pg.totalCount ?? 0);
                     setPage(pg.page || page);
                     if (onLoadedRef.current) onLoadedRef.current(res);
                 } else {

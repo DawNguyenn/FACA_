@@ -7,9 +7,8 @@ import {
     KeyRound, Pencil, History, Layers, ArrowDownToLine, ArrowUpFromLine, ClipboardCheck,
     ClipboardList, CheckSquare, ArrowLeftRight, FlaskConical
 } from 'lucide-react';
-import { fetchCurrentUser } from '../../services/authService';
 import { fetchPendingRoleRequestCount } from '../../services/roleRequestService';
-import { canEditWarehouseUser, getUserRoleId, ROLE_ID } from '../../services/authUtils';
+import { useAuth } from '../../hooks/useAuth';
 import { LANGUAGES } from '../../i18n';
 import '../../styles/Header.css';
 
@@ -32,53 +31,19 @@ const Header = () => {
         }
     };
 
-    const [user, setUser] = useState(null);
-    const [loading, setLoading] = useState(true);
-
-    useEffect(() => {
-        const fetchUser = async () => {
-            const token = localStorage.getItem('token');
-            if (!token) {
-                setUser(null);
-                setLoading(false);
-                return;
-            }
-
-            try {
-                const res = await fetchCurrentUser();
-                const data = res.data?.user || res.data;
-                setUser(data);
-                if (data) {
-                    localStorage.setItem('user', JSON.stringify(data));
-                }
-            } catch (err) {
-                console.error('Không thể xác thực token qua API:', err);
-                const cachedUser = localStorage.getItem('user');
-                if (cachedUser) {
-                    try {
-                        setUser(JSON.parse(cachedUser));
-                    } catch {
-                        setUser(null);
-                    }
-                } else {
-                    setUser(null);
-                }
-            } finally {
-                setLoading(false);
-            }
-        };
-
-        fetchUser();
-
-        const handleUserUpdated = () => fetchUser();
-        window.addEventListener('user:updated', handleUserUpdated);
-        return () => window.removeEventListener('user:updated', handleUserUpdated);
-    }, []);
+    const {
+        user,
+        loading,
+        isAdmin,
+        canApproveMaterialRequest: canConfirmPm,
+        canEditWarehouse: canEditWh,
+        logout,
+    } = useAuth();
 
     useEffect(() => {
         const loadPendingCount = async () => {
             const token = localStorage.getItem('token');
-            if (!token) return;
+            if (!token || !isAdmin) return;
             try {
                 const res = await fetchPendingRoleRequestCount();
                 setPendingRequests(res.data?.pending || 0);
@@ -90,20 +55,14 @@ const Header = () => {
         const onUserUpdated = () => loadPendingCount();
         window.addEventListener('user:updated', onUserUpdated);
         return () => window.removeEventListener('user:updated', onUserUpdated);
-    }, []);
+    }, [isAdmin]);
 
-    const isAdmin = getUserRoleId(user) === ROLE_ID.ADMIN;
-
-    const avatarUrl = user ? (user.avatar_url || user.AvatarUrl || user.avatarUrl) : null;
-    const canEditWh = canEditWarehouseUser(user);
+    const avatarUrl = user?.avatar_url || null;
     // Chỉ ADMIN được vào trang duyệt phiếu NPI (R&D PM Confirm)
-    const canConfirmPm =
-        user && getUserRoleId(user) === ROLE_ID.ADMIN;
+    // R&D PM Confirm: chỉ PM (role_id = 2) và Admin (role_id = 1) được duyệt phiếu NPI.
 
     const handleLogout = () => {
-        localStorage.removeItem('token');
-        localStorage.removeItem('user');
-        setUser(null);
+        logout();
         navigate('/login');
     };
 
@@ -389,16 +348,16 @@ const Header = () => {
                                     )}
                                 </div>
                                 <div className="user-info-text">
-                                    <span className="user-name">{user.fullName || user.full_name || user.Username || user.username || user.email}</span>
-                                    <span className="user-dept">{user.department || user.Department || t('header.defaultDept')}</span>
+                                    <span className="user-name">{user.full_name || user.email}</span>
+                                    <span className="user-dept">{user.department || t('header.defaultDept')}</span>
                                 </div>
                             </div>
 
                             {isProfileOpen && (
                                 <div className="profile-popover" onMouseLeave={() => setIsProfileOpen(false)}>
                                     <div className="popover-header">
-                                        <strong>{user.fullName || user.full_name || user.Username || user.username}</strong>
-                                        <span>{user.email || user.Email}</span>
+                                        <strong>{user.full_name || user.email}</strong>
+                                        <span>{user.email}</span>
                                     </div>
                                     <hr />
                                     <button

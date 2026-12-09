@@ -6,7 +6,7 @@
 const express = require('express');
 const router = express.Router();
 const authMiddleware = require('../middlewares/authMiddleware');
-const { requireRoles } = require('../middlewares/roleMiddleware');
+const { requireWarehouseLab } = require('../middlewares/roleMiddleware');
 const {
     importInventory,
     getImportStatus,
@@ -15,9 +15,7 @@ const {
     upload,
 } = require('../controllers/inventoryImportController');
 
-// Chỉ Admin (role_id=1) hoặc Warehouse (role_id=4) mới được IMPORT dữ liệu
-const IMPORT_ROLES = [1, 4];
-
+// Chỉ Admin (role_id=1) hoặc WareHouse (role_id=3) mới được IMPORT dữ liệu
 // GET /api/inventory
 router.get('/', authMiddleware, getInventoryLots);
 
@@ -25,7 +23,7 @@ router.get('/', authMiddleware, getInventoryLots);
 router.post(
     '/import',
     authMiddleware,
-    requireRoles(IMPORT_ROLES),
+    requireWarehouseLab,
     (req, res, next) => {
         upload.single('file')(req, res, (err) => {
             if (err) {

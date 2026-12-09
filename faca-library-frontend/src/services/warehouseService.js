@@ -34,17 +34,25 @@ export const fetchWarehouseSources = () => getJSON('/warehouse/sources');
  */
 export const fetchWarehouseRows = (
     source,
-    { page = 1, limit = PAGE_LIMIT, search = '', sortBy = '', sortDir = '', filters = null, signal } = {},
+    { page = 1, pageSize, limit = PAGE_LIMIT, search = '', keyword = '', sortBy = '', sortDir = '', sortOrder = '', filters = null, signal } = {},
 ) => {
+    const resolvedSize = pageSize ?? limit;
+    const resolvedSearch = keyword || search;
+    const resolvedDir = (sortOrder || sortDir) === 'desc' ? 'desc' : 'asc';
     const params = new URLSearchParams({
         page: String(page),
-        limit: String(limit),
+        pageSize: String(resolvedSize),
+        limit: String(resolvedSize),
     });
-    if (search) params.set('search', search);
+    if (resolvedSearch) {
+        params.set('keyword', resolvedSearch);
+        params.set('search', resolvedSearch);
+    }
     // Chỉ gửi tham số sắp xếp khi người dùng đã click 1 cột (backend whitelist lại lần nữa)
     if (sortBy) {
         params.set('sortBy', sortBy);
-        params.set('sortDir', sortDir === 'desc' ? 'desc' : 'asc');
+        params.set('sortOrder', resolvedDir);
+        params.set('sortDir', resolvedDir);
     }
     // Bộ lọc đa cột kiểu Excel — backend parse JSON + whitelist cột
     if (filters && Object.keys(filters).length) params.set('filters', JSON.stringify(filters));

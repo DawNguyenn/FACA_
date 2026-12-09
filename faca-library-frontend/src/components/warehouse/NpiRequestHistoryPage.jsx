@@ -29,6 +29,11 @@ import {
 } from '../../services/npiRequestService';
 import '../../styles/WarehouseForms.css';
 import { formatVnDate, formatVnDateTime } from '../../utils/vnDateTime';
+import {
+  PageContainer,
+  PageHeaderCard,
+  PageContentCard,
+} from '../common/PageContainer';
 
 const { Text } = Typography;
 const { Option } = Select;
@@ -265,65 +270,39 @@ export const NpiRequestHistoryPage = () => {
   const columns = useMemo(() => buildColumns(openDetailModal), [openDetailModal]);
 
   return (
-    <div className="warehouse-form-page">
-      <style>{`
-        .npi-clean-search.ant-input-affix-wrapper {
-          padding: 4px 11px !important;
-          border-radius: 8px !important;
-          background: #fff !important;
+    <PageContainer>
+      <PageHeaderCard
+        accent="emerald"
+        icon={<HistoryOutlined />}
+        title="Lịch sử yêu cầu cấp phát vật tư - Kho NPI"
+        subtitle="Công ty TNHH LG Innotek Việt Nam Hải Phòng · Theo dõi trạng thái duyệt PM, lý do từ chối và lịch sử xuất kho đối chiếu."
+        actions={
+          <Space wrap>
+            <Button icon={<ReloadOutlined />} onClick={fetchHistory} loading={loading}>
+              Làm mới
+            </Button>
+            <Button
+              type="primary"
+              onClick={() => navigate('/warehouse/material-issuance')}
+            >
+              + Tạo phiếu mới
+            </Button>
+          </Space>
         }
-        .npi-clean-search.ant-input-affix-wrapper > input.ant-input,
-        .npi-clean-search.ant-input-affix-wrapper input {
-          border: none !important;
-          outline: none !important;
-          box-shadow: none !important;
-          background: transparent !important;
-          padding: 0 !important;
-          border-radius: 0 !important;
-        }
-      `}</style>
-
-      <div className="warehouse-form-card" style={{ maxWidth: '100%', width: '100%' }}>
-        <div className="warehouse-form-header">
-          <div className="warehouse-form-header-row">
-            <div className="warehouse-form-title-content">
-              <h2 className="warehouse-form-title">
-                <HistoryOutlined /> Lịch sử yêu cầu cấp phát vật tư - Kho NPI
-              </h2>
-              <p className="warehouse-form-subtitle">
-                Công ty TNHH LG Innotek Việt Nam Hải Phòng · Theo dõi trạng thái duyệt PM, lý do từ chối và lịch sử xuất kho đối chiếu.
-              </p>
-            </div>
-            <Space>
-              <Button icon={<ReloadOutlined />} onClick={fetchHistory} loading={loading}>
-                Làm mới
-              </Button>
-              <button
-                type="button"
-                className="warehouse-form-back-btn"
-                onClick={() => navigate('/warehouse/material-issuance')}
-              >
-                + Tạo phiếu mới
-              </button>
-            </Space>
-          </div>
-        </div>
-
-        <div className="warehouse-form-body">
-          <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
+        filters={
+          <Space wrap size="middle">
             <Input
               allowClear
-              className="npi-clean-search"
               prefix={<SearchOutlined style={{ color: '#9ca3af' }} />}
               placeholder="Tìm mã phiếu, vật tư, PartNo, Lot ID, người yêu cầu..."
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
-              style={{ width: 340 }}
+              style={{ width: 340, maxWidth: '100%' }}
             />
             <Select
               value={statusFilter}
               onChange={setStatusFilter}
-              style={{ width: 230 }}
+              style={{ width: 240 }}
             >
               <Option value="ALL">Tất cả trạng thái</Option>
               <Option value="PENDING_PM">Chờ PM duyệt</Option>
@@ -331,20 +310,22 @@ export const NpiRequestHistoryPage = () => {
               <Option value="COMPLETED">Đã xuất kho · Hoàn tất</Option>
               <Option value="REJECTED">PM đã từ chối</Option>
             </Select>
-          </div>
+          </Space>
+        }
+      />
 
-          <Table
-            rowKey="rowKey"
-            columns={columns}
-            dataSource={filteredRows}
-            loading={loading}
-            size="small"
-            scroll={{ x: 2450 }}
-            pagination={{ pageSize: 20, showSizeChanger: true }}
-            locale={{ emptyText: 'Chưa có yêu cầu cấp phát NPI nào.' }}
-          />
-        </div>
-      </div>
+      <PageContentCard padded>
+        <Table
+          rowKey="rowKey"
+          columns={columns}
+          dataSource={filteredRows}
+          loading={loading}
+          size="small"
+          scroll={{ x: 'max-content' }}
+          pagination={{ pageSize: 20, showSizeChanger: true }}
+          locale={{ emptyText: 'Chưa có yêu cầu cấp phát NPI nào.' }}
+        />
+      </PageContentCard>
 
       <Modal
         title={
@@ -452,7 +433,7 @@ export const NpiRequestHistoryPage = () => {
           </>
         )}
       </Modal>
-    </div>
+    </PageContainer>
   );
 };
 

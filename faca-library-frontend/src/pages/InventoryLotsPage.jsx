@@ -25,6 +25,7 @@ export default function InventoryLotsPage() {
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [selectedProject, setSelectedProject] = useState('All');
+  const [selectedCategory, setSelectedCategory] = useState('All');
   const [sortBy, setSortBy] = useState('CreatedAt');
   const [sortDir, setSortDir] = useState('desc');
   const [detailLot, setDetailLot] = useState(null);
@@ -79,17 +80,19 @@ export default function InventoryLotsPage() {
       limit,
       search,
       selectedProject,
+      selectedCategory,
       sortBy,
       sortDir,
     ],
     queryFn: async () => {
       const res = await getPaginatedInventoryRnD({
         page,
-        limit,
-        search: search || undefined,
+        pageSize: limit,
+        keyword: search || undefined,
         project: selectedProject === 'All' ? undefined : selectedProject,
+        itemCategory: selectedCategory === 'All' ? undefined : selectedCategory,
         sortBy,
-        sortDir,
+        sortOrder: sortDir,
       });
       return res;
     },
@@ -100,7 +103,7 @@ export default function InventoryLotsPage() {
   const inventoryLots = useMemo(() => data?.data ?? [], [data?.data]);
   const pagination = data?.pagination ?? {};
   const totalPages = pagination.totalPages ?? 1;
-  const totalRows = pagination.totalCount ?? pagination.totalRows ?? inventoryLots.length;
+  const totalRows = pagination.totalItems ?? pagination.totalCount ?? pagination.totalRows ?? inventoryLots.length;
 
   // Tổng hợp danh sách Tab/Sheet: gộp từ API Projects + các Project đang có trong dữ liệu lots (tránh bị thiếu tab)
   const projects = useMemo(() => {
@@ -210,6 +213,25 @@ export default function InventoryLotsPage() {
               </button>
             ))}
           </div>
+
+          {/* Bộ lọc nhóm vật tư (ItemCategory từ Core View) */}
+          <select
+            value={selectedCategory}
+            onChange={(e) => {
+              setSelectedCategory(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+          >
+            <option value="All">Tất cả nhóm (Category)</option>
+            <option value="NVL">NVL</option>
+            <option value="HTCC">HTCC</option>
+            <option value="CAP">CAP</option>
+            <option value="TRAY">TRAY</option>
+            <option value="SMT">SMT</option>
+            <option value="SPARE_PART">SPARE_PART</option>
+            <option value="TONG_TON">TONG_TON</option>
+          </select>
 
           {/* Thanh tìm kiếm */}
           <div className="relative flex-1 min-w-[220px]">
@@ -389,35 +411,35 @@ export default function InventoryLotsPage() {
                     className="transition hover:bg-slate-50"
                   >
                     <td className="px-4 py-3 font-medium text-slate-800">
-                      {lot.LotCode}
+                      {lot.LotId || lot.LotCode || '-'}
                     </td>
                     <td className="px-4 py-3 text-slate-600">
                       <div className="font-medium text-slate-700">
-                        {lot.ProjectName}
+                        {lot.ProjectName || lot.Model}
                       </div>
-                      <div className="text-xs text-slate-400">{lot.BuildCode}</div>
+                      <div className="text-xs text-slate-400">{lot.BuildCode || lot.Build}</div>
                     </td>
                     <td className="px-4 py-3 text-slate-600">
-                      {lot.MaterialDescription || lot.MaterialName || '-'}
+                      {lot.MaterialDescription || lot.MaterialName || lot.Material || '-'}
                     </td>
                     <td className="px-4 py-3 text-slate-600">
-                      {formatDate(lot.ReceiveDate)}
+                      {formatDate(lot.ReceivedDate || lot.ReceiveDate)}
                     </td>
                     <td className="px-4 py-3 text-right text-slate-600">
-                      {(lot.QtyBefore ?? 0).toLocaleString('vi-VN')}
+                      {(lot.ShipmentQty ?? lot.QtyBefore ?? 0).toLocaleString('vi-VN')}
                     </td>
                     <td className="px-4 py-3 text-right text-slate-600">
-                      {(lot.QtyAfter ?? 0).toLocaleString('vi-VN')}
+                      {(lot.QtyTonKho ?? lot.QtyAfter ?? 0).toLocaleString('vi-VN')}
                     </td>
                     <td className="px-4 py-3 text-right">
                       <span
                         className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                          (lot.StockQty ?? 0) > 0
+                          (lot.QtyTonKho ?? lot.StockQty ?? 0) > 0
                             ? 'bg-emerald-100 text-emerald-700'
                             : 'bg-red-100 text-red-600'
                         }`}
                       >
-                        {lot.StockQty ?? 0}
+                        {lot.QtyTonKho ?? lot.StockQty ?? 0}
                       </span>
                     </td>
                     <td className="px-4 py-3 text-center text-slate-600">

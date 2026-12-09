@@ -12,7 +12,7 @@ import { useTranslation } from 'react-i18next';
 import {
     Search, AlertCircle, RefreshCw, FileText,
     Image as ImageIcon, Presentation, FileSearch, Download,
-    Maximize, Clock, Flame, Trash2, MonitorPlay, ChevronRight, Layers,
+    Maximize, Clock, Flame, Trash2, MonitorPlay, ChevronRight, ChevronLeft, Layers, ExternalLink,
 } from 'lucide-react';
 import { API_URL } from '../services/apiClient';
 import { searchSlides, reindexSlides } from '../services/slideService';
@@ -32,6 +32,8 @@ const EMPTY_PDF_MATCHES = { total: 0, pages: [] };
 const QUICK_KEYWORDS = ['short circuit', 'lens blur', 'sensor test', 'Bao cao loi Q3'];
 const RECENT_KEY = 'slide-recent-searches';
 const MAX_RECENT = 8;
+const SEARCH_PAGE_SIZE = 30;
+const STATIC_ORIGIN = String(API_URL || '').replace(/\/api\/?$/i, '');
 
 function folderOf(fullPath) {
     const s = String(fullPath || '').replace(/[\\/]+$/, '');
@@ -50,13 +52,23 @@ function pdfUrlOf(selected) {
     return `${API_URL}/slides/pdf?${qs.toString()}`;
 }
 
-function thumbUrlOf(item) {
+function buildSlideImageUrl(item, slideNo) {
     if (!item || !item.fileId) return '';
-    const idx = Math.max(1, Number(item.slideIndex) || 1);
+    const idx = Math.max(1, Number(slideNo) || Number(item.slideIndex) || 1);
+    if (item.cachedImageUrl && idx === Math.max(1, Number(item.slideIndex) || 1)) {
+        return `${STATIC_ORIGIN}${item.cachedImageUrl}`;
+    }
     const qs = new URLSearchParams({ fileId: item.fileId, slideIndex: String(idx) });
+    if (item.reportId != null) qs.set('reportId', String(item.reportId));
     const token = localStorage.getItem('token') || '';
     if (token) qs.set('token', token);
     return `${API_URL}/slides/image?${qs.toString()}`;
+}
+
+function thumbUrlOf(item) {
+    // Chi dung anh tinh da cache san cho thumbnail (KHONG goi COM hang loat cho 50 card ket qua)
+    if (!item || !item.cachedImageUrl) return '';
+    return `${STATIC_ORIGIN}${item.cachedImageUrl}`;
 }
 
 function loadRecent() {
@@ -122,28 +134,60 @@ function ResultSkeleton() {
         </div>
     );
 }
-/** Khung xem PDF / anh (tach rieng cho gon). */
+/** Khung xem anh Lazy Slide (mac dinh) + tuy chon PDF thu cong. */
 function ViewerBody(props) {
     const {
         t, viewMode, setViewMode, pdfQuery, setPdfQuery, setPdfActive,
-        pdfMatches, pdfActive, pdfStep, pdfUrl, selectedSlideNo,
-        pdfQueryDebounced, setPdfMatchState, pdfApiRef,
+        pdfMatches, pdfActive, pdfStep, pdfUrl, selectedSlideNo, totalSlides,
+        onStepSlide, pdfQueryDebounced, setPdfMatchState, pdfApiRef,
         imageUrl, imageLoading, imageError, selected,
         setLoadedUrl, setFailedUrl,
     } = props;
+    const canPrev = selectedSlideNo > 1;
+    const canNext = !totalSlides || selectedSlideNo < totalSlides;
+
     return (
         <>
-            <div className="slide-mode-switch" role="group" aria-label={t('pages.slideViewMode')}>
-                <button type="button" className={viewMode === 'pdf' ? 'active' : ''} onClick={() => setViewMode('pdf')}>
-                    <FileSearch size={13} />
-                    <span>{t('pages.slideViewPdf')}</span>
-                </button>
-                <button type="button" className={viewMode === 'image' ? 'active' : ''} onClick={() => setViewMode('image')}>
-                    <ImageIcon size={13} />
-                    <span>{t('pages.slideViewImage')}</span>
-                </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-3 sm:px-5">
+                <div className="slide-mode-switch !m-0 !p-0" role="group" aria-label={t('pages.slideViewMode')}>
+                    <button type="button" className={viewMode === 'image' ? 'active' : ''} onClick={() => setViewMode('image')}>
+                        <ImageIcon size={13} />
+                        <span>{t('pages.slideViewImage')}</span>
+                    </button>
+                    <button type="button" className={viewMode === 'pdf' ? 'active' : ''} onClick={() => setViewMode('pdf')}>
+                        <FileSearch size={13} />
+                        <span>{t('pages.slideViewPdf')}</span>
+                    </button>
+                </div>
+
+                {viewMode === 'image' && (
+                    <div className="flex items-center gap-1.5">
+                        <button
+                            type="button"
+                            onClick={() => onStepSlide(-1)}
+                            disabled={!canPrev}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                        >
+                            <ChevronLeft size={14} />
+                            <span>Trang trước</span>
+                        </button>
+                        <span className="rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-bold text-slate-700">
+                            Slide {selectedSlideNo}{totalSlides ? ` / ${totalSlides}` : ''}
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => onStepSlide(1)}
+                            disabled={!canNext}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                        >
+                            <span>Trang sau</span>
+                            <ChevronRight size={14} />
+                        </button>
+                    </div>
+                )}
             </div>
-            <div className="px-4 pb-4 sm:px-5 sm:pb-5">
+
+            <div className="px-4 py-4 sm:px-5 sm:pb-5">
                 {viewMode === 'pdf' ? (
                     <div className="pdf-mode-wrap rounded-xl">
                         <PdfSearchBar
@@ -178,7 +222,7 @@ function ViewerBody(props) {
                             key={imageUrl}
                             className="slide-image"
                             src={imageUrl}
-                            alt={selected.fileName}
+                            alt={`${selected.fileName} - Slide ${selectedSlideNo}`}
                             onLoad={() => { setLoadedUrl(imageUrl); setFailedUrl(''); }}
                             onError={() => { setFailedUrl(imageUrl); setLoadedUrl(''); }}
                         />
@@ -201,10 +245,13 @@ const SlideSearchPage = () => {
     const keyword = searchParams.get('q') || '';
 
     const [results, setResults] = useState([]);
+    const [page, setPage] = useState(1);
+    const [pagination, setPagination] = useState({ page: 1, pageSize: SEARCH_PAGE_SIZE, totalItems: 0, totalPages: 1 });
     const [stats, setStats] = useState(null);
     const [note, setNote] = useState(null);
     const [tab, setTab] = useState('all');
     const [selected, setSelected] = useState(null);
+    const [activeSlideNo, setActiveSlideNo] = useState(1);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
     const [reindexing, setReindexing] = useState(false);
@@ -214,11 +261,11 @@ const SlideSearchPage = () => {
     const inputRef = useRef(null);
     const viewerBoxRef = useRef(null);
 
-    const [viewMode, setViewMode] = useState('pdf');
+    // Mac dinh xem anh Lazy Slide (KHONG tu dong convert/tai nguyen file PDF 2GB)
+    const [viewMode, setViewMode] = useState('image');
     const [loadedUrl, setLoadedUrl] = useState('');
     const [failedUrl, setFailedUrl] = useState('');
     // pdfQuery khoi tao theo keyword; dong bo them trong submit/quickSearch.
-    // (Khong dung effect rieng de tranh react-hooks/set-state-in-effect.)
     const [pdfQuery, setPdfQuery] = useState(keyword || '');
     const [pdfQueryDebounced, setPdfQueryDebounced] = useState('');
     useEffect(() => {
@@ -227,14 +274,26 @@ const SlideSearchPage = () => {
     }, [pdfQuery]);
 
     const pdfUrl = useMemo(() => pdfUrlOf(selected), [selected]);
-    const imageUrl = useMemo(() => {
-        if (!selected || !selected.fileId) return '';
-        const idx = Math.max(1, Number(selected.slideIndex) || 1);
-        const qs = new URLSearchParams({ fileId: selected.fileId, slideIndex: String(idx) });
-        const token = localStorage.getItem('token') || '';
-        if (token) qs.set('token', token);
-        return `${API_URL}/slides/image?${qs.toString()}`;
-    }, [selected]);
+    const totalSlides = selected?.totalSlides ? Number(selected.totalSlides) : null;
+    const selectedSlideNo = Math.max(1, Number(activeSlideNo) || Number(selected?.slideIndex) || 1);
+    const imageUrl = useMemo(
+        () => buildSlideImageUrl(selected, selectedSlideNo),
+        [selected, selectedSlideNo],
+    );
+
+    // Prefetch ngam trang N-1 va N+1 ngay sau khi trang N hien thi xong
+    useEffect(() => {
+        if (viewMode !== 'image' || !selected || !imageUrl || loadedUrl !== imageUrl) return;
+        const candidates = [];
+        if (selectedSlideNo > 1) candidates.push(selectedSlideNo - 1);
+        if (!totalSlides || selectedSlideNo < totalSlides) candidates.push(selectedSlideNo + 1);
+        candidates.forEach((n) => {
+            const url = buildSlideImageUrl(selected, n);
+            if (!url) return;
+            const img = new window.Image();
+            img.src = url;
+        });
+    }, [viewMode, selected, imageUrl, loadedUrl, selectedSlideNo, totalSlides]);
 
     const [pdfMatchState, setPdfMatchState] = useState({ url: '', data: EMPTY_PDF_MATCHES });
     const pdfMatches = pdfMatchState.url === pdfUrl ? pdfMatchState.data : EMPTY_PDF_MATCHES;
@@ -267,14 +326,18 @@ const SlideSearchPage = () => {
             setLoading(true); setError(null);
             try {
                 const res = await searchSlides(
-                    { keyword: kw },
+                    { keyword: kw, page, pageSize: SEARCH_PAGE_SIZE },
                     { signal: controller.signal },
                 );
                 const data = res.data?.data || [];
+                const pg = res.data?.pagination || { page, pageSize: SEARCH_PAGE_SIZE, totalItems: data.length, totalPages: 1 };
                 setResults(data);
+                setPagination(pg);
                 setStats(res.data?.stats || null);
                 setNote(res.data?.note || null);
-                setSelected(data[0] || null);
+                const first = data[0] || null;
+                setSelected(first);
+                setActiveSlideNo(Math.max(1, Number(first?.slideIndex) || 1));
                 setTab('all');
                 setLoadedUrl(''); setFailedUrl('');
                 setRecent((prev) => {
@@ -291,17 +354,19 @@ const SlideSearchPage = () => {
         };
         load();
         return () => controller.abort();
-    }, [keyword, t]);
+    }, [keyword, page, t]);
 
     const submit = (e) => {
         e.preventDefault();
         const kw = String(inputRef.current?.value || '').trim();
         setSelected(null);
+        setPage(1);
         setSearchParams(kw ? { q: kw } : {});
     };
 
     const quickSearch = (kw) => {
         setSelected(null);
+        setPage(1);
         setSearchParams({ q: kw });
         if (inputRef.current) inputRef.current.value = kw;
     };
@@ -334,9 +399,18 @@ const SlideSearchPage = () => {
 
     const hasKeyword = Boolean(keyword.trim());
     const selectItem = (item) => {
+        const slideNo = Math.max(1, Number(item.slideIndex) || 1);
         setSelected(item);
+        setActiveSlideNo(slideNo);
         setLoadedUrl(''); setFailedUrl('');
-        if (pdfApiRef.current) pdfApiRef.current.goToPage(Math.max(1, Number(item.slideIndex) || 1));
+        if (viewMode === 'pdf' && pdfApiRef.current) pdfApiRef.current.goToPage(slideNo);
+    };
+
+    const onStepSlide = (delta) => {
+        setActiveSlideNo((prev) => {
+            const next = Math.max(1, prev + delta);
+            return totalSlides ? Math.min(totalSlides, next) : next;
+        });
     };
 
     const goFullscreen = () => {
@@ -351,7 +425,8 @@ const SlideSearchPage = () => {
         try { localStorage.removeItem(RECENT_KEY); } catch { /* noop */ }
     };
 
-    const selectedSlideNo = Math.max(1, Number(selected?.slideIndex) || 1);
+    const powerpointUrl = selected?.appUrl || selected?.powerpoint_app_url || '';
+    const sharepointUrl = selected?.webUrl || selected?.sharepoint_web_url || '';
 
     return (
         <div className="min-h-screen bg-[#F8FAFC]">
@@ -576,6 +651,31 @@ const SlideSearchPage = () => {
                                 </div>
                             )}
                         </div>
+                        {hasKeyword && !loading && (pagination.totalPages || 1) > 1 && (
+                            <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50/70 px-4 py-2.5 text-xs text-slate-600">
+                                <span>
+                                    Trang <strong>{pagination.page}</strong> / {pagination.totalPages} ({pagination.totalItems} kết quả)
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                    <button
+                                        type="button"
+                                        disabled={page <= 1}
+                                        onClick={() => setPage((p) => Math.max(1, p - 1))}
+                                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold hover:bg-slate-100 disabled:opacity-40"
+                                    >
+                                        Trước
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={page >= (pagination.totalPages || 1)}
+                                        onClick={() => setPage((p) => p + 1)}
+                                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold hover:bg-slate-100 disabled:opacity-40"
+                                    >
+                                        Sau
+                                    </button>
+                                </div>
+                            </div>
+                        )}
                     </section>
 
                     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm xl:sticky xl:top-4">
@@ -591,7 +691,29 @@ const SlideSearchPage = () => {
                                     </p>
                                 </div>
                             </div>
-                            <div className="flex shrink-0 items-center gap-2">
+                            <div className="flex flex-wrap shrink-0 items-center gap-2">
+                                {powerpointUrl && (
+                                    <a
+                                        href={powerpointUrl}
+                                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#C00000] px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-[#A00000]"
+                                        title="Mở trực tiếp file gốc bằng ứng dụng Microsoft PowerPoint"
+                                    >
+                                        <Presentation size={14} />
+                                        <span>Mở bằng PowerPoint</span>
+                                    </a>
+                                )}
+                                {sharepointUrl && (
+                                    <a
+                                        href={sharepointUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-700 hover:bg-sky-100"
+                                        title="Mở file trực tuyến trên SharePoint"
+                                    >
+                                        <ExternalLink size={14} />
+                                        <span>Mở trên SharePoint</span>
+                                    </a>
+                                )}
                                 {selected && pdfUrl && (
                                     <a href={pdfUrl} download className="slide-tool-btn" title={t('pages.slideDownload')}>
                                         <Download size={14} />
@@ -636,6 +758,8 @@ const SlideSearchPage = () => {
                                     pdfStep={pdfStep}
                                     pdfUrl={pdfUrl}
                                     selectedSlideNo={selectedSlideNo}
+                                    totalSlides={totalSlides}
+                                    onStepSlide={onStepSlide}
                                     pdfQueryDebounced={pdfQueryDebounced}
                                     setPdfMatchState={setPdfMatchState}
                                     pdfApiRef={pdfApiRef}

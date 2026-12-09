@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const authMiddleware = require('../middlewares/authMiddleware');
-const { requireRoles } = require('../middlewares/roleMiddleware');
+const { requireWarehouseLab } = require('../middlewares/roleMiddleware');
 const {
   createPickingRequest,
   getPickingRequests,
@@ -11,7 +11,7 @@ const {
   createLabAnalysis,
 } = require('../controllers/pickingRequestController');
 
-const warehouseEditor = requireRoles([1, 4]);
+const warehouseEditor = requireWarehouseLab;
 
 router.post('/picking-request', authMiddleware, createPickingRequest);
 router.get('/picking-requests', authMiddleware, getPickingRequests);

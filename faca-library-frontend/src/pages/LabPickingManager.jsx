@@ -28,6 +28,12 @@ import {
 import { canEditWarehouse } from '../services/authUtils';
 import useLabModelConfigOptions from '../hooks/useLabModelConfigOptions';
 import { filterOptionByText } from '../utils/filterHelpers';
+import { FlaskConical } from 'lucide-react';
+import {
+  PageContainer,
+  PageHeaderCard,
+  PageContentCard,
+} from '../components/common/PageContainer';
 
 const { Option } = Select;
 
@@ -454,103 +460,96 @@ export const LabPickingManager = () => {
   const isSelectedInProgress = selectedStatus === 'IN_PROGRESS';
 
   return (
-    <div style={{ padding: 20 }}>
-      <div
-        style={{
-          marginBottom: 16,
-          display: 'flex',
-          flexWrap: 'wrap',
-          justifyContent: 'space-between',
-          gap: 12,
-          alignItems: 'center',
-        }}
-      >
-        <div>
-          <h2 style={{ margin: 0 }}>Quản lý nhặt mẫu &amp; cấp hàng Lab</h2>
-          <span style={{ color: '#666', fontSize: 13 }}>
-            Tiếp nhận yêu cầu PENDING, đối chiếu mẫu/barcode và bàn giao sang Lab-View (không trừ tồn kho lô)
-          </span>
-        </div>
+    <PageContainer>
+      <PageHeaderCard
+        accent="rose"
+        icon={<FlaskConical className="h-5 w-5" />}
+        title="Quản lý nhặt mẫu & cấp hàng Lab"
+        subtitle="Tiếp nhận yêu cầu PENDING, đối chiếu mẫu/barcode và bàn giao sang Lab-View (không trừ tồn kho lô)"
+        actions={
+          <>
+            <Button
+              icon={<ReloadOutlined />}
+              onClick={() => fetchRequests(pagination.current, pagination.pageSize, statusFilter)}
+              loading={loading}
+            >
+              Làm mới
+            </Button>
+            <Button onClick={() => navigate('/lab-view')}>
+              Mở Lab-View
+            </Button>
+            <Button type="primary" onClick={() => navigate('/picking-request')}>
+              + Tạo yêu cầu mới
+            </Button>
+          </>
+        }
+        filters={
+          <Space wrap size="middle">
+            <Select
+              style={{ width: 210 }}
+              value={statusFilter}
+              onChange={(val) => setStatusFilter(val)}
+            >
+              <Option value="PENDING">Chờ nhặt (PENDING)</Option>
+              <Option value="IN_PROGRESS">Đang nhặt / Đã xác nhận</Option>
+              <Option value="DELIVERED">Đã bàn giao Lab (DELIVERED)</Option>
+              <Option value="COMPLETED">Hoàn tất (COMPLETED)</Option>
+              <Option value="CANCELLED">Đã hủy (CANCELLED)</Option>
+              <Option value="all">Tất cả trạng thái</Option>
+            </Select>
 
-        <Space wrap>
-          <Select
-            style={{ width: 210 }}
-            value={statusFilter}
-            onChange={(val) => setStatusFilter(val)}
-          >
-            <Option value="PENDING">Chờ nhặt (PENDING)</Option>
-            <Option value="IN_PROGRESS">Đang nhặt / Đã xác nhận</Option>
-            <Option value="DELIVERED">Đã bàn giao Lab (DELIVERED)</Option>
-            <Option value="COMPLETED">Hoàn tất (COMPLETED)</Option>
-            <Option value="CANCELLED">Đã hủy (CANCELLED)</Option>
-            <Option value="all">Tất cả trạng thái</Option>
-          </Select>
+            <Select
+              allowClear
+              style={{ width: 135 }}
+              placeholder="Loại mẫu"
+              value={sampleTypeFilter || undefined}
+              options={SAMPLE_TYPE_OPTIONS}
+              onChange={(val) => setSampleTypeFilter(val || '')}
+            />
 
-          <Select
-            allowClear
-            style={{ width: 135 }}
-            placeholder="Loại mẫu"
-            value={sampleTypeFilter || undefined}
-            options={SAMPLE_TYPE_OPTIONS}
-            onChange={(val) => setSampleTypeFilter(val || '')}
-          />
+            <AutoComplete
+              allowClear
+              style={{ width: 165 }}
+              placeholder="Lọc Model"
+              value={modelFilter || undefined}
+              options={models.map((m) => ({ value: m, label: m }))}
+              filterOption={filterOptionByText}
+              onChange={(val) => setModelFilter(val || '')}
+            />
 
-          <AutoComplete
-            allowClear
-            style={{ width: 165 }}
-            placeholder="Lọc Model"
-            value={modelFilter || undefined}
-            options={models.map((m) => ({ value: m, label: m }))}
-            filterOption={filterOptionByText}
-            onChange={(val) => setModelFilter(val || '')}
-          />
-
-          <AutoComplete
-            allowClear
-            style={{ width: 150 }}
-            placeholder="Lọc Config"
-            value={configFilter || undefined}
-            options={configs.map((c) => ({ value: c, label: c }))}
-            filterOption={filterOptionByText}
-            onChange={(val) => setConfigFilter(val || '')}
-          />
-
-          <Button
-            icon={<ReloadOutlined />}
-            onClick={() => fetchRequests(pagination.current, pagination.pageSize, statusFilter)}
-            loading={loading}
-          >
-            Làm mới
-          </Button>
-
-          <Button onClick={() => navigate('/lab-view')}>
-            Mở Lab-View
-          </Button>
-
-          <Button type="primary" onClick={() => navigate('/picking-request')}>
-            + Tạo yêu cầu mới
-          </Button>
-        </Space>
-      </div>
-
-      <Table
-        rowKey="id"
-        dataSource={requests}
-        columns={columns}
-        loading={loading}
-        pagination={{
-          current: pagination.current,
-          pageSize: pagination.pageSize,
-          total: pagination.total,
-          showSizeChanger: true,
-        }}
-        onChange={(pag) => {
-          const nextPage = pag.current || 1;
-          const nextSize = pag.pageSize || 20;
-          fetchRequests(nextPage, nextSize, statusFilter);
-        }}
-        scroll={{ x: '100%' }}
+            <AutoComplete
+              allowClear
+              style={{ width: 150 }}
+              placeholder="Lọc Config"
+              value={configFilter || undefined}
+              options={configs.map((c) => ({ value: c, label: c }))}
+              filterOption={filterOptionByText}
+              onChange={(val) => setConfigFilter(val || '')}
+            />
+          </Space>
+        }
       />
+
+      <PageContentCard padded>
+        <Table
+          rowKey="id"
+          dataSource={requests}
+          columns={columns}
+          loading={loading}
+          pagination={{
+            current: pagination.current,
+            pageSize: pagination.pageSize,
+            total: pagination.total,
+            showSizeChanger: true,
+          }}
+          onChange={(pag) => {
+            const nextPage = pag.current || 1;
+            const nextSize = pag.pageSize || 20;
+            fetchRequests(nextPage, nextSize, statusFilter);
+          }}
+          scroll={{ x: 'max-content' }}
+        />
+      </PageContentCard>
 
       <Modal
         title={
@@ -658,7 +657,7 @@ export const LabPickingManager = () => {
           </>
         )}
       </Modal>
-    </div>
+    </PageContainer>
   );
 };
 

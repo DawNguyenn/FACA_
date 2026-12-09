@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const controller = require('../controllers/npiRequestController');
 const authMiddleware = require('../middlewares/authMiddleware');
+const { requirePmApproval, requireWarehouseLab } = require('../middlewares/roleMiddleware');
 const { poolPromise } = require('../config/db'); // sửa đường dẫn cho khớp vị trí file db.js của bạn
 
 router.use(authMiddleware);
@@ -26,7 +27,7 @@ router.get('/pm-users', controller.getPmUsers);
 router.post('/', controller.createRequest);
 router.get('/', controller.listRequests);
 router.get('/:id', controller.getRequestById);
-router.patch('/:id/pm-confirm', controller.pmConfirmRequest);
-router.patch('/:id/warehouse-confirm', controller.warehouseConfirmRequest);
+router.patch('/:id/pm-confirm', requirePmApproval, controller.pmConfirmRequest);
+router.patch('/:id/warehouse-confirm', requireWarehouseLab, controller.warehouseConfirmRequest);
 
 module.exports = router;

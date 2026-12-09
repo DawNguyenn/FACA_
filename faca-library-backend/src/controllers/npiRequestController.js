@@ -1,4 +1,10 @@
 const sql = require('mssql');
+const {
+  ROLES,
+  isAdmin,
+  canApproveMaterialRequest,
+  canEditWarehouseLab,
+} = require('../utils/roles');
 
 const getPool = (req) => req.app.get('dbPool') || global.dbPool;
 
@@ -75,13 +81,9 @@ const normalizeRequestRecord = (row) => {
   };
 };
 
-const isPmUser = (actor) => actor.roleId === 1 || actor.roleName === 'ADMIN';
+const isPmUser = (actor) => canApproveMaterialRequest(actor);
 
-const isWarehouseStaff = (actor) =>
-  actor.roleId === 1 ||
-  actor.roleName.includes('WAREHOUSE') ||
-  actor.roleName.includes('WH') ||
-  actor.roleName === 'ADMIN';
+const isWarehouseStaff = (actor) => canEditWarehouseLab(actor);
 
 const generateDocNo = () => {
   const ymd = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -143,19 +145,24 @@ const logNPIAction = async (
   } catch (_) {}
 };
 
-// 0. Lấy danh sách ADMIN làm R&D PM duyệt bước 1
+// 0. Lấy danh sách PM & Admin làm R&D PM duyệt bước 1
 exports.getPmUsers = async (req, res) => {
   const pool = getPool(req);
   if (!pool) {
     return res.status(500).json({ success: false, message: 'Chưa khởi tạo kết nối SQL Server pool' });
   }
   try {
-    const result = await pool.request().query(`
-      SELECT u.user_id, u.full_name, u.email, u.department, u.role_id, u.is_active, r.role_name
-      FROM dbo.users u
-      LEFT JOIN dbo.roles r ON u.role_id = r.role_id
-      WHERE u.is_active = 1 AND (u.role_id = 1 OR UPPER(r.role_name) = 'ADMIN');
-    `);
+    const result = await pool
+      .request()
+      .input('AdminRoleId', sql.Int, ROLES.ADMIN)
+      .input('PmRoleId', sql.Int, ROLES.PM)
+      .query(`
+        SELECT u.user_id, u.full_name, u.email, u.department, u.role_id, u.is_active, r.role_name
+        FROM dbo.users u
+        LEFT JOIN dbo.roles r ON u.role_id = r.role_id
+        WHERE u.is_active = 1
+          AND (u.role_id IN (@AdminRoleId, @PmRoleId) OR UPPER(LTRIM(RTRIM(r.role_name))) IN ('ADMIN', 'PM'));
+      `);
     const adminList = (result.recordset || []).map((u) => ({
       user_id: u.user_id,
       full_name: stripEmailPrefix(u.full_name) || u.full_name || `User #${u.user_id}`,
@@ -214,9 +221,8 @@ exports.createRequest = async (req, res) => {
         WHERE u.user_id = @UserId;
       `);
     const pmUser = pmCheck.recordset[0];
-    const pmRole = String(pmUser?.role_name || pmUser?.RoleName || pmUser?.role || '').toUpperCase();
-    if (!pmUser || !(pmUser.is_active === 1 || pmUser.is_active === true) || (Number(pmUser.role_id) !== 1 && pmRole !== 'ADMIN')) {
-      return res.status(400).json({ success: false, message: 'Người duyệt PM phải là tài khoản ADMIN đang hoạt động' });
+    if (!pmUser || !(pmUser.is_active === 1 || pmUser.is_active === true) || !canApproveMaterialRequest(pmUser)) {
+      return res.status(400).json({ success: false, message: 'Người duyệt PM phải là tài khoản PM hoặc Admin đang hoạt động' });
     }
 
     const requesterFullName = await resolveActorFullName(pool, actor);
@@ -332,7 +338,7 @@ exports.listRequests = async (req, res) => {
 
     if (queue === 'pm_pending') {
       whereClauses.push("r.Status = 'PENDING_PM'");
-      if (actor.roleId !== 1 && actor.roleName !== 'ADMIN') {
+      if (!isAdmin(actor)) {
         request.input('UserId', sql.Int, Number(actor.userId));
         whereClauses.push('(r.AssignedPmUserID = @UserId OR r.AssignedPmUserID IS NULL)');
       }

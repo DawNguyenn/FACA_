@@ -1,38 +1,52 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
-import Login from './pages/auth/Login';
-import Register from './pages/auth/Register';
-import ForgotPassword from './pages/auth/ForgotPassword';
-import ResetPassword from './pages/auth/ResetPassword';
-import Home from './pages/Home';
-import AdminDashboard from './pages/admin/AdminDashboard';
-import AdminRoleRequests from './pages/admin/AdminRoleRequestsPage';
-import ProfilePage from './pages/Profile';
-import ErrorReportsPage from './pages/ErrorReportsPage';
-import RoleRequestPage from './pages/RoleRequestPage';
-import WarehouseExcelViewer from './pages/WarehouseExcelViewer';
-import WarehouseEditPage from './pages/WarehouseEditPage';
-import LabView from './pages/LabView';
-import LabManagement from './pages/LabManagement';
-import LabPickingManager from './pages/LabPickingManager';
-import LeftoverView from './pages/LeftoverView';
-import LeftoverManagement from './pages/LeftoverManagement';
-import InventoryLotsPage from './pages/InventoryLotsPage';
-import AuditLogPage from './pages/AuditLogPage';
-import SlideSearchPage from './pages/SlideSearchPage';
 import Header from './components/layout/Header';
 import Footer from './components/layout/Footer';
 import ToastProvider from './components/common/ToastProvider';
 import ErrorBoundary from './components/common/ErrorBoundary';
-import NotFoundPage from './pages/NotFoundPage';
-import LabInboundOrderForm from './components/warehouse/LabInboundOrderForm';
-import MaterialIssuanceForm from './components/warehouse/MaterialIssuanceForm';
-import NpiRequestHistoryPage from './components/warehouse/NpiRequestHistoryPage';
-import PickingRequestForm from './components/warehouse/PickingRequestForm';
-import InventoryTransactionsPage from './components/warehouse/InventoryTransactionsPage';
-import NpiPmConfirmPage from './pages/NpiPmConfirmPage';
-import NpiWarehouseConfirmPage from './pages/NpiWarehouseConfirmPage';
-import MbomManagement from './pages/MbomManagement';
-import { isAdmin, canEditWarehouse } from './services/authUtils';
+import AuthProvider from './context/AuthContext';
+import { isAdmin, canApproveMaterialRequest, canEditWarehouse } from './services/authUtils';
+
+// Route-level Code Splitting (React.lazy) giam kich thuoc bundle tai lan dau
+const Login = lazy(() => import('./pages/auth/Login'));
+const Register = lazy(() => import('./pages/auth/Register'));
+const ForgotPassword = lazy(() => import('./pages/auth/ForgotPassword'));
+const ResetPassword = lazy(() => import('./pages/auth/ResetPassword'));
+const Home = lazy(() => import('./pages/Home'));
+const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard'));
+const AdminRoleRequests = lazy(() => import('./pages/admin/AdminRoleRequestsPage'));
+const ProfilePage = lazy(() => import('./pages/Profile'));
+const ErrorReportsPage = lazy(() => import('./pages/ErrorReportsPage'));
+const RoleRequestPage = lazy(() => import('./pages/RoleRequestPage'));
+const WarehouseExcelViewer = lazy(() => import('./pages/WarehouseExcelViewer'));
+const WarehouseEditPage = lazy(() => import('./pages/WarehouseEditPage'));
+const LabView = lazy(() => import('./pages/LabView'));
+const LabManagement = lazy(() => import('./pages/LabManagement'));
+const LabPickingManager = lazy(() => import('./pages/LabPickingManager'));
+const LeftoverView = lazy(() => import('./pages/LeftoverView'));
+const LeftoverManagement = lazy(() => import('./pages/LeftoverManagement'));
+const InventoryLotsPage = lazy(() => import('./pages/InventoryLotsPage'));
+const AuditLogPage = lazy(() => import('./pages/AuditLogPage'));
+const SlideSearchPage = lazy(() => import('./pages/SlideSearchPage'));
+const NotFoundPage = lazy(() => import('./pages/NotFoundPage'));
+const LabInboundOrderForm = lazy(() => import('./components/warehouse/LabInboundOrderForm'));
+const MaterialIssuanceForm = lazy(() => import('./components/warehouse/MaterialIssuanceForm'));
+const NpiRequestHistoryPage = lazy(() => import('./components/warehouse/NpiRequestHistoryPage'));
+const PickingRequestForm = lazy(() => import('./components/warehouse/PickingRequestForm'));
+const InventoryTransactionsPage = lazy(() => import('./components/warehouse/InventoryTransactionsPage'));
+const NpiPmConfirmPage = lazy(() => import('./pages/NpiPmConfirmPage'));
+const NpiWarehouseConfirmPage = lazy(() => import('./pages/NpiWarehouseConfirmPage'));
+const MbomManagement = lazy(() => import('./pages/MbomManagement'));
+
+// Fallback loading gon nhe khi chuyen trang lazy
+const PageLoader = () => (
+    <div className="flex min-h-[60vh] items-center justify-center">
+        <div className="flex flex-col items-center gap-3">
+            <div className="h-9 w-9 animate-spin rounded-full border-3 border-slate-200 border-t-[#17375E]" />
+            <span className="text-xs font-medium text-slate-500">Đang tải trang...</span>
+        </div>
+    </div>
+);
 
 // Component layout chứa Header, Nội dung chính và Footer
 const MainLayout = ({ children }) => {
@@ -68,7 +82,19 @@ const AdminRoute = ({ children }) => {
     return children;
 };
 
-// Component bảo vệ Route "Edit Warehouse" (chỉ Admin & Warehouse được phép)
+// Component bảo vệ Route "Duyệt phiếu NPI - PM" (chỉ Admin & PM được phép)
+const PmApprovalRoute = ({ children, redirectTo = '/warehouse' }) => {
+    const token = localStorage.getItem('token');
+    if (!token) {
+        return <Navigate to="/login" replace />;
+    }
+    if (!canApproveMaterialRequest()) {
+        return <Navigate to={redirectTo} replace />;
+    }
+    return children;
+};
+
+// Component bảo vệ Route "Edit Warehouse" (chỉ Admin & WareHouse được phép)
 const WarehouseEditRoute = ({ children, redirectTo = '/warehouse' }) => {
     const token = localStorage.getItem('token');
     if (!token) {
@@ -84,7 +110,9 @@ function App() {
     return (
         <ErrorBoundary>
         <ToastProvider>
+        <AuthProvider>
         <Router>
+            <Suspense fallback={<PageLoader />}>
             <Routes>
                 {/* Route Đăng nhập & Đăng ký (Không chứa Header / Footer) */}
                 <Route path="/login" element={<Login />} />
@@ -225,27 +253,27 @@ function App() {
                     }
                 />
 
-                {/* Duyệt phiếu NPI - R&D PM */}
+                {/* Duyệt phiếu NPI - R&D PM (chỉ Admin & PM) */}
                 <Route
                     path="/npi/pm-confirm"
                     element={
-                        <ProtectedRoute>
+                        <PmApprovalRoute>
                             <MainLayout>
                                 <NpiPmConfirmPage />
                             </MainLayout>
-                        </ProtectedRoute>
+                        </PmApprovalRoute>
                     }
                 />
 
-                {/* Xác nhận xuất kho NPI - R&D Warehouse Staff */}
+                {/* Xác nhận xuất kho NPI - R&D Warehouse Staff (chỉ Admin & WareHouse) */}
                 <Route
                     path="/npi/warehouse-confirm"
                     element={
-                        <ProtectedRoute>
+                        <WarehouseEditRoute>
                             <MainLayout>
                                 <NpiWarehouseConfirmPage />
                             </MainLayout>
-                        </ProtectedRoute>
+                        </WarehouseEditRoute>
                     }
                 />
 
@@ -425,7 +453,9 @@ function App() {
                     }
                 />
             </Routes>
+            </Suspense>
         </Router>
+        </AuthProvider>
         </ToastProvider>
         </ErrorBoundary>
     );
