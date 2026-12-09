@@ -595,7 +595,6 @@ const ensureSyncFoldersSeed = async (pool) => {
             VALUES (@project_name, @folder_path, @sharepoint_url_prefix, 1);
         `);
 
-    console.log(`➕ Đã tạo cấu hình SyncFolders mặc định: ${DEFAULT_SYNC_FOLDER.projectName} → ${DEFAULT_SYNC_FOLDER.folderPath}`);
     return true;
 };
 
@@ -749,11 +748,6 @@ async function scanPresentations({ folderId = null } = {}) {
     }
 
     summary.durationMs = Date.now() - startedAt;
-    console.log(
-        `📊 Quét PowerPoint xong: ${summary.scannedFolders} folder, ${summary.totalFiles} file ` +
-        `(+${summary.inserted} mới, ~${summary.updated} cập nhật, -${summary.removed} đã dọn) trong ${summary.durationMs}ms`
-    );
-
     return summary;
 }
 

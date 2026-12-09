@@ -8,6 +8,7 @@ export const ACTION_META = {
     IMPORT: { label: 'Nhập từ Excel', cls: 'bg-indigo-100 text-indigo-700 ring-indigo-200' },
     UPDATE: { label: 'Cập nhật', cls: 'bg-sky-100 text-sky-700 ring-sky-200' },
     DELETE: { label: 'Xóa', cls: 'bg-red-100 text-red-700 ring-red-200' },
+    BULK_DELETE: { label: 'Xóa hàng loạt', cls: 'bg-red-100 text-red-700 ring-red-200' },
     BULK_UPDATE: { label: 'Lưu hàng loạt', cls: 'bg-violet-100 text-violet-700 ring-violet-200' },
     BULK_SAVE: { label: 'Lưu hàng loạt', cls: 'bg-violet-100 text-violet-700 ring-violet-200' },
     RESTORE: { label: 'Khôi phục', cls: 'bg-teal-100 text-teal-700 ring-teal-200' },
@@ -220,7 +221,22 @@ export function parseChangeDetail(changesJson) {
             return { kind: 'raw', text: changesJson };
         }
     }
-    if (Array.isArray(data)) return { kind: 'diff', entries: normalizeDiff(data) };
+    if (Array.isArray(data)) {
+        const isRowSnapshotArray = data.length > 0 && data.every((item) => item && typeof item === 'object' && item.field == null);
+        if (isRowSnapshotArray) {
+            return {
+                kind: 'bulk',
+                summary: { mode: 'sync', deleted_count: data.length, rowsDeleted: data.length },
+                changes: data.map((row, idx) => ({
+                    type: 'DELETE',
+                    row_identifier: row.StagingID != null ? `Row #${row.StagingID}` : `Dòng #${idx + 1}`,
+                    data: row,
+                })),
+                truncated: false,
+            };
+        }
+        return { kind: 'diff', entries: normalizeDiff(data) };
+    }
     if (data && typeof data === 'object') {
         if (data.restored_audit_id != null && (data.mode === 'DELETE' || data.mode === 'UPDATE')) {
             if (data.mode === 'DELETE' && data.row && typeof data.row === 'object') {
@@ -253,16 +269,15 @@ export function parseChangeDetail(changesJson) {
 
 export function isRestorableLog(log) {
     if (!log || log.restored_at) return false;
-    if (log.action_type !== 'DELETE' && log.action_type !== 'UPDATE') return false;
+    const isDeleteAction = log.action_type === 'DELETE' || log.action_type === 'BULK_DELETE';
+    if (!isDeleteAction && log.action_type !== 'UPDATE') return false;
     const detail = parseChangeDetail(log.changes_json);
     if (detail.kind === 'bulk') {
         if (detail.truncated || !detail.changes.length) return false;
         const s = detail.summary || {};
         if (String(s.mode || '') === 'replace') return false;
-        if (log.action_type === 'DELETE') {
-            const deleted = Number(s.deleted_count ?? s.rowsDeleted ?? detail.changes.length);
-            return deleted === detail.changes.length
-                && detail.changes.every((c) => c && c.type === 'DELETE' && c.data && Object.keys(c.data).length > 0);
+        if (isDeleteAction) {
+            return detail.changes.every((c) => c && c.type === 'DELETE' && c.data && Object.keys(c.data).length > 0);
         }
         return detail.changes.every(
             (c) => c && c.type === 'UPDATE'
@@ -271,7 +286,7 @@ export function isRestorableLog(log) {
         );
     }
     if (!/^\d+$/.test(String(log.record_id || ''))) return false;
-    if (log.action_type === 'DELETE') return detail.kind === 'row' && detail.entries.length > 0;
+    if (isDeleteAction) return detail.kind === 'row' && detail.entries.length > 0;
     return detail.kind === 'diff' && detail.entries.length > 0;
 }
 

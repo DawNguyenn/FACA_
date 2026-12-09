@@ -138,6 +138,22 @@ export const getProjectsPaginated = ({
     return getJSON(`/warehouse/projects?${params.toString()}`);
 };
 
+/** GET /warehouse/:source?all=1&limit=... — tải toàn bộ dòng cho Data Grid. */
+export const fetchWarehouseGridRows = (source, { limit = 20000 } = {}) =>
+    getJSON(`/warehouse/${encodeURIComponent(source)}?all=1&limit=${limit}`);
+
+/** DELETE /warehouse/:source/columns/:colName — xóa cột khỏi bảng staging. */
+export const deleteWarehouseColumn = async (source, colName) => {
+    const { data } = await apiClient.delete(
+        `/warehouse/${encodeURIComponent(source)}/columns/${encodeURIComponent(colName)}`,
+    );
+    return data;
+};
+
+/** POST /warehouse/:source/bulk-save — lưu hàng loạt thay đổi từ Data Grid. */
+export const bulkSaveWarehouseRows = (source, payload) =>
+    sendJSON('post', `/warehouse/${encodeURIComponent(source)}/bulk-save`, payload);
+
 export default {
     fetchWarehouseSources,
     fetchWarehouseRows,
@@ -145,6 +161,9 @@ export default {
     updateWarehouseRow,
     createWarehouseRow,
     createWarehouseColumn,
+    deleteWarehouseColumn,
+    bulkSaveWarehouseRows,
+    fetchWarehouseGridRows,
     createWarehouseSource,
     deleteWarehouseSource,
     fetchSheetMeta,

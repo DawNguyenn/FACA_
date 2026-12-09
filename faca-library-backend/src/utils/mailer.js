@@ -99,9 +99,7 @@ const sendOtpEmail = async (toEmail, otpCode, ttlMinutes = 3) => {
     };
 
     try {
-        // KHÔNG BAO GIỜ log mailOptions (chứa OTP) — chỉ log kết quả gửi.
         const info = await getTransporter().sendMail(mailOptions);
-        console.log(`📧 [Mailer] Đã gửi OTP tới ${toEmail} | messageId: ${info.messageId}`);
         return { success: true, messageId: info.messageId };
     } catch (error) {
         console.error('Lỗi gửi email OTP (sendOtpEmail):', describeError(error));
@@ -118,7 +116,6 @@ const verifyConnection = async () => {
             return false;
         }
         await getTransporter().verify();
-        console.log('✅ [Mailer] Kết nối SMTP (Gmail) thành công.');
         return true;
     } catch (error) {
         console.warn('⚠️  [Mailer] Kiểm tra SMTP thất bại:', describeError(error));

@@ -2,7 +2,14 @@
 // Chuẩn hóa đọc theo header name (không fix cứng index cột) và đồng bộ 4 nhóm sheet Kho
 // vào dbo.InventoryLots + dbo.InventoryTransactions.
 const { sql } = require('../config/db');
-const { toSqlDateOrNull, toDecimalOrNull } = require('./labSyncService');
+const {
+  normalizeHeaderKey: normHeader,
+  toSqlDateOrNull,
+  toDecimalOrNull,
+  cleanStrOrNull,
+} = require('../utils/dataFormatters');
+
+const cleanStr = (val, maxLen = 255) => cleanStrOrNull(val, maxLen);
 
 const PROJECT_SHEETS = [
   'ATW',
@@ -67,23 +74,6 @@ const WAREHOUSE_HEADER_VARIANTS = {
   OutputDate: ['Output_Date', 'Output Date', 'Output_date'],
   Remark: ['Ghi_Chu', 'Ghi chú', 'Ghi chu', 'Remark', 'Special_Note', 'Note'],
 };
-
-function normHeader(val) {
-  if (val === null || val === undefined) return '';
-  return String(val)
-    .trim()
-    .toLowerCase()
-    .replace(/[_-]+/g, ' ')
-    .replace(/\s+/g, ' ');
-}
-
-function cleanStr(val, maxLen = 255) {
-  if (val === null || val === undefined) return null;
-  let s = String(val).trim();
-  if (!s) return null;
-  if (maxLen && s.length > maxLen) s = s.slice(0, maxLen);
-  return s;
-}
 
 /**
  * Xác định nhóm sheet Kho:
@@ -280,6 +270,22 @@ function normalizeWarehouseRow(rawOrValues, { group, sheetName, colMap, rowIndex
   const iqaScrapQty = toDecimalOrNull(obj.IQAScrapQty) ?? 0;
   const stockQty = toDecimalOrNull(obj.StockQty) ?? shipmentQty;
 
+  const rawKey = String(sheetName || '').trim().toLowerCase().replace(/[\s\-]+/g, '_');
+  const resolvedSourceKey =
+    group === 'HTCC_SMT' ? 'htcc'
+      : group === 'SPARE_PART' ? 'sparepart'
+      : rawKey.includes('smt27') || rawKey === 'smt' ? 'smt'
+      : rawKey.includes('cap') ? 'cap'
+      : rawKey.includes('tray') ? 'tray'
+      : rawKey.replace(/^staging_/, '').replace('sc_a_27', 'sca27') || 'nvl';
+  const resolvedItemCategory =
+    group === 'HTCC_SMT' ? 'HTCC'
+      : group === 'SPARE_PART' ? 'SPARE_PART'
+      : resolvedSourceKey === 'cap' ? 'CAP'
+      : resolvedSourceKey === 'tray' ? 'TRAY'
+      : resolvedSourceKey === 'smt' ? 'SMT'
+      : 'NVL';
+
   const lotPayload = {
     projectName,
     buildCode,
@@ -296,6 +302,8 @@ function normalizeWarehouseRow(rawOrValues, { group, sheetName, colMap, rowIndex
     invoiceNo,
     dri: cleanStr(obj.DRI, 150),
     remark: cleanStr(obj.Remark, 500),
+    itemCategory: resolvedItemCategory,
+    sourceKey: resolvedSourceKey,
     sourceTable: cleanStr(sheetName, 100),
     sourceStagingId: rawOrValues?.StagingID ? Number(rawOrValues.StagingID) : null,
   };
@@ -428,6 +436,8 @@ async function upsertWarehouseLotAndTransactions(transaction, { lotPayload, outT
       .input('InvoiceNo', sql.NVarChar(100), lotPayload.invoiceNo)
       .input('SourceTable', sql.NVarChar(100), lotPayload.sourceTable)
       .input('SourceStagingID', sql.BigInt, lotPayload.sourceStagingId)
+      .input('SourceKey', sql.NVarChar(50), lotPayload.sourceKey)
+      .input('ItemCategory', sql.VarChar(30), lotPayload.itemCategory)
       .query(`
         UPDATE dbo.InventoryLots
         SET ProjectId = COALESCE(@ProjectId, ProjectId),
@@ -440,8 +450,11 @@ async function upsertWarehouseLotAndTransactions(transaction, { lotPayload, outT
             StockQty = @StockQty,
             BillNo = COALESCE(@BillNo, BillNo),
             InvoiceNo = COALESCE(@InvoiceNo, InvoiceNo),
+            ItemCategory = COALESCE(@ItemCategory, ItemCategory),
             SourceTable = COALESCE(@SourceTable, SourceTable),
-            SourceStagingID = COALESCE(@SourceStagingID, SourceStagingID)
+            SourceStagingID = COALESCE(@SourceStagingID, SourceStagingID),
+            SourceKey = COALESCE(@SourceKey, SourceKey),
+            UpdatedAt = SYSUTCDATETIME()
         WHERE LotRecordId = @LotRecordId;
       `);
   } else {
@@ -458,20 +471,22 @@ async function upsertWarehouseLotAndTransactions(transaction, { lotPayload, outT
       .input('StockQty', sql.Decimal(18, 4), lotPayload.stockQty)
       .input('BillNo', sql.NVarChar(100), lotPayload.billNo)
       .input('InvoiceNo', sql.NVarChar(100), lotPayload.invoiceNo)
+      .input('ItemCategory', sql.VarChar(30), lotPayload.itemCategory)
       .input('SourceTable', sql.NVarChar(100), lotPayload.sourceTable)
       .input('SourceStagingID', sql.BigInt, lotPayload.sourceStagingId)
+      .input('SourceKey', sql.NVarChar(50), lotPayload.sourceKey)
       .query(`
         INSERT INTO dbo.InventoryLots (
           Lot_ID, ProjectId, BuildId, MaterialID, VendorId, Config,
           ReceivedDate, ShipmentQty, IQAScrapQty, StockQty,
-          BillNo, InvoiceNo, SourceTable, SourceStagingID
+          BillNo, InvoiceNo, ItemCategory, SourceTable, SourceStagingID, SourceKey
         )
         VALUES (
           @Lot_ID, @ProjectId, @BuildId, @MaterialID, @VendorId, @Config,
           @ReceivedDate, @ShipmentQty, @IQAScrapQty, @StockQty,
-          @BillNo, @InvoiceNo, @SourceTable, @SourceStagingID
+          @BillNo, @InvoiceNo, @ItemCategory, @SourceTable, @SourceStagingID, @SourceKey
         );
-        SELECT CAST(SCOPE_IDENTITY() AS INT) AS LotRecordId;
+        SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS LotRecordId;
       `);
     lotRecordId = ins.recordset[0].LotRecordId;
   }
@@ -481,12 +496,12 @@ async function upsertWarehouseLotAndTransactions(transaction, { lotPayload, outT
   for (const tx of outTransactions) {
     const refNo = `${lotPayload.sourceTable || 'WH'}-${lotPayload.lotCode}-OUT${tx.seq}`.slice(0, 60);
     const dupCheck = await new sql.Request(transaction)
-      .input('InventoryLotID', sql.Int, lotRecordId)
+      .input('LotRecordId', sql.BigInt, lotRecordId)
       .input('ReferenceNo', sql.NVarChar(60), refNo)
       .query(`
         SELECT TOP 1 TransactionID
         FROM dbo.InventoryTransactions
-        WHERE InventoryLotID = @InventoryLotID AND ReferenceNo = @ReferenceNo;
+        WHERE LotRecordId = @LotRecordId AND ReferenceNo = @ReferenceNo;
       `);
     if (dupCheck.recordset.length > 0) continue;
 
@@ -497,25 +512,25 @@ async function upsertWarehouseLotAndTransactions(transaction, { lotPayload, outT
     ].filter(Boolean);
 
     await new sql.Request(transaction)
-      .input('InventoryLotID', sql.Int, lotRecordId)
-      .input('TransactionType', sql.VarChar(20), 'OUT')
+      .input('LotRecordId', sql.BigInt, lotRecordId)
+      .input('TransactionType', sql.VarChar(20), 'OUTBOUND')
       .input('TransactionDate', sql.Date, tx.date || lotPayload.receiveDate || new Date().toISOString().slice(0, 10))
-      .input('Quantity', sql.Decimal(18, 4), tx.qty)
+      .input('Quantity', sql.Int, Math.round(tx.qty))
       .input('EmployeeID', sql.Int, actorId || 1)
+      .input('DRI_Name', sql.NVarChar(100), tx.dri ? String(tx.dri).slice(0, 100) : null)
       .input('Note', sql.NVarChar(500), noteParts.join(' | ') || 'Xuất kho')
       .input('ReferenceNo', sql.NVarChar(60), refNo)
-      .input('LotCode', sql.NVarChar(50), lotPayload.lotCode.slice(0, 50))
       .input('MaterialID', sql.Int, materialId)
       .input('BuildID', sql.Int, buildId)
       .input('CreatedBy', sql.Int, actorId || 1)
       .query(`
         INSERT INTO dbo.InventoryTransactions (
-          InventoryLotID, TransactionType, TransactionDate, Quantity, EmployeeID,
-          Note, ReferenceNo, LotCode, MaterialID, BuildID, CreatedBy
+          LotRecordId, TransactionType, TransactionDate, Quantity, EmployeeID,
+          DRI_Name, Note, ReferenceNo, MaterialID, BuildID, CreatedBy
         )
         VALUES (
-          @InventoryLotID, @TransactionType, @TransactionDate, @Quantity, @EmployeeID,
-          @Note, @ReferenceNo, @LotCode, @MaterialID, @BuildID, @CreatedBy
+          @LotRecordId, @TransactionType, @TransactionDate, @Quantity, @EmployeeID,
+          @DRI_Name, @Note, @ReferenceNo, @MaterialID, @BuildID, @CreatedBy
         );
       `);
     transactionsInserted += 1;

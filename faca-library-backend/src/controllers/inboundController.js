@@ -1,50 +1,11 @@
 const { sql, poolPromise } = require('../config/db');
+const {
+  getTableColumns,
+  resolveFallbackEmployeeId: resolveActorEmployeeId,
+  appendOptionalColumns,
+} = require('../utils/dbHelpers');
 const { syncItemsToLab } = require('../services/labSyncService');
 const { insertLabInventoryTransactions } = require('./pickingRequestController');
-
-const existingColsCache = new Map();
-
-async function getTableColumns(transaction, tableName) {
-  if (existingColsCache.has(tableName)) {
-    return existingColsCache.get(tableName);
-  }
-  const res = await new sql.Request(transaction)
-    .input('TableName', sql.VarChar(128), tableName)
-    .query(`
-      SELECT COLUMN_NAME
-      FROM INFORMATION_SCHEMA.COLUMNS
-      WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = @TableName;
-    `);
-  const cols = new Set((res.recordset || []).map((r) => r.COLUMN_NAME));
-  existingColsCache.set(tableName, cols);
-  return cols;
-}
-
-async function resolveActorEmployeeId(transaction, actorId) {
-  const parsedActor = Number(actorId);
-  if (Number.isInteger(parsedActor) && parsedActor > 0) {
-    return parsedActor;
-  }
-
-  try {
-    const userCols = await getTableColumns(transaction, 'users');
-    if (userCols.has('user_id')) {
-      const activeFilter = userCols.has('is_active') ? 'WHERE is_active = 1' : '';
-      const res = await new sql.Request(transaction).query(`
-        SELECT TOP 1 user_id AS id
-        FROM dbo.users
-        ${activeFilter}
-        ORDER BY user_id ASC;
-      `);
-      const found = Number(res.recordset?.[0]?.id);
-      if (Number.isInteger(found) && found > 0) {
-        return found;
-      }
-    }
-  } catch (_) {}
-
-  return 1;
-}
 
 function resolveLabTxType(orderKind) {
   const upper = String(orderKind || '').trim().toUpperCase();
@@ -424,13 +385,7 @@ async function createInboundOrder(req, res) {
           ['ReturnCondition', sql.VarChar(30), ReturnCondition],
         ];
 
-        for (const [colName, sqlType, val] of optionalLineFields) {
-          if (inboundLineCols.has(colName)) {
-            lineReq.input(colName, sqlType, val || null);
-            lineInsertCols.push(colName);
-            lineInsertVals.push(`@${colName}`);
-          }
-        }
+        appendOptionalColumns(lineReq, inboundLineCols, optionalLineFields, lineInsertCols, lineInsertVals);
 
         await lineReq.query(`
           INSERT INTO dbo.InboundOrderLines (${lineInsertCols.join(', ')})
@@ -452,56 +407,38 @@ async function createInboundOrder(req, res) {
         const labMetaText = labMetaParts.length > 0 ? ` [${labMetaParts.join(' | ')}]` : '';
 
         const txReq = new sql.Request(transaction)
-          .input('InventoryLotID', sql.Int, inventoryLotID)
+          .input('LotRecordId', sql.BigInt, inventoryLotID)
           .input('TransactionType', sql.VarChar(20), isScrapped ? 'SCRAP_LAB' : 'INBOUND')
-          .input('Quantity', sql.Decimal(18, 4), effectiveQtyApplied)
+          .input('Quantity', sql.Int, Math.round(effectiveQtyApplied))
           .input('EmployeeID', sql.Int, resolvedEmployeeId)
           .input('Note', sql.NVarChar(500), `${effectiveRemark}${labMetaText}`)
           .input('ReferenceNo', sql.NVarChar(60), effectivePoNo)
-          .input('LotKey', sql.NVarChar(100), String(lotKey).slice(0, 100))
-          .input('LotCode', sql.NVarChar(50), String(targetLotCode).slice(0, 50))
           .input('MaterialID', sql.Int, parsedMatId)
           .input('BuildID', sql.Int, parsedBuildId)
-          .input('PreviousQty', sql.Decimal(18, 4), prevQty)
-          .input('NewQty', sql.Decimal(18, 4), newQty)
-          .input('ReferenceLotKey', sql.NVarChar(100), String(lotKey).slice(0, 100))
-          .input('ReferenceLotCode', sql.NVarChar(50), String(targetLotCode).slice(0, 50))
           .input('CreatedBy', sql.Int, resolvedEmployeeId);
 
         const txInsertCols = [
-          'InventoryLotID',
+          'LotRecordId',
           'TransactionType',
           'TransactionDate',
           'Quantity',
           'EmployeeID',
           'Note',
           'ReferenceNo',
-          'LotKey',
-          'LotCode',
           'MaterialID',
           'BuildID',
-          'PreviousQty',
-          'NewQty',
-          'ReferenceLotKey',
-          'ReferenceLotCode',
           'CreatedBy',
         ];
         const txInsertVals = [
-          '@InventoryLotID',
+          '@LotRecordId',
           '@TransactionType',
           'SYSUTCDATETIME()',
           '@Quantity',
           '@EmployeeID',
           '@Note',
           '@ReferenceNo',
-          '@LotKey',
-          '@LotCode',
           '@MaterialID',
           '@BuildID',
-          '@PreviousQty',
-          '@NewQty',
-          '@ReferenceLotKey',
-          '@ReferenceLotCode',
           '@CreatedBy',
         ];
 
@@ -520,13 +457,7 @@ async function createInboundOrder(req, res) {
           ['BuildCode', sql.NVarChar(50), buildCode || null],
         ];
 
-        for (const [colName, sqlType, val] of optionalTxFields) {
-          if (txCols.has(colName)) {
-            txReq.input(colName, sqlType, val);
-            txInsertCols.push(colName);
-            txInsertVals.push(`@${colName}`);
-          }
-        }
+        appendOptionalColumns(txReq, txCols, optionalTxFields, txInsertCols, txInsertVals);
 
         await txReq.query(`
           INSERT INTO dbo.InventoryTransactions (${txInsertCols.join(', ')})

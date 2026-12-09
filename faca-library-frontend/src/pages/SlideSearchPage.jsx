@@ -9,16 +9,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import axios from 'axios';
 import {
     Search, AlertCircle, RefreshCw, FileText,
     Image as ImageIcon, Presentation, FileSearch, Download,
     Maximize, Clock, Flame, Trash2, MonitorPlay, ChevronRight, Layers,
 } from 'lucide-react';
+import { API_URL } from '../services/apiClient';
+import { searchSlides, reindexSlides } from '../services/slideService';
 import { PdfViewer, PdfSearchBar } from '../components/slides/PdfViewer';
 import '../styles/Pages.css';
-
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
 // Nhãn danh mục theo category_code (mã mới Electrical/Optical/Mechanical + mã cũ LOI_*)
 const CATEGORY_LABEL_KEYS = {
@@ -29,8 +28,6 @@ const CATEGORY_LABEL_KEYS = {
     LOI_QUANG: 'header.catOptical',
     LOI_CO: 'header.catMechanical',
 };
-
-const authHeaders = () => ({ Authorization: `Bearer ${localStorage.getItem('token')}` });
 const EMPTY_PDF_MATCHES = { total: 0, pages: [] };
 const QUICK_KEYWORDS = ['short circuit', 'lens blur', 'sensor test', 'Bao cao loi Q3'];
 const RECENT_KEY = 'slide-recent-searches';
@@ -269,11 +266,10 @@ const SlideSearchPage = () => {
             }
             setLoading(true); setError(null);
             try {
-                const res = await axios.get(`${API_URL}/slides/search`, {
-                    params: { keyword: kw },
-                    headers: authHeaders(),
-                    signal: controller.signal,
-                });
+                const res = await searchSlides(
+                    { keyword: kw },
+                    { signal: controller.signal },
+                );
                 const data = res.data?.data || [];
                 setResults(data);
                 setStats(res.data?.stats || null);
@@ -287,7 +283,7 @@ const SlideSearchPage = () => {
                     return next;
                 });
             } catch (err) {
-                if (axios.isCancel(err)) return;
+                if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') return;
                 const status = err.response?.status;
                 const msg = err.response?.data?.message || err.message;
                 setError(`${t('pages.slideSearchFail')} (${status || 'network'}: ${msg})`);
@@ -313,7 +309,7 @@ const SlideSearchPage = () => {
     const reindex = async () => {
         setReindexing(true); setNotice(null);
         try {
-            const res = await axios.post(`${API_URL}/slides/reindex`, {}, { headers: authHeaders() });
+            const res = await reindexSlides();
             const s = res.data?.data || {};
             setNotice({
                 type: 'ok',

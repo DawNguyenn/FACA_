@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { ShieldCheck, AlertCircle, ArrowLeft, LockKeyhole, CheckCircle2 } from 'lucide-react';
-import axios from 'axios';
+import { resetPassword } from '../../services/authService';
 import LanguageSwitcher from '../../components/common/LanguageSwitcher';
 import PasswordInput from '../../components/common/PasswordInput';
 import '../../styles/Auth.css';
@@ -23,8 +23,6 @@ const ResetPassword = () => {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
     const [success, setSuccess] = useState(false);
-
-    const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
     const validateForm = () => {
         const errors = {};
@@ -53,7 +51,7 @@ const ResetPassword = () => {
         setLoading(true);
 
         try {
-            await axios.post(`${API_URL}/auth/reset-password`, {
+            await resetPassword({
                 token,
                 email,
                 password

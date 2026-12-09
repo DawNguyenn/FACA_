@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Save, Loader2 } from 'lucide-react';
 import ModalShell from '../admin/ModalShell';
-import { useToast } from '../common/ToastProvider';
+import { useToast } from '../../hooks/useToast';
 import { updateSheetMeta } from '../../services/warehouseService';
 
 const STATUS_OPTIONS = [

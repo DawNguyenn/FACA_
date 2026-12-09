@@ -1,22 +1,5 @@
 const { sql, poolPromise } = require('../config/db');
-
-const existingColsCache = new Map();
-
-async function getTableColumns(transaction, tableName) {
-  if (existingColsCache.has(tableName)) {
-    return existingColsCache.get(tableName);
-  }
-  const res = await new sql.Request(transaction)
-    .input('TableName', sql.VarChar(128), tableName)
-    .query(`
-      SELECT COLUMN_NAME
-      FROM INFORMATION_SCHEMA.COLUMNS
-      WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = @TableName;
-    `);
-  const cols = new Set((res.recordset || []).map((r) => r.COLUMN_NAME));
-  existingColsCache.set(tableName, cols);
-  return cols;
-}
+const { getTableColumns, appendOptionalColumns } = require('../utils/dbHelpers');
 
 /**
  * POST /api/warehouse/fa-checkout
@@ -134,7 +117,7 @@ async function createFaCheckout(req, res) {
           UPDATE dbo.InventoryLots
           SET StockQty = @NewStockQty,
               InAnalysisQty = @NewInAnalysisQty
-          WHERE InventoryLotID = @LotId;
+          WHERE LotRecordId = @LotId;
         `);
     } else {
       newDefectQty = currentDefect - qtyNum;
@@ -146,7 +129,7 @@ async function createFaCheckout(req, res) {
           UPDATE dbo.InventoryLots
           SET DefectQty = @NewDefectQty,
               InAnalysisQty = @NewInAnalysisQty
-          WHERE InventoryLotID = @LotId;
+          WHERE LotRecordId = @LotId;
         `);
     }
 
@@ -167,21 +150,21 @@ async function createFaCheckout(req, res) {
     const mergedNote = metaParts.join(' | ') || `FA checkout (${sourceBucket})`;
 
     const txReq = new sql.Request(transaction)
-      .input('InventoryLotID', sql.Int, numericLotId)
+      .input('LotRecordId', sql.BigInt, numericLotId)
       .input('TransactionType', sql.VarChar(20), 'OUT_FA_ANALYSIS')
-      .input('Quantity', sql.Decimal(18, 4), qtyNum)
+      .input('Quantity', sql.Int, Math.round(qtyNum))
       .input('Note', sql.NVarChar(500), mergedNote)
       .input('CreatedBy', sql.Int, performedBy);
 
     const insertCols = [
-      'InventoryLotID',
+      'LotRecordId',
       'TransactionType',
       'Quantity',
       'Note',
       'CreatedBy',
     ];
     const insertVals = [
-      '@InventoryLotID',
+      '@LotRecordId',
       '@TransactionType',
       '@Quantity',
       '@Note',
@@ -208,13 +191,7 @@ async function createFaCheckout(req, res) {
       ['NewQty', sql.Decimal(18, 4), newBucketQty],
     ];
 
-    for (const [colName, sqlType, val] of optionalFields) {
-      if (txCols.has(colName)) {
-        txReq.input(colName, sqlType, val);
-        insertCols.push(colName);
-        insertVals.push(`@${colName}`);
-      }
-    }
+    appendOptionalColumns(txReq, txCols, optionalFields, insertCols, insertVals);
 
     if (txCols.has('TransactionDate')) {
       insertCols.push('TransactionDate');

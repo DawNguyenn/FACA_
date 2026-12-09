@@ -1,11 +1,13 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import axios from 'axios';
 import { ShieldCheck, CheckCircle2, X, Loader, AlertCircle, Trash2, EyeOff } from 'lucide-react';
-import { useToast } from '../../components/common/ToastProvider';
+import {
+    fetchAllRoleRequests,
+    reviewRoleRequest,
+    deleteRoleRequest,
+} from '../../services/roleRequestService';
+import { useToast } from '../../hooks/useToast';
 import '../../styles/Pages.css';
-
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
 const AdminRoleRequestsPage = () => {
     const { t } = useTranslation();
@@ -19,12 +21,7 @@ const AdminRoleRequestsPage = () => {
     const [removingId, setRemovingId] = useState(null);
 
     useEffect(() => {
-        const token = localStorage.getItem('token');
-        const params = filter === 'all' ? '' : `?status=${filter}`;
-        axios
-            .get(`${API_URL}/role-requests/all${params}`, {
-                headers: { Authorization: `Bearer ${token}` },
-            })
+        fetchAllRoleRequests(filter)
             .then((res) => setRequests(res.data.data || []))
             .catch(() => {
                 setRequests([]);
@@ -35,11 +32,8 @@ const AdminRoleRequestsPage = () => {
     }, [filter, t]);
 
     const handleDecision = async (id, action) => {
-        const token = localStorage.getItem('token');
         try {
-            const res = await axios.put(`${API_URL}/role-requests/${id}/${action}`, null, {
-                headers: { Authorization: `Bearer ${token}` },
-            });
+            const res = await reviewRoleRequest(id, action);
             // Refresh + badge Header
             setRequests((prev) => prev.filter((r) => r.request_id !== id));
             toast.success(
@@ -58,10 +52,7 @@ const AdminRoleRequestsPage = () => {
     const handleDelete = async (id) => {
         setRemovingId(id);
         try {
-            const token = localStorage.getItem('token');
-            const res = await axios.delete(`${API_URL}/role-requests/${id}`, {
-                headers: { Authorization: `Bearer ${token}` },
-            });
+            const res = await deleteRoleRequest(id);
             setRequests((prev) => prev.filter((r) => r.request_id !== id));
             toast.success(res.data?.message || t('pages.adminDeleteOk'));
             // Cập nhật badge "yêu cầu chờ duyệt" trên Header

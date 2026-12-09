@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { ShieldCheck, AlertCircle, Mail, ArrowLeft, KeyRound, CheckCircle2, Clock, RefreshCw } from 'lucide-react';
-import axios from 'axios';
+import { forgotPassword, resetPassword } from '../../services/authService';
 import LanguageSwitcher from '../../components/common/LanguageSwitcher';
 import PasswordInput from '../../components/common/PasswordInput';
 import '../../styles/Auth.css';
@@ -33,8 +33,6 @@ const ForgotPassword = () => {
     const [secondsLeft, setSecondsLeft] = useState(0); // đếm ngược hiệu lực OTP
     const [resendLeft, setResendLeft] = useState(0);   // đếm ngược nút "Gửi lại mã"
 
-    const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
-
     // Đồng hồ đếm ngược cho OTP và nút gửi lại mã
     useEffect(() => {
         if (step !== 2 || done) return undefined;
@@ -63,7 +61,7 @@ const ForgotPassword = () => {
         setNotice(null);
 
         try {
-            const res = await axios.post(`${API_URL}/auth/forgot-password`, { email: targetEmail });
+            const res = await forgotPassword(targetEmail);
             const data = res.data || {};
 
             setStep(2);
@@ -141,7 +139,7 @@ const ForgotPassword = () => {
         setLoading(true);
 
         try {
-            await axios.post(`${API_URL}/auth/reset-password`, {
+            await resetPassword({
                 email: email.trim(),
                 otp: otp.trim(),
                 password

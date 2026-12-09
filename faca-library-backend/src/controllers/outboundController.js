@@ -155,35 +155,28 @@ async function createOutboundOrder(req, res) {
             );
           `);
 
-        // Ghi log giao dịch kho phục vụ truy xuất nguồn gốc
+        // Ghi log giao dịch kho phục vụ truy xuất nguồn gốc (chuẩn hóa Quantity > 0 + LotRecordId)
         await new sql.Request(transaction)
-          .input('InventoryLotID', sql.Int, lot.InventoryLotID)
+          .input('LotRecordId', sql.BigInt, lot.InventoryLotID)
           .input('TransactionType', sql.VarChar(20), 'OUTBOUND')
-          .input('Quantity', sql.Decimal(18, 4), -qtyToDeduct)
+          .input('Quantity', sql.Int, Math.round(qtyToDeduct))
           .input('EmployeeID', sql.Int, actorId)
+          .input('DRI_Name', sql.NVarChar(100), effectiveRequester.slice(0, 100))
           .input('Note', sql.NVarChar(500), `FIFO outbound (${effectiveSoNo})${labMetaText}`)
           .input('ReferenceNo', sql.NVarChar(60), effectiveSoNo)
-          .input('LotKey', sql.NVarChar(100), lotKey)
-          .input('LotCode', sql.NVarChar(50), lot.LotCode)
           .input('MaterialID', sql.Int, MaterialID)
           .input('BuildID', sql.Int, BuildID)
-          .input('PreviousQty', sql.Decimal(18, 4), prevQty)
-          .input('NewQty', sql.Decimal(18, 4), newQty)
-          .input('ReferenceLotKey', sql.NVarChar(100), lotKey)
-          .input('ReferenceLotCode', sql.NVarChar(50), lot.LotCode)
           .input('CreatedBy', sql.Int, actorId)
           .query(`
             INSERT INTO dbo.InventoryTransactions (
-              InventoryLotID, TransactionType, TransactionDate, Quantity,
-              EmployeeID, Note, ReferenceNo, LotKey, LotCode,
-              MaterialID, BuildID, PreviousQty, NewQty,
-              ReferenceLotKey, ReferenceLotCode, CreatedBy
+              LotRecordId, TransactionType, TransactionDate, Quantity,
+              EmployeeID, DRI_Name, Note, ReferenceNo,
+              MaterialID, BuildID, CreatedBy
             )
             VALUES (
-              @InventoryLotID, @TransactionType, GETDATE(), @Quantity,
-              @EmployeeID, @Note, @ReferenceNo, @LotKey, @LotCode,
-              @MaterialID, @BuildID, @PreviousQty, @NewQty,
-              @ReferenceLotKey, @ReferenceLotCode, @CreatedBy
+              @LotRecordId, @TransactionType, GETDATE(), @Quantity,
+              @EmployeeID, @DRI_Name, @Note, @ReferenceNo,
+              @MaterialID, @BuildID, @CreatedBy
             );
           `);
 

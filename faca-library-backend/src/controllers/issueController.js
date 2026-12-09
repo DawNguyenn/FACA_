@@ -18,40 +18,41 @@ const getIssues = async (req, res) => {
         const pool = await poolPromise;
         
         let query = `
-            SELECT 
-                i.issue_id,
-                i.title,
-                i.config_name,
-                i.process_step,
-                i.symptom,
-                i.root_cause,
-                i.solution,
-                i.status,
-                i.created_at,
-                i.updated_at,
-                i.Sample_Type,
-                i.Model,
-                i.Barcode,
-                i.VCM_ID,
-                i.Config,
-                i.Process_Stage,
-                i.Failure_Type,
-                i.Error_No,
-                i.Received_Date,
-                i.Receiver,
-                i.Analysis_Status,
-                i.DRI_FA,
-                i.Delivery_Date,
-                i.Time_Hour,
-                i.Current_Symptom,
-                i.Return_Date,
-                i.Note,
-                c.category_name,
-                u.full_name AS created_by_name,
-                u.department
-            FROM dbo.issues i
-            LEFT JOIN dbo.issue_categories c ON i.category_id = c.category_id
-            LEFT JOIN dbo.users u ON i.created_by = u.user_id
+            SELECT
+                v.IssueId         AS issue_id,
+                v.DataGroup,
+                v.SourceKey,
+                v.Title           AS title,
+                v.Config          AS config_name,
+                v.ProcessStage    AS process_step,
+                v.CurrentSymptom  AS symptom,
+                v.RootCause       AS root_cause,
+                v.Solution        AS solution,
+                v.Status          AS status,
+                v.FailureStatus,
+                v.CreatedAt       AS created_at,
+                v.UpdatedAt       AS updated_at,
+                v.SampleType      AS Sample_Type,
+                v.Model,
+                v.Barcode,
+                v.VcmId           AS VCM_ID,
+                v.Config,
+                v.ProcessStage    AS Process_Stage,
+                v.FailureType     AS Failure_Type,
+                v.ErrorNo         AS Error_No,
+                v.ReceivedDate    AS Received_Date,
+                v.Receiver,
+                v.AnalysisStatus  AS Analysis_Status,
+                v.DriFa           AS DRI_FA,
+                v.DeliveryDate    AS Delivery_Date,
+                v.TimeHour        AS Time_Hour,
+                v.CurrentSymptom  AS Current_Symptom,
+                v.ReturnDate      AS Return_Date,
+                v.Note,
+                v.DataGroup       AS category_name,
+                v.CreatedByName   AS created_by_name,
+                v.Department      AS department
+            FROM dbo.vw_Web_LabAndLeftOver v
             WHERE 1=1
         `;
 
@@ -60,56 +61,56 @@ const getIssues = async (req, res) => {
         // Lọc theo từ khóa tìm kiếm
         if (search) {
             query += ` AND (
-                i.title LIKE @search OR i.symptom LIKE @search OR i.root_cause LIKE @search OR i.solution LIKE @search
-                OR i.Barcode LIKE @search OR i.Model LIKE @search OR i.VCM_ID LIKE @search
-                OR i.Current_Symptom LIKE @search OR i.Failure_Type LIKE @search OR i.DRI_FA LIKE @search OR i.Note LIKE @search
+                v.Title LIKE @search OR v.CurrentSymptom LIKE @search OR v.RootCause LIKE @search OR v.Solution LIKE @search
+                OR v.Barcode LIKE @search OR v.Model LIKE @search OR v.VcmId LIKE @search
+                OR v.FailureType LIKE @search OR v.DriFa LIKE @search OR v.Note LIKE @search
             )`;
             request.input('search', sql.NVarChar, `%${search}%`);
         }
 
-        // Lọc theo Loại lỗi (Điện / Quang / Cơ)
+        // Lọc theo Loại lỗi / nhóm dữ liệu
         if (category_id) {
-            query += ` AND i.category_id = @category_id`;
+            query += ` AND v.CategoryId = @category_id`;
             request.input('category_id', sql.Int, category_id);
         }
 
         // Lọc theo Mã Config Camera
         if (config_name) {
-            query += ` AND (i.config_name LIKE @config_name OR i.Config LIKE @config_name)`;
+            query += ` AND v.Config LIKE @config_name`;
             request.input('config_name', sql.NVarChar, `%${config_name}%`);
         }
 
         if (process_stage) {
-            query += ` AND i.Process_Stage = @process_stage`;
+            query += ` AND v.ProcessStage = @process_stage`;
             request.input('process_stage', sql.NVarChar(100), process_stage);
         }
 
         if (sample_type) {
-            query += ` AND i.Sample_Type LIKE @sample_type`;
+            query += ` AND v.SampleType LIKE @sample_type`;
             request.input('sample_type', sql.NVarChar(100), `%${sample_type}%`);
         }
 
         if (barcode) {
-            query += ` AND i.Barcode LIKE @barcode`;
+            query += ` AND v.Barcode LIKE @barcode`;
             request.input('barcode', sql.NVarChar(100), `%${barcode}%`);
         }
 
         if (model) {
-            query += ` AND i.Model LIKE @model`;
+            query += ` AND v.Model LIKE @model`;
             request.input('model', sql.NVarChar(150), `%${model}%`);
         }
 
         if (analysis_status) {
-            query += ` AND i.Analysis_Status = @analysis_status`;
+            query += ` AND v.AnalysisStatus = @analysis_status`;
             request.input('analysis_status', sql.NVarChar(50), analysis_status);
         }
 
         if (dri_fa) {
-            query += ` AND i.DRI_FA LIKE @dri_fa`;
+            query += ` AND v.DriFa LIKE @dri_fa`;
             request.input('dri_fa', sql.NVarChar(150), `%${dri_fa}%`);
         }
 
-        query += ` ORDER BY i.created_at DESC, i.issue_id DESC`;
+        query += ` ORDER BY v.CreatedAt DESC, v.IssueId DESC`;
 
         const result = await request.query(query);
 

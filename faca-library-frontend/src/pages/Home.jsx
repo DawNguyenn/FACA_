@@ -1,36 +1,29 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import axios from 'axios';
-import { FileText, Package, BookOpen, Boxes, ArrowRight, FlaskConical, Cpu, Trash2 } from 'lucide-react';
+import { FileText, Package, BookOpen, Boxes, ArrowRight, FlaskConical, Cpu } from 'lucide-react';
 import HeroSlider from '../components/home/HeroSlider';
+import { fetchDashboardStats } from '../services/dashboardService';
 import { fetchWarehouseRows, fetchWarehouseSources } from '../services/warehouseService';
 import { LAB_FALLBACK_SOURCES, isLabSource } from '../components/lab/labConfig';
+import { getCurrentUser } from '../services/authUtils';
 import '../styles/Home.css';
-
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
 const formatNumber = (n) => (n == null ? '—' : Number(n).toLocaleString('en-US'));
 
 const Home = () => {
     const { t } = useTranslation();
     const navigate = useNavigate();
-    const [user, setUser] = useState(null);
+    const [user] = useState(() => getCurrentUser());
     const [stats, setStats] = useState(null);
     const [statsLoading, setStatsLoading] = useState(true);
 
     useEffect(() => {
-        // Kiem tra phien dang nhap
-        const storedUser = localStorage.getItem('user');
         const token = localStorage.getItem('token');
-
-        if (!token || !storedUser) {
-            // Neu chua dang nhap, da ve trang Login
+        if (!token || !user) {
             navigate('/login');
-        } else {
-            setUser(JSON.parse(storedUser));
         }
-    }, [navigate]);
+    }, [navigate, user]);
 
     // So lieu that cho Trang chu: GET /api/dashboard/stats
     useEffect(() => {
@@ -40,13 +33,10 @@ const Home = () => {
         const loadStats = async () => {
             setStatsLoading(true);
             try {
-                const res = await axios.get(`${API_URL}/dashboard/stats`, {
-                    headers: { Authorization: `Bearer ${token}` },
-                    signal: controller.signal,
-                });
+                const res = await fetchDashboardStats({ signal: controller.signal });
                 setStats(res.data?.data || null);
             } catch (err) {
-                if (!axios.isCancel(err)) {
+                if (err?.name !== 'CanceledError' && err?.code !== 'ERR_CANCELED') {
                     console.error('Khong the tai thong ke dashboard:', err);
                     setStats(null);
                 }

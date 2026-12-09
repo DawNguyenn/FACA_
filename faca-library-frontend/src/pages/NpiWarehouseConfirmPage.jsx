@@ -22,43 +22,20 @@ import {
   HistoryOutlined,
   EyeOutlined,
 } from '@ant-design/icons';
-import axios from 'axios';
+import {
+  fetchNpiRequests,
+  fetchNpiRequestDetail,
+  confirmNpiRequestWarehouse,
+} from '../services/npiRequestService';
+import { getCurrentUser, stripEmailPrefix } from '../utils/userHelpers';
 import { formatVnDate, formatVnDateTime } from '../utils/vnDateTime';
+import {
+  IQC_RESULT_OPTIONS,
+  NPI_WH_STATUS_BADGE as STATUS_BADGE,
+} from '../components/npi/npiConfig';
 
 const { Text } = Typography;
 const { Option } = Select;
-
-const API_BASE = '/api/npi-requests';
-const IQC_RESULT_OPTIONS = ['PASS', 'FAIL', 'HOLD', 'PENDING', 'WAIVED'];
-
-const stripEmailPrefix = (val) => {
-  if (!val) return '';
-  return String(val)
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '')
-    .replace(/^[-–—|:/,\s]+/, '')
-    .trim();
-};
-
-const getAuthHeaders = () => {
-  const token = localStorage.getItem('token');
-  return token ? { Authorization: `Bearer ${token}` } : {};
-};
-
-const getCurrentUser = () => {
-  try {
-    const raw = localStorage.getItem('user');
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-};
-
-const STATUS_BADGE = {
-  PENDING_PM: { text: 'Chờ PM duyệt', badgeStatus: 'warning' },
-  PENDING_WAREHOUSE: { text: 'PM đã duyệt · Chờ kho xuất', badgeStatus: 'processing' },
-  COMPLETED: { text: 'Đã xuất kho · Hoàn tất', badgeStatus: 'success' },
-  REJECTED: { text: 'Từ chối', badgeStatus: 'error' },
-};
 
 export const NpiWarehouseConfirmPage = () => {
   const currentUser = getCurrentUser();
@@ -82,16 +59,12 @@ export const NpiWarehouseConfirmPage = () => {
   const [warehouseSignature, setWarehouseSignature] = useState('');
 
   const fetchPendingRequests = useCallback(async () => {
-    const res = await axios.get(`${API_BASE}?queue=wh_pending`, {
-      headers: getAuthHeaders(),
-    });
+    const res = await fetchNpiRequests({ queue: 'wh_pending' });
     setRequests(Array.isArray(res.data?.data) ? res.data.data : []);
   }, []);
 
   const fetchHistoryRequests = useCallback(async () => {
-    const res = await axios.get(API_BASE, {
-      headers: getAuthHeaders(),
-    });
+    const res = await fetchNpiRequests();
     const all = Array.isArray(res.data?.data) ? res.data.data : [];
     setHistoryList(all.filter((r) => r.Status === 'COMPLETED'));
   }, []);
@@ -110,8 +83,27 @@ export const NpiWarehouseConfirmPage = () => {
   }, [fetchPendingRequests, fetchHistoryRequests]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    let active = true;
+    (async () => {
+      try {
+        const [pendingRes, allRes] = await Promise.all([
+          fetchNpiRequests({ queue: 'wh_pending' }),
+          fetchNpiRequests(),
+        ]);
+        if (!active) return;
+        setRequests(Array.isArray(pendingRes.data?.data) ? pendingRes.data.data : []);
+        const all = Array.isArray(allRes.data?.data) ? allRes.data.data : [];
+        setHistoryList(all.filter((r) => r.Status === 'COMPLETED'));
+      } catch (err) {
+        if (active) {
+          message.error(
+            `Không tải được dữ liệu kho NPI: ${err.response?.data?.message || err.message}`
+          );
+        }
+      }
+    })();
+    return () => { active = false; };
+  }, []);
 
   const openRequestModal = async (record, isReadOnly = false) => {
     setSelectedRequest(record);
@@ -125,9 +117,7 @@ export const NpiWarehouseConfirmPage = () => {
     setConfirmModal(true);
     setDetailLoading(true);
     try {
-      const res = await axios.get(`${API_BASE}/${record.RequestID}`, {
-        headers: getAuthHeaders(),
-      });
+      const res = await fetchNpiRequestDetail(record.RequestID);
       const detail = res.data?.data || {};
       setSelectedRequest((prev) => ({ ...prev, ...detail }));
       setConfirmLines(Array.isArray(detail.lines) ? detail.lines : []);
@@ -168,16 +158,12 @@ export const NpiWarehouseConfirmPage = () => {
 
     setSubmitting(true);
     try {
-      await axios.patch(
-        `${API_BASE}/${requestId}/warehouse-confirm`,
-        {
-          rdOpConfirm: rdOpConfirm.trim() || null,
-          npiLineConfirm: npiLineConfirm.trim() || null,
-          warehouseSignature: cleanSig,
-          lines,
-        },
-        { headers: getAuthHeaders() }
-      );
+      await confirmNpiRequestWarehouse(requestId, {
+        rdOpConfirm: rdOpConfirm.trim() || null,
+        npiLineConfirm: npiLineConfirm.trim() || null,
+        warehouseSignature: cleanSig,
+        lines,
+      });
       message.success('Đã xác nhận xuất kho và cập nhật tồn kho.');
       setConfirmModal(false);
       setSelectedRequest(null);

@@ -3,6 +3,7 @@
 //  Thay thế việc đọc file Excel trực tiếp
 // ================================================================
 const { poolPromise, sql } = require('../config/db');
+const { parsePagination } = require('../utils/pagination');
 
 /**
  * GET /api/inventory/list
@@ -11,24 +12,16 @@ const { poolPromise, sql } = require('../config/db');
  */
 async function getInventoryList(req, res) {
     const pool = await poolPromise;
-    let page = parseInt(req.query.page, 10);
-    let limit = parseInt(req.query.limit, 10);
+    const { page, limit, offset } = parsePagination(req.query, { defaultLimit: 50, maxLimit: 200 });
     const search = (req.query.search || '').trim();
 
-    if (isNaN(page) || page < 1) page = 1;
-    if (isNaN(limit) || limit < 1) limit = 50;
-    if (limit > 200) limit = 200;
-    const offset = (page - 1) * limit;
-
     try {
-        // Count total rows (ProjectName/MaterialName nằm ở bảng JOIN, không phải InventoryLots)
+        // Count total rows tu Core SQL View dbo.vw_Web_InventorySummary
         const countSql = search
             ? `SELECT COUNT(*) AS total
-               FROM dbo.InventoryLots il
-               INNER JOIN dbo.Projects p ON p.ProjectId = il.ProjectID
-               INNER JOIN dbo.Materials m ON m.MaterialID = il.MaterialID
-               WHERE il.Lot_ID LIKE @search OR p.ProjectName LIKE @search OR m.MaterialName LIKE @search`
-            : 'SELECT COUNT(*) AS total FROM dbo.InventoryLots';
+               FROM dbo.vw_Web_InventorySummary v
+               WHERE v.LotId LIKE @search OR v.ProjectName LIKE @search OR v.MaterialName LIKE @search`
+            : 'SELECT COUNT(*) AS total FROM dbo.vw_Web_InventorySummary';
 
         const countRes = await pool.request()
             .input('search', sql.NVarChar(255), search ? '%' + search + '%' : null)
@@ -37,20 +30,23 @@ async function getInventoryList(req, res) {
         const totalRows = countRes.recordset[0].total;
         const totalPages = Math.ceil(totalRows / limit);
 
-        // Data query with pagination (không dùng TOP chung với OFFSET)
-        // Schema thật: InventoryLots(LotRecordId, Lot_ID, ReceivedDate, CreatedAt, không có DRI/Remark/CreateDate),
-        // Projects.ProjectId, Builds.BuildId, Materials.MaterialID, Vendors.VendorId
-        const dataSql = `SELECT il.LotRecordId AS InventoryLotID, il.Lot_ID AS LotCode, il.ReceivedDate AS ReceiveDate, il.ShipmentQty,
-                                il.StockQty, il.IQAScrapQty, il.BillNo, il.InvoiceNo,
-                                il.CreatedAt AS CreateDate,
-                                p.ProjectName, b.BuildCode, m.MaterialName, v.VendorName
-                         FROM dbo.InventoryLots il
-                         INNER JOIN dbo.Projects p  ON p.ProjectId  = il.ProjectID
-                         INNER JOIN dbo.Builds b    ON b.BuildId    = il.BuildID
-                         INNER JOIN dbo.Materials m ON m.MaterialID = il.MaterialID
-                         LEFT JOIN dbo.Vendors v    ON v.VendorId   = m.VendorID
-                         ${search ? 'WHERE il.Lot_ID LIKE @search OR p.ProjectName LIKE @search OR m.MaterialName LIKE @search' : ''}
-                         ORDER BY il.LotRecordId DESC
+        // Data query with pagination tu Core SQL View dbo.vw_Web_InventorySummary
+        const dataSql = `SELECT v.LotRecordId AS InventoryLotID,
+                                v.LotId AS LotCode,
+                                v.ReceivedDate AS ReceiveDate,
+                                v.ShipmentQty,
+                                v.QtyTonKho AS StockQty,
+                                v.IQAScrap AS IQAScrapQty,
+                                v.Bill AS BillNo,
+                                v.IV AS InvoiceNo,
+                                v.CreatedAt AS CreateDate,
+                                v.ProjectName,
+                                v.BuildCode,
+                                v.MaterialName,
+                                v.VendorName
+                         FROM dbo.vw_Web_InventorySummary v
+                         ${search ? 'WHERE v.LotId LIKE @search OR v.ProjectName LIKE @search OR v.MaterialName LIKE @search' : ''}
+                         ORDER BY v.LotRecordId DESC
                          OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY`;
 
         const dataReq = pool.request();

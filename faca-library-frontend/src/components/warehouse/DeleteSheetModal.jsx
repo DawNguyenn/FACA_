@@ -26,15 +26,16 @@ export default function DeleteSheetModal({
     onSubmit,
     deleting,
     fallbackSources,
+    systemKeys,
     itemNoun,
     title,
     description,
 }) {
     if (!open) return null;
 
-    // Nguồn hệ thống không thể xoá: khóa theo cờ backend + danh sách fallback
-    // (trang Lab truyền fallbackSources = 13 sheet Lab chuẩn).
+    // Nguồn hệ thống không thể xoá: khóa theo cờ backend + danh sách fallback + systemKeys
     const lockList = Array.isArray(fallbackSources) ? fallbackSources : FALLBACK_SOURCES;
+    const keySet = systemKeys instanceof Set ? systemKeys : null;
     const noun = itemNoun || 'sheet';
 
     return (
@@ -49,7 +50,7 @@ export default function DeleteSheetModal({
                 </p>
                 <div className="max-h-72 space-y-1.5 overflow-y-auto rounded-lg border border-slate-200 p-2">
                     {sources.map((s) => {
-                        const locked = !!s.isBuiltIn || lockList.some((f) => f.key === s.key);
+                        const locked = !!s.isBuiltIn || (keySet && keySet.has(s.key)) || lockList.some((f) => f.key === s.key);
                         return (
                             <div key={s.key} className="flex items-center gap-2 rounded-lg border border-slate-100 px-3 py-2">
                                 <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-600/60" />

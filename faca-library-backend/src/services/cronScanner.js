@@ -57,14 +57,12 @@ const readFileWithHydration = async (fullPath, state) => {
         if (!HYDRATE_ENABLED || state.unavailable || !isCloudPlaceholderError(first)) {
             return { error: first, cloudOnly: isCloudPlaceholderError(first) };
         }
-        const fileName = path.basename(fullPath);
-        const pinned = await pinForOffline(fullPath);
+        await pinForOffline(fullPath);
         const deadline = Date.now() + HYDRATE_WAIT_MS;
         while (Date.now() < deadline) {
             await sleep(1000);
             try {
                 const buffer = fs.readFileSync(fullPath);
-                console.log(`  ☁️ ➜ 💾 Da tai ve may: ${fileName}`);
                 return { buffer };
             } catch { /* chua xong, cho tiep */ }
         }
@@ -183,10 +181,6 @@ const runSlideScanOnce = async () => {
                 for (const n of fs.readdirSync(TEMP_DIR)) cleanupTempFile(path.join(TEMP_DIR, n));
             }
         } catch { /* bo qua */ }
-        console.log(
-            `Slide scan: ${summary.indexed} indexed / ${summary.total} files ` +
-            `(skip ${summary.skipped}, offline ${summary.offline}, fail ${summary.failed}, ${summary.slides} slide moi)`
-        );
         if (summary.offlineFiles.length) {
             console.warn(`  ⚠️  ${summary.offlineFiles.length} file chua tai ve may (OneDrive cloud-only) — se thu lai o luot quet sau.`);
         }
@@ -209,7 +203,6 @@ const startSlideCron = () => {
     scheduledTask = cron.schedule(CRON_EXPR, () => {
         runSlideScanOnce().catch((e) => console.error('Slide cron loi:', e.message));
     });
-    console.log(`Da lap lich slide-index: "${CRON_EXPR}"`);
     return scheduledTask;
 };
 

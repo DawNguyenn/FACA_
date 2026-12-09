@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import {
   Button,
   Input,
@@ -13,8 +13,12 @@ import {
 } from 'antd';
 import { ReloadOutlined, EyeOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import axios from 'axios';
-import { fetchLabModelConfigOptions } from '../../services/labService';
+import { fetchInventoryTransactions } from '../../services/labService';
+import useLabModelConfigOptions from '../../hooks/useLabModelConfigOptions';
+import {
+  formatUtcToVnDateTime as formatVietnamDateTime,
+  formatDateParam,
+} from '../../utils/vnDateTime';
 import '../../styles/InventoryTransactionsPage.css';
 
 const { Option } = Select;
@@ -77,43 +81,6 @@ const resolvePickedQuantity = (row, normalizedStatus) => {
   return 0;
 };
 
-// SQL Server SYSUTCDATETIME() trả về chuỗi UTC không có hậu tố 'Z' -> ép chuẩn 'Z' để quy đổi đúng giờ VN (+07:00)
-const formatVietnamDateTime = (text) => {
-  if (!text) return '-';
-  const raw = String(text).trim();
-
-  if (/^\d{2}:\d{2}:\d{2}\s+\d{2}\/\d{2}\/\d{4}$/.test(raw)) {
-    return raw;
-  }
-
-  let normalizedIso = raw.includes(' ') ? raw.replace(' ', 'T') : raw;
-  const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalizedIso);
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(normalizedIso) && !hasTimezone) {
-    normalizedIso = `${normalizedIso}Z`;
-  }
-
-  const d = new Date(normalizedIso);
-  if (Number.isNaN(d.getTime())) return raw;
-
-  return new Intl.DateTimeFormat('vi-VN', {
-    timeZone: 'Asia/Ho_Chi_Minh',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour12: false,
-  }).format(d);
-};
-
-const formatDateParam = (val) => {
-  if (!val) return undefined;
-  if (typeof val.format === 'function') return val.format('YYYY-MM-DD');
-  const d = new Date(val);
-  return Number.isNaN(d.getTime()) ? undefined : d.toISOString().slice(0, 10);
-};
-
 export const InventoryTransactionsPage = () => {
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -138,33 +105,10 @@ export const InventoryTransactionsPage = () => {
     endDate: null,
   });
 
-  const [modelOptions, setModelOptions] = useState([]);
-  const [configOptions, setConfigOptions] = useState([]);
+  const { models: modelOptions, configs: configOptions } = useLabModelConfigOptions();
 
   const navigate = useNavigate();
-
-  const getAuthHeaders = useCallback(() => {
-    const token = localStorage.getItem('token');
-    return token ? { Authorization: `Bearer ${token}` } : {};
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetchLabModelConfigOptions()
-      .then((res) => {
-        if (cancelled || !res?.success) return;
-        setModelOptions(Array.isArray(res.models) ? res.models : []);
-        setConfigOptions(Array.isArray(res.configs) ? res.configs : []);
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          console.warn('Không tải được danh sách Model/Config Lab:', err.message);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const { current: pageCurrent, pageSize } = pagination;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -172,8 +116,8 @@ export const InventoryTransactionsPage = () => {
     const fetchLabHistory = async () => {
       setLoading(true);
       try {
-        const res = await axios.get('/api/warehouse/inventory-transactions', {
-          params: {
+        const res = await fetchInventoryTransactions(
+          {
             scope: 'LAB',
             targetLocation: 'LAB',
             status:
@@ -188,12 +132,11 @@ export const InventoryTransactionsPage = () => {
             barcode: filterValues.keyword.trim() || undefined,
             startDate: formatDateParam(filterValues.startDate),
             endDate: formatDateParam(filterValues.endDate),
-            page: pagination.current,
-            limit: pagination.pageSize,
+            page: pageCurrent,
+            limit: pageSize,
           },
-          headers: getAuthHeaders(),
-          signal: controller.signal,
-        });
+          { signal: controller.signal }
+        );
 
         if (res.data?.success) {
           const rows = Array.isArray(res.data.data) ? res.data.data : [];
@@ -254,10 +197,9 @@ export const InventoryTransactionsPage = () => {
     fetchLabHistory();
     return () => controller.abort();
   }, [
-    getAuthHeaders,
     reloadTick,
-    pagination.current,
-    pagination.pageSize,
+    pageCurrent,
+    pageSize,
     filterValues.status,
     filterValues.modelName,
     filterValues.config,

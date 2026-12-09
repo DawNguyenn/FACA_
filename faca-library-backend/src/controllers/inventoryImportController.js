@@ -3,6 +3,7 @@ const fs = require('fs');
 const os = require('os');
 const multer = require('multer');
 const { sql, poolPromise } = require('../config/db');
+const { parsePagination } = require('../utils/pagination');
 const { processExcelStream } = require('../services/importService');
 
 const excelStorage = multer.diskStorage({
@@ -215,9 +216,7 @@ const getInventoryLots = async (req, res) => {
     try {
         const pool = await poolPromise;
 
-        const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
-        const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
-        const offset = (page - 1) * limit;
+        const { page, limit, offset } = parsePagination(req.query, { defaultLimit: 50, maxLimit: 100 });
 
         const search = (req.query.search || '').trim();
         const project = (req.query.project || '').trim();
@@ -230,21 +229,21 @@ const getInventoryLots = async (req, res) => {
         const whereConditions = [];
         if (search) {
             whereConditions.push(
-                `(il.Lot_ID LIKE @Search
-                  OR p.ProjectCode LIKE @Search
-                  OR p.ProjectName LIKE @Search
-                  OR b.BuildCode LIKE @Search
-                  OR m.MaterialName LIKE @Search
+                `(v.LotId LIKE @Search
+                  OR v.ProjectCode LIKE @Search
+                  OR v.ProjectName LIKE @Search
+                  OR v.BuildCode LIKE @Search
+                  OR v.MaterialName LIKE @Search
                   OR v.VendorName LIKE @Search
-                  OR il.BillNo LIKE @Search
-                  OR il.InvoiceNo LIKE @Search)`
+                  OR v.Bill LIKE @Search
+                  OR v.IV LIKE @Search)`
             );
         }
         if (project) {
-            whereConditions.push(`(p.ProjectCode LIKE @Project OR p.ProjectName LIKE @Project)`);
+            whereConditions.push(`(v.ProjectCode LIKE @Project OR v.ProjectName LIKE @Project)`);
         }
         if (material) {
-            whereConditions.push(`m.MaterialName LIKE @Material`);
+            whereConditions.push(`v.MaterialName LIKE @Material`);
         }
 
         const whereClause = whereConditions.length > 0
@@ -260,11 +259,7 @@ const getInventoryLots = async (req, res) => {
 
         const countResult = await bindParams(pool.request()).query(
             `SELECT COUNT(*) AS TotalCount
-             FROM dbo.InventoryLots il
-             LEFT JOIN dbo.Projects  p ON p.ProjectId  = il.ProjectId
-             LEFT JOIN dbo.Builds    b ON b.BuildId    = il.BuildId
-             LEFT JOIN dbo.Materials m ON m.MaterialID = il.MaterialID
-             LEFT JOIN dbo.Vendors   v ON v.VendorId   = il.VendorId
+             FROM dbo.vw_Web_InventorySummary v
              ${whereClause}`
         );
 
@@ -272,34 +267,38 @@ const getInventoryLots = async (req, res) => {
         const totalPages = Math.ceil(totalCount / limit);
 
         const query = `
-            SELECT il.LotRecordId    AS InventoryLotID,
-                   il.Lot_ID         AS LotCode,
-                   il.ProjectId,
-                   p.ProjectCode,
-                   p.ProjectName,
-                   il.BuildId,
-                   b.BuildCode,
-                   il.MaterialID,
-                   m.MaterialName,
-                   il.VendorId,
+            SELECT v.LotRecordId    AS InventoryLotID,
+                   v.LotRecordId,
+                   v.LotId          AS LotCode,
+                   v.ItemCategory,
+                   v.ProjectId,
+                   v.ProjectCode,
+                   v.ProjectName,
+                   v.BuildId,
+                   v.BuildCode,
+                   v.MaterialID,
+                   v.MaterialName,
+                   v.VendorId,
                    v.VendorName,
-                   il.Config,
-                   il.ReceivedDate   AS ReceiveDate,
-                   il.ShipmentQty,
-                   il.IQAScrapQty,
-                   il.StockQty,
-                   il.BillNo,
-                   il.InvoiceNo,
-                   il.SourceTable,
-                   il.SourceStagingID,
-                   il.CreatedAt      AS CreateDate,
-            FROM dbo.InventoryLots il
-            LEFT JOIN dbo.Projects  p ON p.ProjectId  = il.ProjectId
-            LEFT JOIN dbo.Builds    b ON b.BuildId    = il.BuildId
-            LEFT JOIN dbo.Materials m ON m.MaterialID = il.MaterialID
-            LEFT JOIN dbo.Vendors   v ON v.VendorId   = il.VendorId
+                   v.Config,
+                   v.ReceivedDate   AS ReceiveDate,
+                   v.ShipmentQty,
+                   v.QtyXuatHang,
+                   v.IQAScrap       AS IQAScrapQty,
+                   v.QtyTonKho      AS StockQty,
+                   v.TongQtyTonCaDon,
+                   v.Bill           AS BillNo,
+                   v.IV             AS InvoiceNo,
+                   v.Location,
+                   v.IQAResult,
+                   v.DRI,
+                   v.SourceTable,
+                   v.SourceStagingID,
+                   v.ImportBatchId,
+                   v.CreatedAt      AS CreateDate
+            FROM dbo.vw_Web_InventorySummary v
             ${whereClause}
-            ORDER BY il.ReceivedDate DESC, il.LotRecordId DESC
+            ORDER BY v.ReceivedDate DESC, v.LotRecordId DESC
             OFFSET @Offset ROWS
             FETCH NEXT @Limit ROWS ONLY
         `;

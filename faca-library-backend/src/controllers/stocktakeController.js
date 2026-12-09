@@ -1,22 +1,5 @@
 const { sql, poolPromise } = require('../config/db');
-
-const existingColsCache = new Map();
-
-async function getTableColumns(transaction, tableName) {
-  if (existingColsCache.has(tableName)) {
-    return existingColsCache.get(tableName);
-  }
-  const res = await new sql.Request(transaction)
-    .input('TableName', sql.VarChar(128), tableName)
-    .query(`
-      SELECT COLUMN_NAME
-      FROM INFORMATION_SCHEMA.COLUMNS
-      WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = @TableName;
-    `);
-  const cols = new Set((res.recordset || []).map((r) => r.COLUMN_NAME));
-  existingColsCache.set(tableName, cols);
-  return cols;
-}
+const { getTableColumns, appendOptionalColumns } = require('../utils/dbHelpers');
 
 /**
  * POST /api/warehouse/stocktake
@@ -240,21 +223,21 @@ async function createStocktake(req, res) {
           mergedLineNote || `Kiểm kê ${cleanPeriodName} (lệch ${varianceQtyNum})`;
 
         const txReq = new sql.Request(transaction)
-          .input('InventoryLotID', sql.Int, row.InventoryLotID)
+          .input('LotRecordId', sql.BigInt, row.InventoryLotID)
           .input('TransactionType', sql.VarChar(20), 'STOCKTAKE')
-          .input('Quantity', sql.Decimal(18, 4), varianceQtyNum)
+          .input('Quantity', sql.Int, Math.round(varianceQtyNum))
           .input('Note', sql.NVarChar(500), txNote)
           .input('CreatedBy', sql.Int, performerId);
 
         const insertCols = [
-          'InventoryLotID',
+          'LotRecordId',
           'TransactionType',
           'Quantity',
           'Note',
           'CreatedBy',
         ];
         const insertVals = [
-          '@InventoryLotID',
+          '@LotRecordId',
           '@TransactionType',
           '@Quantity',
           '@Note',
@@ -278,13 +261,7 @@ async function createStocktake(req, res) {
           ['SampleType', sql.NVarChar(100), (SampleType || '').trim() || null],
         ];
 
-        for (const [colName, sqlType, val] of optionalTxFields) {
-          if (txCols.has(colName)) {
-            txReq.input(colName, sqlType, val);
-            insertCols.push(colName);
-            insertVals.push(`@${colName}`);
-          }
-        }
+        appendOptionalColumns(txReq, txCols, optionalTxFields, insertCols, insertVals);
 
         if (txCols.has('TransactionDate')) {
           insertCols.push('TransactionDate');

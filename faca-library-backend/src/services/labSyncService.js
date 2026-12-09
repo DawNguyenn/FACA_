@@ -1,5 +1,12 @@
 // services/labSyncService.js
 const { sql } = require('../config/db');
+const { makeRequest } = require('../utils/dbHelpers');
+const {
+  normalizeHeaderKey,
+  toSqlDateOrNull,
+  toDecimalOrNull,
+  cleanStrOrNull,
+} = require('../utils/dataFormatters');
 
 const LAB_17_COLUMNS = [
   'Sample_Type',
@@ -83,15 +90,6 @@ const LAB_HEADER_VARIANTS = {
   Note: ['Note', 'Ghi chú', 'Ghi chu', 'Remark'],
 };
 
-function normalizeHeaderKey(value) {
-  if (value === null || value === undefined) return '';
-  return String(value)
-    .trim()
-    .toLowerCase()
-    .replace(/[_-]+/g, ' ')
-    .replace(/\s+/g, ' ');
-}
-
 function buildHeaderLookup() {
   const map = new Map();
   for (const [canonical, variants] of Object.entries(LAB_HEADER_VARIANTS)) {
@@ -105,60 +103,6 @@ function buildHeaderLookup() {
 const HEADER_LOOKUP = buildHeaderLookup();
 let cachedLabStagingTables = null;
 const stagingTableMetaCache = new Map();
-
-function toSqlDateOrNull(val) {
-  if (val === null || val === undefined || val === '') return null;
-  if (val instanceof Date) {
-    if (Number.isNaN(val.getTime())) return null;
-    const y = val.getFullYear();
-    const m = String(val.getMonth() + 1).padStart(2, '0');
-    const d = String(val.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  }
-  if (typeof val === 'number' && Number.isFinite(val) && val > 20000 && val < 80000) {
-    const date = new Date(Date.UTC(1899, 11, 30) + val * 86400000);
-    if (!Number.isNaN(date.getTime())) {
-      return date.toISOString().slice(0, 10);
-    }
-  }
-  const str = String(val).trim();
-  if (!str) return null;
-  const iso = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (iso) return iso[0];
-  const dmy = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
-  if (dmy) {
-    const d = dmy[1].padStart(2, '0');
-    const m = dmy[2].padStart(2, '0');
-    const y = dmy[3];
-    return `${y}-${m}-${d}`;
-  }
-  const parsed = new Date(str);
-  if (!Number.isNaN(parsed.getTime())) {
-    return parsed.toISOString().slice(0, 10);
-  }
-  return null;
-}
-
-function toDecimalOrNull(val) {
-  if (val === null || val === undefined || val === '') return null;
-  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
-  const cleaned = String(val).trim().replace(/[^\d.\-]/g, '');
-  if (!cleaned) return null;
-  const num = Number(cleaned);
-  return Number.isFinite(num) ? num : null;
-}
-
-function cleanStrOrNull(val) {
-  if (val === null || val === undefined) return null;
-  const s = String(val).trim();
-  return s === '' ? null : s;
-}
-
-function makeRequest(transactionOrPool) {
-  return transactionOrPool instanceof sql.Transaction
-    ? new sql.Request(transactionOrPool)
-    : transactionOrPool.request();
-}
 
 /**
  * Lấy danh sách các bảng staging Lab hiện có trong DB (tự dò theo INFORMATION_SCHEMA.TABLES)
@@ -570,17 +514,55 @@ function buildLabRowPayload(raw = {}, ctx = {}) {
 /**
  * Ghi hoặc cập nhật bản ghi mẫu Lab vào dbo.issues VÀ đồng bộ trực tiếp vào bảng staging Lab-View
  */
+async function resolveLabProjectAndSourceKey(transaction, payload, meta = {}) {
+  let projectId = null;
+  const modelText = cleanStrOrNull(payload.Model);
+  if (modelText) {
+    try {
+      const pRes = await makeRequest(transaction)
+        .input('M', sql.NVarChar(150), modelText)
+        .query(`
+          SELECT TOP 1 ProjectId
+          FROM dbo.Projects
+          WHERE ProjectCode = @M OR ProjectName = @M
+          ORDER BY ProjectId ASC;
+        `);
+      projectId = pRes.recordset?.[0]?.ProjectId ?? null;
+    } catch (_) {}
+  }
+
+  let resolvedSourceKey = null;
+  const rawKey = String(meta.sourceKey || meta.sheetName || '').trim().toLowerCase().replace(/[\s\-]+/g, '_');
+  if (rawKey) {
+    resolvedSourceKey = (rawKey.startsWith('lab_') || rawKey.startsWith('leftover_'))
+      ? rawKey
+      : (meta.sheetKind === 'LEFTOVER' ? `leftover_${rawKey}` : `lab_${rawKey}`);
+  } else if (modelText && meta.sheetKind !== 'LEFTOVER') {
+    const modelNorm = modelText.toLowerCase().replace(/[^a-z0-9]/g, '');
+    try {
+      const srcRes = await makeRequest(transaction).query(`
+        SELECT SourceKey FROM dbo.Staging_Sources WHERE LOWER(SourceKey) LIKE 'lab[_]%' ORDER BY SourceKey DESC;
+      `);
+      const keys = (srcRes.recordset || []).map((r) => String(r.SourceKey).toLowerCase());
+      resolvedSourceKey =
+        keys.find((k) => k.slice(4).replace(/[^a-z0-9]/g, '') === modelNorm) ||
+        keys.find((k) => k.slice(4).replace(/[^a-z0-9]/g, '').startsWith(modelNorm)) ||
+        null;
+    } catch (_) {}
+  }
+
+  if (!resolvedSourceKey) {
+    resolvedSourceKey = meta.sheetKind === 'LEFTOVER' ? 'leftover_manual' : 'lab_pdx_extra';
+  }
+  return { projectId, resolvedSourceKey };
+}
+
 async function upsertLabSampleRecord(transaction, payload, createdBy = 1, meta = {}) {
   const sourceTable = meta.sourceTable || 'PickingRequests';
   const sourceStagingId = Number(meta.sourceStagingId || 0);
-
-  if (!meta.skipStagingSync) {
-    try {
-      await upsertLabStagingRow(transaction, payload, meta, createdBy);
-    } catch (syncStagingErr) {
-      console.warn('upsertLabStagingRow warning:', syncStagingErr.message);
-    }
-  }
+  const { projectId, resolvedSourceKey } = await resolveLabProjectAndSourceKey(transaction, payload, meta);
+  // Theo kien truc ELT: Staging chi la vung dem Write-only tu Excel/BULK INSERT,
+  // KHONG ghi nguoc tu Core ve bang Lab_* Staging.
 
   if (payload.Barcode || payload.VCM_ID) {
     const findReq = makeRequest(transaction);
@@ -636,6 +618,7 @@ async function upsertLabSampleRecord(transaction, payload, createdBy = 1, meta =
         .input('Current_Symptom', sql.NVarChar(sql.MAX), payload.Current_Symptom ?? curr.Current_Symptom ?? null)
         .input('Return_Date', sql.Date, payload.Return_Date ?? curr.Return_Date ?? null)
         .input('note', sql.NVarChar(sql.MAX), payload.Note ?? curr.note ?? null)
+        .input('SourceKey', sql.NVarChar(50), resolvedSourceKey)
         .query(`
           UPDATE dbo.issues
           SET Sample_Type = COALESCE(@Sample_Type, Sample_Type),
@@ -655,6 +638,7 @@ async function upsertLabSampleRecord(transaction, payload, createdBy = 1, meta =
               Current_Symptom = @Current_Symptom,
               Return_Date = @Return_Date,
               note = COALESCE(@note, note),
+              SourceKey = COALESCE(SourceKey, @SourceKey),
               updated_at = SYSUTCDATETIME()
           WHERE issue_id = @issue_id;
         `);
@@ -673,8 +657,8 @@ async function upsertLabSampleRecord(transaction, payload, createdBy = 1, meta =
 
   const inserted = await makeRequest(transaction)
     .input('category_id', sql.Int, null)
-    .input('ProjectId', sql.Int, null)
-    .input('BuildCode', sql.NVarChar(100), null)
+    .input('ProjectId', sql.Int, projectId)
+    .input('BuildCode', sql.NVarChar(100), cleanStrOrNull(payload.BuildCode ?? meta.buildCode))
     .input('Sample_Type', sql.NVarChar(100), payload.Sample_Type)
     .input('Barcode', sql.NVarChar(100), payload.Barcode)
     .input('VCM_ID', sql.NVarChar(100), payload.VCM_ID)
@@ -692,6 +676,7 @@ async function upsertLabSampleRecord(transaction, payload, createdBy = 1, meta =
     .input('note', sql.NVarChar(sql.MAX), payload.Note)
     .input('SourceTable', sql.NVarChar(100), sourceTable)
     .input('SourceStagingID', sql.BigInt, sourceStagingId)
+    .input('SourceKey', sql.NVarChar(50), resolvedSourceKey)
     .input('Model', sql.NVarChar(150), payload.Model)
     .input('Analysis_Status', sql.NVarChar(50), payload.Analysis_Status)
     .input('Failure_Type', sql.NVarChar(100), payload.Failure_Type)
@@ -702,7 +687,7 @@ async function upsertLabSampleRecord(transaction, payload, createdBy = 1, meta =
       INSERT INTO dbo.issues (
         category_id, ProjectId, BuildCode, Sample_Type, Barcode, VCM_ID, Config,
         Process_Stage, Error_No, DRI_FA, Received_Date, Delivery_Date, Return_Date,
-        symptom, root_cause, solution, status, note, SourceTable, SourceStagingID,
+        symptom, root_cause, solution, status, note, SourceTable, SourceStagingID, SourceKey,
         CreatedAt, Model, Analysis_Status, Failure_Type, Receiver, Time_Hour,
         Current_Symptom, updated_at
       )
@@ -710,7 +695,7 @@ async function upsertLabSampleRecord(transaction, payload, createdBy = 1, meta =
       VALUES (
         @category_id, @ProjectId, @BuildCode, @Sample_Type, @Barcode, @VCM_ID, @Config,
         @Process_Stage, @Error_No, @DRI_FA, @Received_Date, @Delivery_Date, @Return_Date,
-        @symptom, @root_cause, @solution, @status, @note, @SourceTable, @SourceStagingID,
+        @symptom, @root_cause, @solution, @status, @note, @SourceTable, @SourceStagingID, @SourceKey,
         SYSUTCDATETIME(), @Model, @Analysis_Status, @Failure_Type, @Receiver, @Time_Hour,
         @Current_Symptom, SYSUTCDATETIME()
       );

@@ -1,27 +1,14 @@
 const { sql, poolPromise } = require('../config/db');
+const {
+  getTableColumns,
+  toPositiveIntOrNull,
+  resolveActorId,
+  resolveFallbackEmployeeId,
+} = require('../utils/dbHelpers');
+const { parsePagination } = require('../utils/pagination');
 const { buildLabRowPayload, upsertLabSampleRecord, syncItemsToLab } = require('../services/labSyncService');
 
-const existingColsCache = new Map();
 let cachedAllowedTxTypes = null;
-
-async function getTableColumns(transactionOrPool, tableName) {
-  if (existingColsCache.has(tableName)) {
-    return existingColsCache.get(tableName);
-  }
-  const req =
-    transactionOrPool instanceof sql.Transaction
-      ? new sql.Request(transactionOrPool)
-      : transactionOrPool.request();
-
-  const res = await req.input('TableName', sql.VarChar(128), tableName).query(`
-    SELECT COLUMN_NAME
-    FROM INFORMATION_SCHEMA.COLUMNS
-    WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = @TableName;
-  `);
-  const cols = new Set((res.recordset || []).map((r) => r.COLUMN_NAME));
-  existingColsCache.set(tableName, cols);
-  return cols;
-}
 
 function pickBestOutboundType(allowedList) {
   const preferred = ['OUT', 'ISSUE', 'PICK', 'PICKING', 'OUTBOUND', 'ADJUSTMENT'];
@@ -54,43 +41,6 @@ async function resolveOutboundTransactionType(transaction) {
   } catch (_) {}
 
   return 'ADJUSTMENT';
-}
-
-function toPositiveIntOrNull(val) {
-  if (val === null || val === undefined || val === '') return null;
-  const n = Number(val);
-  return Number.isInteger(n) && n > 0 ? n : null;
-}
-
-function resolveActorId(req, body = {}) {
-  return (
-    toPositiveIntOrNull(req.user?.userId) ??
-    toPositiveIntOrNull(req.user?.user_id) ??
-    toPositiveIntOrNull(req.user?.id) ??
-    toPositiveIntOrNull(req.user?.employeeId) ??
-    toPositiveIntOrNull(req.user?.EmployeeID) ??
-    toPositiveIntOrNull(body.EmployeeID ?? body.employeeId) ??
-    null
-  );
-}
-
-async function resolveFallbackEmployeeId(transaction, actorId) {
-  if (actorId) return actorId;
-
-  const userCols = await getTableColumns(transaction, 'users');
-  if (userCols.has('user_id')) {
-    const activeFilter = userCols.has('is_active') ? 'WHERE is_active = 1' : '';
-    const res = await new sql.Request(transaction).query(`
-      SELECT TOP 1 user_id AS id
-      FROM dbo.users
-      ${activeFilter}
-      ORDER BY user_id ASC;
-    `);
-    const found = toPositiveIntOrNull(res.recordset?.[0]?.id);
-    if (found) return found;
-  }
-
-  return 1;
 }
 
 /**
@@ -429,46 +379,14 @@ async function createPickingRequest(req, res) {
       });
     }
 
-    await insertLabInventoryTransactions(
-      transaction,
-      labItems.map((item) => ({
-        TransactionType: 'LAB_PICKING',
-        ReferenceNo: createdHeader.RefNo,
-        Barcode: item.Barcode,
-        VCM_ID: item.VCM_ID,
-        SampleType: item.Sample_Type,
-        ModelName: item.Model,
-        Config: item.Config,
-        Quantity: item.Quantity,
-        ConfirmedQty: 0,
-        AnalysisStatus: item.Analysis_Status || 'PENDING',
-        RequesterName: requesterName,
-        ReceiverName: item.Receiver || requesterName,
-        EmployeeID: employeeId,
-        CreatedBy: employeeId,
-        Note: item.Note || remark || null,
-      }))
-    );
-
-    const syncedIssueIds = await syncItemsToLab(
-      transaction,
-      labItems,
-      {
-        refNo: createdHeader.RefNo,
-        requesterName,
-        receivedDate: requiredDate,
-        sampleType: sampleTypeHeader,
-        remark,
-        processStage: 'LAB_PICKING',
-      },
-      employeeId
-    );
-
     await transaction.commit();
 
+    // Theo quy trinh kiem duyet: buoc Tao phieu CHi luu PickingRequests (Status = 'PENDING')
+    // va PickingRequestLines. TUYET DOI KHONG day thang vao dbo.issues / InventoryTransactions
+    // truoc khi Warehouse Staff xac nhan tai lab-picking-manager.
     return res.status(201).json({
       success: true,
-      message: 'Tạo phiếu yêu cầu xuất kho thành công',
+      message: 'Đã gửi phiếu yêu cầu lấy mẫu Lab, đang chờ nhân viên kho xác nhận tại Quản lý nhặt hàng Lab',
       data: {
         id: pickingRequestId,
         PickingRequestID: pickingRequestId,
@@ -477,7 +395,7 @@ async function createPickingRequest(req, res) {
         status: createdHeader.Status,
         Status: createdHeader.Status,
         createdAt: createdHeader.CreatedAt,
-        syncedIssueIds,
+        syncedIssueIds: [],
       },
     });
   } catch (err) {
@@ -500,9 +418,7 @@ async function getPickingRequests(req, res) {
   try {
     const pool = await poolPromise;
     const statusParam = String(req.query.status || 'PENDING').trim().toUpperCase();
-    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
-    const offset = (page - 1) * limit;
+    const { page, limit, offset } = parsePagination(req.query, { defaultLimit: 50, maxLimit: 200 });
 
     const filterStatus = statusParam && statusParam !== 'ALL' ? statusParam : null;
 
@@ -753,7 +669,7 @@ async function updatePickingRequest(req, res) {
     const rawConfirmedQty = body.confirmedQty ?? body.ConfirmedQty;
     const actorId = resolveActorId(req, body);
 
-    if (!['IN_PROGRESS', 'DELIVERED', 'COMPLETED', 'CANCELLED'].includes(nextStatus)) {
+    if (!['IN_PROGRESS', 'DELIVERED', 'COMPLETED', 'CANCELLED', 'REJECTED'].includes(nextStatus)) {
       return res.status(400).json({
         success: false,
         message: 'Trạng thái cập nhật không hợp lệ',
@@ -774,7 +690,7 @@ async function updatePickingRequest(req, res) {
     }
 
     const order = headerRes.recordset[0];
-    if (order.Status === 'COMPLETED' || order.Status === 'CANCELLED') {
+    if (['COMPLETED', 'CANCELLED', 'REJECTED'].includes(order.Status)) {
       await transaction.rollback();
       return res.status(400).json({
         success: false,
@@ -796,45 +712,32 @@ async function updatePickingRequest(req, res) {
     const lines = linesRes.recordset || [];
     const totalRequested = lines.reduce((s, l) => s + Number(l.Quantity || 0), 0);
 
-    if (nextStatus === 'CANCELLED') {
+    if (nextStatus === 'CANCELLED' || nextStatus === 'REJECTED') {
+      const rejectReason = String(body.rejectReason ?? body.reason ?? '').trim();
+      const updatedRemark = rejectReason
+        ? [order.Remark, `[${nextStatus}] ${rejectReason}`].filter(Boolean).join(' | ').slice(0, 500)
+        : order.Remark;
+
       await new sql.Request(transaction)
         .input('ID', sql.Int, id)
-        .input('Status', sql.VarChar(30), 'CANCELLED')
+        .input('Status', sql.VarChar(30), nextStatus)
         .input('ConfirmedBy', sql.Int, employeeId)
+        .input('Remark', sql.NVarChar(500), updatedRemark)
         .query(`
           UPDATE dbo.PickingRequests
           SET Status = @Status,
               ConfirmedBy = @ConfirmedBy,
+              Remark = @Remark,
               UpdatedAt = SYSUTCDATETIME()
           WHERE PickingRequestID = @ID;
         `);
 
-      await insertLabInventoryTransactions(
-        transaction,
-        lines.map((line) => ({
-          TransactionType: 'CANCELLED',
-          ReferenceNo: order.RefNo,
-          Barcode: line.Barcode,
-          VCM_ID: line.VCM_ID,
-          SampleType: line.SampleType ?? order.SampleType,
-          ModelName: line.ModelName ?? line.MaterialName,
-          Config: line.Config,
-          Quantity: line.Quantity ?? 1,
-          ConfirmedQty: 0,
-          AnalysisStatus: 'CANCELLED',
-          RequesterName: order.RequesterName,
-          ReceiverName: order.RequesterName,
-          EmployeeID: employeeId,
-          CreatedBy: employeeId,
-          Note: order.Remark || null,
-        }))
-      );
-
+      // Tu choi / Huy: TUYET DOI KHONG day du lieu sang dbo.issues hay lab-view
       await transaction.commit();
       return res.json({
         success: true,
-        message: 'Đã hủy phiếu yêu cầu mẫu Lab',
-        data: { id, refNo: order.RefNo, status: 'CANCELLED', confirmedQty: 0 },
+        message: nextStatus === 'REJECTED' ? 'Đã từ chối phiếu yêu cầu mẫu Lab' : 'Đã hủy phiếu yêu cầu mẫu Lab',
+        data: { id, refNo: order.RefNo, status: nextStatus, confirmedQty: 0 },
       });
     }
 
@@ -949,31 +852,58 @@ async function updatePickingRequest(req, res) {
     );
 
     const todayStr = new Date().toISOString().slice(0, 10);
-    await syncItemsToLab(
-      transaction,
-      syncedLines.length > 0 ? syncedLines : lines,
-      {
-        refNo: order.RefNo,
-        requesterName: order.RequesterName,
-        receivedDate: order.RequiredDate
-          ? String(order.RequiredDate).slice(0, 10)
-          : todayStr,
-        deliveryDate: nextStatus === 'DELIVERED' ? todayStr : null,
-        processStage:
-          nextStatus === 'DELIVERED'
-            ? 'LAB_DELIVERED'
-            : nextStatus === 'COMPLETED'
-              ? 'LAB_COMPLETED'
-              : 'LAB_PICKING',
-      },
-      employeeId
-    );
+    let syncedIssueIds = [];
+    // Chi dong bo sang dbo.issues khi Warehouse Staff da xac nhan & chua co AnalysisIssueId (chong trung lap khi bam dup)
+    if (!order.AnalysisIssueId) {
+      syncedIssueIds = await syncItemsToLab(
+        transaction,
+        syncedLines.length > 0 ? syncedLines : lines,
+        {
+          refNo: order.RefNo,
+          requesterName: order.RequesterName,
+          receivedDate: order.RequiredDate
+            ? String(order.RequiredDate).slice(0, 10)
+            : todayStr,
+          deliveryDate: nextStatus === 'DELIVERED' ? todayStr : null,
+          processStage:
+            nextStatus === 'DELIVERED'
+              ? 'LAB_DELIVERED'
+              : nextStatus === 'COMPLETED'
+                ? 'LAB_COMPLETED'
+                : 'LAB_PICKING',
+        },
+        employeeId
+      );
+
+      if (syncedIssueIds.length > 0) {
+        await new sql.Request(transaction)
+          .input('ID', sql.Int, id)
+          .input('AnalysisIssueId', sql.BigInt, syncedIssueIds[0])
+          .query(`
+            UPDATE dbo.PickingRequests
+            SET AnalysisIssueId = @AnalysisIssueId,
+                UpdatedAt = SYSUTCDATETIME()
+            WHERE PickingRequestID = @ID AND AnalysisIssueId IS NULL;
+          `);
+      }
+    } else if (nextStatus === 'DELIVERED') {
+      await new sql.Request(transaction)
+        .input('IssueId', sql.BigInt, order.AnalysisIssueId)
+        .input('DeliveryDate', sql.Date, todayStr)
+        .query(`
+          UPDATE dbo.issues
+          SET Delivery_Date = COALESCE(Delivery_Date, @DeliveryDate),
+              Process_Stage = N'LAB_DELIVERED',
+              updated_at = SYSUTCDATETIME()
+          WHERE issue_id = @IssueId;
+        `);
+    }
 
     await transaction.commit();
 
     return res.json({
       success: true,
-      message: `Cập nhật phiếu yêu cầu mẫu Lab thành công (${nextStatus})`,
+      message: `Đã xác nhận phiếu yêu cầu mẫu Lab (${nextStatus}) và đồng bộ lên Lab-View`,
       data: {
         id,
         PickingRequestID: id,
@@ -983,6 +913,8 @@ async function updatePickingRequest(req, res) {
         Status: nextStatus,
         confirmedQty: finalConfirmedQty,
         ConfirmedQty: finalConfirmedQty,
+        analysisIssueId: order.AnalysisIssueId || syncedIssueIds[0] || null,
+        syncedIssueIds,
       },
     });
   } catch (err) {
@@ -1044,7 +976,7 @@ async function getInventoryTransactions(req, res) {
 
     if (model) {
       baseReq.input('Model', sql.NVarChar(150), `%${model}%`);
-      whereClauses.push("ISNULL(t.ModelName, '') LIKE @Model");
+      whereClauses.push("ISNULL(t.Model, '') LIKE @Model");
     }
 
     if (config) {
@@ -1062,14 +994,23 @@ async function getInventoryTransactions(req, res) {
       whereClauses.push("UPPER(ISNULL(t.AnalysisStatus, '')) = UPPER(@AnalysisStatus)");
     }
 
+    const lotRecordId = toPositiveIntOrNull(req.query.lotRecordId ?? req.query.LotRecordId);
+    if (lotRecordId) {
+      baseReq.input('LotRecordId', sql.BigInt, lotRecordId);
+      whereClauses.push('t.LotRecordId = @LotRecordId');
+    }
+
     if (keyword) {
       baseReq.input('Keyword', sql.NVarChar(160), `%${keyword}%`);
       whereClauses.push(`(
         ISNULL(t.ReferenceNo, '') LIKE @Keyword
         OR ISNULL(t.Barcode, '') LIKE @Keyword
-        OR ISNULL(t.VCM_ID, '') LIKE @Keyword
-        OR ISNULL(t.ModelName, '') LIKE @Keyword
+        OR ISNULL(t.VcmId, '') LIKE @Keyword
+        OR ISNULL(t.Model, '') LIKE @Keyword
+        OR ISNULL(t.Material, '') LIKE @Keyword
+        OR ISNULL(t.LotId, '') LIKE @Keyword
         OR ISNULL(t.Config, '') LIKE @Keyword
+        OR ISNULL(t.DRI, '') LIKE @Keyword
         OR ISNULL(t.RequesterName, '') LIKE @Keyword
       )`);
     }
@@ -1088,7 +1029,7 @@ async function getInventoryTransactions(req, res) {
 
     const countRes = await baseReq.query(`
       SELECT COUNT(*) AS TotalRows
-      FROM dbo.InventoryTransactions t
+      FROM dbo.vw_Web_TransactionHistory t
       WHERE ${whereSql};
     `);
     const totalRows = Number(countRes.recordset?.[0]?.TotalRows || 0);
@@ -1101,39 +1042,43 @@ async function getInventoryTransactions(req, res) {
     listReq.input('Offset', sql.Int, offset);
     listReq.input('Limit', sql.Int, limit);
 
-    const confirmedSelectExpr = hasConfirmedQtyCol
-      ? 't.ConfirmedQty'
-      : `CASE
-          WHEN UPPER(ISNULL(t.TransactionType, '')) IN (
-            'IN_PROGRESS', 'CONFIRMED', 'LAB_PICKING_CONFIRMED',
-            'DELIVERED', 'LAB_DELIVERED', 'COMPLETED',
-            'LAB_INBOUND', 'LAB_RETURN'
-          ) THEN ISNULL(t.Quantity, 1)
-          ELSE 0
-        END AS ConfirmedQty`;
-
     const dataRes = await listReq.query(`
       SELECT
         t.TransactionID,
+        t.LotRecordId,
         t.TransactionType,
         t.ReferenceNo,
+        t.ExportSeq,
         t.Barcode,
-        t.VCM_ID,
+        t.VcmId AS VCM_ID,
         t.SampleType,
-        t.ModelName,
+        t.Model AS ModelName,
+        t.Build,
+        t.Material,
+        t.LotId,
         t.Config,
         t.Quantity,
-        ${confirmedSelectExpr},
+        COALESCE(
+          t.ConfirmedQty,
+          CASE
+            WHEN UPPER(ISNULL(t.TransactionType, '')) IN (
+              'IN_PROGRESS', 'CONFIRMED', 'LAB_PICKING_CONFIRMED',
+              'DELIVERED', 'LAB_DELIVERED', 'COMPLETED',
+              'LAB_INBOUND', 'LAB_RETURN'
+            ) THEN ISNULL(t.Quantity, 1)
+            ELSE 0
+          END
+        ) AS ConfirmedQty,
         t.AnalysisStatus,
+        t.DRI,
         t.RequesterName,
         t.ReceiverName,
-        t.DRI,
-        t.EmployeeID,
+        t.EmployeeCode,
         t.Note,
         t.TransactionDate,
-        t.CreatedBy,
+        t.CreatedByName,
         t.CreatedAt
-      FROM dbo.InventoryTransactions t
+      FROM dbo.vw_Web_TransactionHistory t
       WHERE ${whereSql}
       ORDER BY t.TransactionDate DESC, t.TransactionID DESC
       OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
@@ -1267,22 +1212,48 @@ async function deliverPickingRequest(req, res) {
     );
 
     const todayStr = new Date().toISOString().slice(0, 10);
-    await syncItemsToLab(
-      transaction,
-      deliverLines.map((l) => ({
-        ...l,
-        Model: l.ModelName ?? l.MaterialName ?? null,
-        Sample_Type: l.SampleType ?? order.SampleType ?? null,
-      })),
-      {
-        refNo: order.RefNo,
-        requesterName: order.RequesterName,
-        receivedDate: order.RequiredDate ? String(order.RequiredDate).slice(0, 10) : todayStr,
-        deliveryDate: todayStr,
-        processStage: 'LAB_DELIVERED',
-      },
-      employeeId
-    );
+    let syncedIssueIds = [];
+    if (!order.AnalysisIssueId) {
+      syncedIssueIds = await syncItemsToLab(
+        transaction,
+        deliverLines.map((l) => ({
+          ...l,
+          Model: l.ModelName ?? l.MaterialName ?? null,
+          Sample_Type: l.SampleType ?? order.SampleType ?? null,
+        })),
+        {
+          refNo: order.RefNo,
+          requesterName: order.RequesterName,
+          receivedDate: order.RequiredDate ? String(order.RequiredDate).slice(0, 10) : todayStr,
+          deliveryDate: todayStr,
+          processStage: 'LAB_DELIVERED',
+        },
+        employeeId
+      );
+
+      if (syncedIssueIds.length > 0) {
+        await new sql.Request(transaction)
+          .input('ID', sql.Int, id)
+          .input('AnalysisIssueId', sql.BigInt, syncedIssueIds[0])
+          .query(`
+            UPDATE dbo.PickingRequests
+            SET AnalysisIssueId = @AnalysisIssueId,
+                UpdatedAt = SYSUTCDATETIME()
+            WHERE PickingRequestID = @ID AND AnalysisIssueId IS NULL;
+          `);
+      }
+    } else {
+      await new sql.Request(transaction)
+        .input('IssueId', sql.BigInt, order.AnalysisIssueId)
+        .input('DeliveryDate', sql.Date, todayStr)
+        .query(`
+          UPDATE dbo.issues
+          SET Delivery_Date = COALESCE(Delivery_Date, @DeliveryDate),
+              Process_Stage = N'LAB_DELIVERED',
+              updated_at = SYSUTCDATETIME()
+          WHERE issue_id = @IssueId;
+        `);
+    }
 
     await transaction.commit();
 

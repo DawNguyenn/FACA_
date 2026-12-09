@@ -1,15 +1,18 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import axios from 'axios';
 import { ShieldCheck, Send, Loader, CheckCircle2, Clock, Ban, Trash2, X } from 'lucide-react';
-import { useToast } from '../components/common/ToastProvider';
+import { fetchCurrentUser } from '../services/authService';
+import {
+    fetchAvailableRoles,
+    fetchMyRoleRequests,
+    submitRoleRequest,
+    deleteRoleRequest,
+} from '../services/roleRequestService';
+import { ROLE_NAME } from '../services/authUtils';
+import { useToast } from '../hooks/useToast';
 import '../styles/Pages.css';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
-
-// Map dự phòng khi API không trả role_name — khớp dbo.roles trong FACA_DB
-// (1=Admin, 2=Staff, 3=Engineer, 4=WareHouse, 5=QA, 6=User)
-const ROLE_NAMES = { 1: 'Admin', 2: 'Staff', 3: 'Engineer', 4: 'WareHouse', 5: 'QA', 6: 'User' };
+const ROLE_NAMES = ROLE_NAME;
 
 const RoleRequestPage = () => {
     const { t } = useTranslation();
@@ -29,14 +32,13 @@ const RoleRequestPage = () => {
     useEffect(() => {
         const load = async () => {
             try {
-                const token = localStorage.getItem('token');
-                const headers = { Authorization: `Bearer ${token}` };
-
-                const rolesRes = await axios.get(`${API_URL}/role-requests/roles`, { headers });
-                const requestsRes = await axios.get(`${API_URL}/role-requests/me`, { headers });
+                const [rolesRes, requestsRes] = await Promise.all([
+                    fetchAvailableRoles(),
+                    fetchMyRoleRequests(),
+                ]);
                 let me = null;
                 try {
-                    const meRes = await axios.get(`${API_URL}/auth/me`, { headers });
+                    const meRes = await fetchCurrentUser();
                     me = meRes.data?.user || meRes.data;
                 } catch { me = null; }
 
@@ -61,18 +63,11 @@ const RoleRequestPage = () => {
         }
         setSending(true);
         try {
-            const token = localStorage.getItem('token');
-            await axios.post(
-                `${API_URL}/role-requests`,
-                { requested_role_id: selectedRole, reason },
-                { headers: { Authorization: `Bearer ${token}` } }
-            );
+            await submitRoleRequest({ requested_role_id: selectedRole, reason });
             toast.success(t('pages.sentOk'));
             setSelectedRole('');
             setReason('');
-            const res = await axios.get(`${API_URL}/role-requests/me`, {
-                headers: { Authorization: `Bearer ${token}` },
-            });
+            const res = await fetchMyRoleRequests();
             setMyRequests(res.data.data || []);
         } catch (err) {
             toast.error(err.response?.data?.message || err.message);
@@ -88,10 +83,7 @@ const RoleRequestPage = () => {
     const handleDelete = async (id) => {
         setRemovingId(id);
         try {
-            const token = localStorage.getItem('token');
-            const res = await axios.delete(`${API_URL}/role-requests/${id}`, {
-                headers: { Authorization: `Bearer ${token}` },
-            });
+            const res = await deleteRoleRequest(id);
             setMyRequests((list) => list.filter((r) => r.request_id !== id));
             toast.success(res.data?.message || t('pages.deleteRequestOk'));
             // Đồng bộ lại Header (badge chờ duyệt) — không đổi với user thường,

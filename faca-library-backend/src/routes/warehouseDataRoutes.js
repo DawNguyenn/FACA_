@@ -84,8 +84,8 @@ router.post('/picking-request', authMiddleware, createPickingRequest);
 router.get('/picking-requests', authMiddleware, getPickingRequests);
 router.get('/picking-request/:id', authMiddleware, getPickingRequestById);
 router.put('/picking-request/:id', authMiddleware, warehouseEditor, updatePickingRequest);
-router.post('/picking-request/:id/deliver', authMiddleware, deliverPickingRequest);
-router.post('/picking-request/:id/analysis', authMiddleware, createLabAnalysis);
+router.post('/picking-request/:id/deliver', authMiddleware, warehouseEditor, deliverPickingRequest);
+router.post('/picking-request/:id/analysis', authMiddleware, warehouseEditor, createLabAnalysis);
 
 // ================================================================
 // 1B. NGHIỆP VỤ WAREHOUSE (KHO LÔ / TỒN KHO / NHẬP-XUẤT-KIỂM KÊ / LỊCH SỬ)

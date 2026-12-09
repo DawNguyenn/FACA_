@@ -42,11 +42,39 @@ export const fetchLabDistinctValues = (source, column, { search = '', filters = 
  * GET /warehouse/lab-options — danh sách Model và Config gợi ý từ DB
  * dùng cho ô nhập Model / Config trên các form Lab.
  */
-export const fetchLabModelConfigOptions = () =>
-    apiClient.get(`${BASE}/lab-options`).then((r) => r.data);
+export const fetchLabModelConfigOptions = (config = {}) =>
+    apiClient.get(`${BASE}/lab-options`, config).then((r) => r.data);
+
+export const createLabInboundOrder = (payload, config = {}) =>
+    apiClient.post(`${BASE}/inbound`, payload, config);
+
+export const createLabPickingRequest = (payload, config = {}) =>
+    apiClient.post(`${BASE}/picking-request`, payload, config);
+
+export const fetchLabPickingRequests = (params = {}, config = {}) =>
+    apiClient.get(`${BASE}/picking-requests`, { params, ...config });
+
+export const fetchLabPickingRequestDetail = (reqId, config = {}) =>
+    apiClient.get(`${BASE}/picking-requests/${reqId}`, config);
+
+export const updateLabPickingRequest = (reqId, payload, config = {}) =>
+    apiClient.put(`${BASE}/picking-request/${reqId}`, payload, config);
+
+export const deliverLabPickingRequest = (reqId, config = {}) =>
+    apiClient.post(`${BASE}/picking-request/${reqId}/deliver`, {}, config);
+
+export const fetchInventoryTransactions = (params = {}, config = {}) =>
+    apiClient.get(`${BASE}/inventory-transactions`, { params, ...config });
 
 export default {
     fetchLabRows,
     fetchLabDistinctValues,
     fetchLabModelConfigOptions,
+    createLabInboundOrder,
+    createLabPickingRequest,
+    fetchLabPickingRequests,
+    fetchLabPickingRequestDetail,
+    updateLabPickingRequest,
+    deliverLabPickingRequest,
+    fetchInventoryTransactions,
 };

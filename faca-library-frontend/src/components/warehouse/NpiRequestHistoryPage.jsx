@@ -22,14 +22,16 @@ import {
   ClockCircleFilled,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import axios from 'axios';
+import {
+  fetchNpiRequests,
+  fetchNpiRequestDetail,
+  fetchNpiRequestLogs,
+} from '../../services/npiRequestService';
 import '../../styles/WarehouseForms.css';
 import { formatVnDate, formatVnDateTime } from '../../utils/vnDateTime';
 
 const { Text } = Typography;
 const { Option } = Select;
-
-const API_BASE = '/api/npi-requests';
 
 const STATUS_META = {
   PENDING_PM: { label: 'Chờ PM duyệt', color: 'gold', icon: <ClockCircleFilled /> },
@@ -44,11 +46,6 @@ const STATUS_META = {
     icon: <CheckCircleFilled />,
   },
   REJECTED: { label: 'PM đã từ chối', color: 'error', icon: <CloseCircleFilled /> },
-};
-
-const getAuthHeaders = () => {
-  const token = localStorage.getItem('token');
-  return token ? { Authorization: `Bearer ${token}` } : {};
 };
 
 const flattenRequestRows = (requestsWithLines) =>
@@ -178,41 +175,51 @@ export const NpiRequestHistoryPage = () => {
   const [selectedDetail, setSelectedDetail] = useState(null);
   const [auditLogs, setAuditLogs] = useState([]);
 
+  const loadHistoryRows = useCallback(async (status) => {
+    const params = status && status !== 'ALL' ? { status } : {};
+    const listRes = await fetchNpiRequests(params);
+    const headers = Array.isArray(listRes.data?.data) ? listRes.data.data : [];
+
+    const details = await Promise.all(
+      headers.map(async (h) => {
+        try {
+          const dRes = await fetchNpiRequestDetail(h.RequestID);
+          return dRes.data?.data || { ...h, lines: [] };
+        } catch {
+          return { ...h, lines: [] };
+        }
+      })
+    );
+    return flattenRequestRows(details);
+  }, []);
+
   const fetchHistory = useCallback(async () => {
     setLoading(true);
     try {
-      const query =
-        statusFilter && statusFilter !== 'ALL'
-          ? `?status=${encodeURIComponent(statusFilter)}`
-          : '';
-      const listRes = await axios.get(`${API_BASE}${query}`, { headers: getAuthHeaders() });
-      const headers = Array.isArray(listRes.data?.data) ? listRes.data.data : [];
-
-      const details = await Promise.all(
-        headers.map(async (h) => {
-          try {
-            const dRes = await axios.get(`${API_BASE}/${h.RequestID}`, {
-              headers: getAuthHeaders(),
-            });
-            return dRes.data?.data || { ...h, lines: [] };
-          } catch {
-            return { ...h, lines: [] };
-          }
-        })
-      );
-
-      setRows(flattenRequestRows(details));
+      setRows(await loadHistoryRows(statusFilter));
     } catch (err) {
       message.error(`Không tải được lịch sử yêu cầu: ${err.response?.data?.message || err.message}`);
       setRows([]);
     } finally {
       setLoading(false);
     }
-  }, [statusFilter]);
+  }, [statusFilter, loadHistoryRows]);
 
   useEffect(() => {
-    fetchHistory();
-  }, [fetchHistory]);
+    let active = true;
+    (async () => {
+      try {
+        const nextRows = await loadHistoryRows(statusFilter);
+        if (active) setRows(nextRows);
+      } catch (err) {
+        if (active) {
+          message.error(`Không tải được lịch sử yêu cầu: ${err.response?.data?.message || err.message}`);
+          setRows([]);
+        }
+      }
+    })();
+    return () => { active = false; };
+  }, [statusFilter, loadHistoryRows]);
 
   const filteredRows = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -235,8 +242,8 @@ export const NpiRequestHistoryPage = () => {
     setAuditLogs([]);
     try {
       const [detailRes, logsRes] = await Promise.allSettled([
-        axios.get(`${API_BASE}/${requestId}`, { headers: getAuthHeaders() }),
-        axios.get(`${API_BASE}/${requestId}/logs`, { headers: getAuthHeaders() }),
+        fetchNpiRequestDetail(requestId),
+        fetchNpiRequestLogs(requestId),
       ]);
 
       const detailData =

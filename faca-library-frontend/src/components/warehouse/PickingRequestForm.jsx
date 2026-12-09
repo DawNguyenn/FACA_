@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { Input, Select, Form, AutoComplete, message } from 'antd';
 import {
   PlusCircleOutlined,
@@ -7,8 +7,12 @@ import {
   LoadingOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import axios from 'axios';
-import { fetchLabModelConfigOptions } from '../../services/labService';
+import { createLabPickingRequest } from '../../services/labService';
+import { canEditWarehouse } from '../../services/authUtils';
+import useLabModelConfigOptions from '../../hooks/useLabModelConfigOptions';
+import { getDefaultUserName } from '../../utils/userHelpers';
+import { filterOptionByText } from '../../utils/filterHelpers';
+import { formatDateOnly, getTodayDateStr } from '../../utils/vnDateTime';
 import '../../styles/WarehouseForms.css';
 
 const FormItem = Form.Item;
@@ -36,77 +40,19 @@ const createEmptySampleLine = () => ({
   Process_Stage: 'POST_LINE',
 });
 
-const formatDateOnly = (val) => {
-  if (!val) return new Date().toISOString().slice(0, 10);
-  if (typeof val.format === 'function') return val.format('YYYY-MM-DD');
-  const d = new Date(val);
-  return Number.isNaN(d.getTime())
-    ? new Date().toISOString().slice(0, 10)
-    : d.toISOString().slice(0, 10);
-};
-
-const filterOptionByText = (input, option) =>
-  String(option?.value ?? option?.label ?? '')
-    .toLowerCase()
-    .includes(String(input || '').trim().toLowerCase());
-
 export const LabPickingRequestForm = ({ onRequestCreated }) => {
   const [form] = Form.useForm();
   const [lines, setLines] = useState(() => [createEmptySampleLine()]);
   const [loading, setLoading] = useState(false);
-  const [models, setModels] = useState([]);
-  const [configs, setConfigs] = useState([]);
+  const { models, configs } = useLabModelConfigOptions();
   const navigate = useNavigate();
 
   const totalSamples = lines.length;
 
-  const getAuthHeaders = useCallback(() => {
-    const token = localStorage.getItem('token');
-    return token ? { Authorization: `Bearer ${token}` } : {};
-  }, []);
-
-  // Lấy danh sách Model / Config gợi ý từ DB khi component mount
   useEffect(() => {
-    const controller = new AbortController();
-    let cancelled = false;
-
-    fetchLabModelConfigOptions()
-      .then((res) => {
-        if (cancelled) return;
-        const data = res && res.success ? res : {};
-        setModels(Array.isArray(data.models) ? data.models : []);
-        setConfigs(Array.isArray(data.configs) ? data.configs : []);
-      })
-      .catch((err) => {
-        if (cancelled || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
-          return;
-        }
-        console.warn('Không tải được danh sách Model/Config Lab:', err.message);
-      });
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, []);
-
-  useEffect(() => {
-    const todayStr = new Date().toISOString().slice(0, 10);
-    let defaultRequester = '';
-    try {
-      const userStr = localStorage.getItem('user');
-      if (userStr) {
-        const parsed = JSON.parse(userStr);
-        defaultRequester =
-          parsed?.full_name || parsed?.fullName || parsed?.username || '';
-      }
-    } catch {
-      // intentionally empty
-    }
-
     form.setFieldsValue({
-      RequesterName: defaultRequester,
-      RequiredDate: todayStr,
+      RequesterName: getDefaultUserName(),
+      RequiredDate: getTodayDateStr(),
       Process_Stage: 'POST_LINE',
       Note: '',
     });
@@ -168,25 +114,25 @@ export const LabPickingRequestForm = ({ onRequestCreated }) => {
         .slice(0, 10)
         .replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
 
-      await axios.post(
-        '/api/warehouse/picking-request',
-        {
-          RefNo: refNo,
-          RequesterName: requesterName,
-          RequiredDate: requiredDate,
-          SampleType: validLines[0]?.Sample_Type || null,
-          Remark: noteText,
-          TotalSamples: validLines.length,
-          Lines: validLines,
-        },
-        { headers: getAuthHeaders() }
-      );
+      await createLabPickingRequest({
+        RefNo: refNo,
+        RequesterName: requesterName,
+        RequiredDate: requiredDate,
+        SampleType: validLines[0]?.Sample_Type || null,
+        Remark: noteText,
+        TotalSamples: validLines.length,
+        Lines: validLines,
+      });
 
       message.success(
-        `Đã gửi phiếu yêu cầu ${validLines.length} mẫu Lab (${refNo}) — hiển thị trên Lab-View`
+        `Đã gửi phiếu yêu cầu ${validLines.length} mẫu Lab (${refNo}) — đang chờ nhân viên kho xác nhận tại Quản lý nhặt hàng Lab`
       );
       onRequestCreated?.();
-      navigate('/lab-view');
+      setLines([createEmptySampleLine()]);
+      form.setFieldsValue({ Note: '' });
+      if (canEditWarehouse()) {
+        navigate('/lab-picking-manager');
+      }
     } catch (error) {
       const msg =
         error.response?.data?.message || error.message || 'Lỗi gửi yêu cầu mẫu Lab';

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { ShieldCheck, AlertCircle, Cpu, Mail, User, Building, CheckCircle2, FileText, Database, IdCard } from 'lucide-react';
-import axios from 'axios';
+import { register as registerRequest } from '../../services/authService';
 import LanguageSwitcher from '../../components/common/LanguageSwitcher';
 import PasswordInput from '../../components/common/PasswordInput';
 import i18n from '../../i18n';
@@ -23,8 +23,6 @@ const Register = () => {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
     const [successMsg, setSuccessMsg] = useState(null);
-
-    const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
     // Định dạng mã nhân viên như VH50534 hoặc KR50534
     const EMPLOYEE_CODE_REGEX = /^[A-Z]{2,4}[0-9]{4,10}$/;
@@ -88,7 +86,7 @@ const Register = () => {
         setLoading(true);
 
         try {
-            const res = await axios.post(`${API_URL}/auth/register`, {
+            const res = await registerRequest({
                 email: normalizedEmail,
                 password,
                 full_name: fullName.trim(),

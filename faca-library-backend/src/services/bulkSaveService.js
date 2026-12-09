@@ -8,6 +8,7 @@
 //     deleted: [id, ...],    // mode 'sync' (StagingID mảng xoá)
 //     mode?: 'replace'|'append'|'sync' }
 const { sql } = require('../config/db');
+const { resolveCoreViewConfig, mapColumnToView } = require('./eltSyncService');
 
 // ============================================================================
 //  Nhật ký bulk chi tiết (row-level diff) — dùng cho audit log.
@@ -468,30 +469,119 @@ async function bulkSaveData(pool, source, payload) {
     // Mode sync: DELETE -> UPDATE -> INSERT (theo thứ tự tránh conflict khóa)
     // Mode replace: TRUNCATE rồi INSERT lại toàn bộ
     if (mode === 'sync') {
-        // 1. DELETE — xoá các dòng đã xóa trên grid (theo StagingID)
-        //    Snapshot nguyên trạng TRƯỚC KHI xoá để ghi audit chi tiết.
+        // 1. DELETE — xoá các dòng đã xóa trên grid (theo StagingID / Core ID)
+        //    Snapshot nguyên trạng TRƯỚC KHI xoá (từ Staging, fallback Core View nếu Staging không có)
+        //    để luôn có đầy đủ dữ liệu trong audit log cho chức năng Khôi phục.
         if (deleted.length > 0) {
-            const safeIds = deleted
-                .map(id => parseInt(id, 10))
-                .filter(id => !isNaN(id));
+            const safeIds = [...new Set(
+                deleted
+                    .map((id) => parseInt(id, 10))
+                    .filter((id) => Number.isInteger(id) && id > 0)
+            )];
             if (safeIds.length > 0) {
-                try {
-                    const colsSql = auditColumnNames.map((c) => `[${c}]`).join(', ');
-                    const snapRes = await pool.request().query(
-                        `SELECT StagingID${colsSql ? `, ${colsSql}` : ''} FROM ${tableName} WHERE StagingID IN (${safeIds.join(',')});`
-                    );
-                    auditDeletedRows = snapRes.recordset || [];
-                } catch (snapErr) {
-                    console.warn('[bulkSaveService] Không snapshot được dòng sắp xoá:', snapErr.message);
+                const snapById = new Map();
+                const colsSql = auditColumnNames.map((c) => `[${c}]`).join(', ');
+                const idChunks = chunkArray(safeIds, DELETE_CHUNK_SIZE);
+
+                // 1a. Chụp snapshot từ bảng Staging
+                for (const chunk of idChunks) {
+                    try {
+                        const snapRes = await pool.request().query(
+                            `SELECT StagingID${colsSql ? `, ${colsSql}` : ''} FROM ${tableName} WHERE StagingID IN (${chunk.join(',')});`
+                        );
+                        for (const r of snapRes.recordset || []) {
+                            snapById.set(Number(r.StagingID), r);
+                        }
+                    } catch (snapErr) {
+                        console.warn('[bulkSaveService] Không snapshot được từ Staging:', snapErr.message);
+                    }
                 }
-                // Chunking DELETE để tránh vượt giới hạn parameter SQL Server (~2100) khi xóa hàng ngàn dòng
-                const chunks = chunkArray(safeIds, DELETE_CHUNK_SIZE);
-                let deletedChunk = 0;
-                for (const chunk of chunks) {
-                    await pool.request().query(`DELETE FROM ${tableName} WHERE StagingID IN (${chunk.join(',')});`);
-                    deletedChunk += chunk.length;
+
+                // 1b. Fallback chụp snapshot từ Core View cho các ID không tìm thấy trong Staging
+                const missingIds = safeIds.filter((id) => !snapById.has(id));
+                if (missingIds.length > 0 && source && source.key) {
+                    try {
+                        const viewCfg = resolveCoreViewConfig(source.key);
+                        const selectCols = [
+                            `COALESCE(SourceStagingID, CAST([${viewCfg.idCol}] AS BIGINT)) AS [StagingID]`,
+                        ];
+                        for (const dispCol of auditColumnNames) {
+                            const vc = mapColumnToView(dispCol, viewCfg.colMap);
+                            if (vc) {
+                                selectCols.push(vc === dispCol ? `[${vc}]` : `[${vc}] AS [${dispCol}]`);
+                            }
+                        }
+                        for (const chunk of chunkArray(missingIds, DELETE_CHUNK_SIZE)) {
+                            const viewSnap = await pool.request()
+                                .input('SourceKey', sql.NVarChar(50), viewCfg.sourceKeyParam)
+                                .query(`
+                                    SELECT ${selectCols.join(', ')}
+                                    FROM ${viewCfg.viewName}
+                                    WHERE ${viewCfg.baseWhere}
+                                      AND COALESCE(SourceStagingID, CAST([${viewCfg.idCol}] AS BIGINT)) IN (${chunk.join(',')});
+                                `);
+                            for (const r of viewSnap.recordset || []) {
+                                const sid = Number(r.StagingID);
+                                if (!snapById.has(sid)) snapById.set(sid, r);
+                            }
+                        }
+                    } catch (viewSnapErr) {
+                        console.warn('[bulkSaveService] Không snapshot được từ Core View:', viewSnapErr.message);
+                    }
                 }
-                deletedCount = deletedChunk;
+
+                auditDeletedRows = [...snapById.values()];
+
+                // 1c. Xoá trên bảng Staging
+                let stagingDeleted = 0;
+                for (const chunk of idChunks) {
+                    const delRes = await pool.request().query(`DELETE FROM ${tableName} WHERE StagingID IN (${chunk.join(',')});`);
+                    stagingDeleted += Number(delRes.rowsAffected?.[0] || 0);
+                }
+
+                // 1d. Đồng bộ xoá trên bảng Core (dbo.issues / dbo.InventoryLots) để Web View cập nhật ngay
+                let coreDeleted = 0;
+                if (source && source.key) {
+                    const keyLower = String(source.key).toLowerCase();
+                    const isLabOrLeftover = keyLower.startsWith('lab_') || keyLower.startsWith('leftover_');
+                    for (const chunk of idChunks) {
+                        try {
+                            if (isLabOrLeftover) {
+                                const cDel = await pool.request()
+                                    .input('SourceKey', sql.NVarChar(50), keyLower)
+                                    .query(`
+                                        DELETE FROM dbo.issues
+                                        WHERE SourceKey = @SourceKey
+                                          AND COALESCE(SourceStagingID, issue_id) IN (${chunk.join(',')});
+                                    `);
+                                coreDeleted += Number(cDel.rowsAffected?.[0] || 0);
+                            } else {
+                                // Xóa giao dịch con tham chiếu FK_InventoryTransactions_Lots trước (nếu có)
+                                await pool.request()
+                                    .input('SourceKey', sql.NVarChar(50), keyLower)
+                                    .query(`
+                                        DELETE t
+                                        FROM dbo.InventoryTransactions t
+                                        INNER JOIN dbo.InventoryLots l ON l.LotRecordId = t.LotRecordId
+                                        WHERE l.SourceKey = @SourceKey
+                                          AND COALESCE(l.SourceStagingID, l.LotRecordId) IN (${chunk.join(',')});
+                                    `);
+                                const cDel = await pool.request()
+                                    .input('SourceKey', sql.NVarChar(50), keyLower)
+                                    .query(`
+                                        DELETE FROM dbo.InventoryLots
+                                        WHERE SourceKey = @SourceKey
+                                          AND COALESCE(SourceStagingID, LotRecordId) IN (${chunk.join(',')});
+                                    `);
+                                coreDeleted += Number(cDel.rowsAffected?.[0] || 0);
+                            }
+                        } catch (coreDelErr) {
+                            console.warn('[bulkSaveService] Không xóa được dòng tương ứng trên Core:', coreDelErr.message);
+                        }
+                    }
+                }
+
+                deletedCount = Math.max(stagingDeleted, coreDeleted, auditDeletedRows.length);
             }
         }
         // 2. UPDATE — cập nhật các dòng đã thay đổi (theo StagingID)

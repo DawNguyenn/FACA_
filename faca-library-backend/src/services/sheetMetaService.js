@@ -7,6 +7,7 @@
  *    (COUNT(*) trên bảng staging) để trả về khối `sheetHeader` cho frontend.
  */
 const { sql } = require('../config/db');
+const { getViewRowCount } = require('./eltSyncService');
 
 const META_TABLE = 'dbo.Staging_SheetMeta';
 
@@ -73,14 +74,9 @@ async function upsertSheetMeta(pool, sourceKey, meta = {}) {
         `);
 }
 
-/** Đếm tổng số dòng THỜI GIAN THỰC của bảng staging (table lấy từ registry/constant -> an toàn). */
-async function getTableCount(pool, table) {
-    try {
-        const rs = await pool.request().query(`SELECT COUNT(*) AS Total FROM ${table};`);
-        return rs.recordset[0] ? rs.recordset[0].Total : null;
-    } catch {
-        return null;
-    }
+/** Đếm tổng số dòng THỜI GIAN THỰC từ Core SQL View (không SELECT trực tiếp bảng staging). */
+async function getTableCount(pool, sourceKey) {
+    return getViewRowCount(pool, sourceKey);
 }
 
 /** Lấy tên hiển thị của người dùng từ JWT payload (userId/email). */
@@ -105,7 +101,7 @@ async function resolveUserName(pool, user) {
 async function buildSheetHeader(pool, source) {
     const [meta, totalRecords] = await Promise.all([
         getSheetMeta(pool, source.key),
-        getTableCount(pool, source.table),
+        getTableCount(pool, source.key),
     ]);
     const label = source.label || source.key;
     const importedAt = meta && meta.ImportedAt ? new Date(meta.ImportedAt) : null;

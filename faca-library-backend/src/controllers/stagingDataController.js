@@ -1,4 +1,5 @@
 const { sql, poolPromise } = require('../config/db');
+const { parsePagination } = require('../utils/pagination');
 const { bulkSaveData, getTableColumnMeta, coerceValue, bulkColumnType } = require('../services/bulkSaveService');
 const {
     getSheetMeta, upsertSheetMeta, buildSheetHeader, resolveUserName, toDateOrNull,
@@ -8,8 +9,12 @@ const {
     listAuditTables, getAuditSummary, getClientIp,
     AUDIT_TABLE, ensureAuditLogsSchema,
 } = require('../services/auditLogService');
-const { syncStagingLabRowsToIssues } = require('../services/labSyncService');
-const { detectWarehouseGroup, syncStagingWarehouseRows } = require('../services/warehouseSyncService');
+const {
+    resolveCoreViewConfig,
+    mapColumnToView,
+    syncSourceToCore,
+    generateImportBatchId,
+} = require('../services/eltSyncService');
 
 // Số dòng tối đa nạp 1 lần cho Data Grid nhập liệu (?all=1).
 // Nâng từ 5000 -> 20000 để khớp bài toán ~10.000 dòng x 18+ cột (Lab/Warehouse):
@@ -267,20 +272,6 @@ async function listAllSources(pool) {
     return [...merged.values()].sort((a, b) => String(a.label).localeCompare(String(b.label)));
 }
 
-// ---- Sắp xếp theo cột NGÀY -------------------------------------------------
-// Cột ngày trong các bảng staging lưu dạng chuỗi (nvarchar, do BULK INSERT từ Excel)
-// nên nếu ORDER BY so sánh CHUỖI sẽ sai thứ tự:
-//   - '10/5/2026' (tháng 10) bị xếp trước '2/1/2026' (tháng 2)
-//   - dòng rác ('Change date', 'Data-999') nhảy lên đầu khi sắp xếp giảm dần
-// Vì vậy phải quy đổi về kiểu `date` rồi mới so sánh.
-// Cột NGÀY: 'Change_Date', 'Received_Date', 'Output_date', 'Xuat_1_Date' (có _date / _Date)
-// hoặc dạng camelCase 'ChangeDate', 'ReceivedDate'. Cố ý KHÔNG khớp các từ thường
-// kết thúc bằng 'date' như 'Candidate'/'Update' -> tránh sắp xếp nhầm.
-const DATE_COL_RE = /(?:^|[_ ])date$|Date$/;
-
-/** Cột có phải cột ngày không */
-const isDateCol = (col) => DATE_COL_RE.test(String(col));
-
 /**
  * Parse bộ lọc đa cột kiểu Excel từ query `filters` (JSON).
  * Client gửi: filters = JSON.stringify({ Vendor: ['Foxconn','LG Chem'], Build: ['MP'] })
@@ -323,76 +314,6 @@ const buildColumnFilterSql = (filters, req) => {
     return ` AND (${parts.join(' AND ')})`;
 };
 
-/**
- * Biểu thức SQL quy đổi 1 cột ngày dạng chuỗi về kiểu `date`.
- * Thử lần lượt các định dạng thường gặp trong dữ liệu kho:
- * ISO yyyy-mm-dd (style 23) -> Mỹ M/D/YYYY (101) -> Anh D/M/YYYY (103) -> theo ngôn ngữ server.
- * Giá trị trống / không đọc được thành ngày -> NULL (không làm lỗi query).
- */
-const sqlDateValue = (col) => {
-    const v = `NULLIF(LTRIM(RTRIM([${col}])), '')`;
-    return `COALESCE(TRY_CONVERT(date, ${v}, 23), TRY_CONVERT(date, ${v}, 101), TRY_CONVERT(date, ${v}, 103), TRY_CONVERT(date, ${v}))`;
-};
-
-// ===== Sort đúng kiểu dữ liệu cho cột SỐ và cột MÃ (fix bug "1, 10, 100, 2") =====
-// Cột kiểu số theo TÊN (khớp với NUMERIC_COLS phía frontend + cột Lab STT/Error_No):
-// STT, STT_pack, Dem_SL, So_pack, RnD, *_Qty, *_SL, *_Ton, *_pack...
-const NUMERIC_SORT_RE = /^(?:STT(?:_pack)?|Error_No|Dem_SL|So_pack|RnD|Tong_ton|Tong_Qty_Ton|Qty_Ton_Kho|Ton_Kho|Qty(?:_Xuat_Hang)?|Shipment_Qty|Pack_Qty|Xuat_\d+_Qty)$|_(?:Qty|SL|pack|Ton)$/i;
-/** Cột kiểu số (sort theo giá trị NUMBER, không so chuỗi NVARCHAR) */
-const isNumericSortCol = (col) => NUMERIC_SORT_RE.test(String(col));
-
-// Cột mã định danh dạng "tiền tố chữ + số" (BC75611438, VCM-1045, LOT-99...):
-// so sánh thuần chuỗi sẽ ra "BC1045" < "BC999" -> sai thứ tự tự nhiên.
-// Match: Barcode, *_ID (VCM_ID, Lot_ID, NO_ID...), *_No (Error_No đã bắt ở numeric), Lot...
-const ID_SORT_RE = /^(?:Barcode|Lot_ID|LotNo|Bill)$|_ID$|^ID$/i;
-/** Cột mã định danh (sort Natural Order xấp xỉ: LEN trước, rồi chuỗi) */
-const isIdSortCol = (col) => ID_SORT_RE.test(String(col));
-
-/**
- * Mệnh đề ORDER BY của 1 cột (tên cột đã qua whitelist).
- * - Cột ngày: dòng trống/không phải ngày luôn xếp CUỐI; phần còn lại so sánh theo GIÁ TRỊ NGÀY
- *   -> DESC = ngày mới nhất lên đầu đúng như mong đợi.
- * - Cột số (STT, *_Qty...): so sánh theo NUMBER qua TRY_CONVERT (NULL an toàn) ->
- *   fix bug STT sắp xếp "1, 10, 100, 2" do so chuỗi NVARCHAR.
- * - Cột mã (Barcode, *_ID...): Natural Order xấp xỉ bằng LEN rồi chuỗi ->
- *   fix "BC1045" đứng trước "BC999".
- * - Cột khác: so sánh chuỗi như cũ.
- */
-const orderTermsFor = (col, dir) => {
-    if (isDateCol(col)) {
-        const dv = sqlDateValue(col);
-        return `CASE WHEN ${dv} IS NULL THEN 1 ELSE 0 END, ${dv} ${dir}, [${col}] ${dir}`;
-    }
-    const trimmed = `NULLIF(LTRIM(RTRIM(CAST([${col}] AS NVARCHAR(255)))), '')`;
-    if (isNumericSortCol(col)) {
-        const num = `TRY_CONVERT(FLOAT, ${trimmed})`;
-        // NULL (rỗng / không phải số) luôn xếp CUỐI bất kể hướng sort
-        return `CASE WHEN ${num} IS NULL THEN 1 ELSE 0 END, ${num} ${dir}, [${col}] ${dir}`;
-    }
-    if (isIdSortCol(col)) {
-        // Natural Order xấp xỉ: cùng tiền tố thì chuỗi NGẮN hơn (số nhỏ hơn) đứng trước.
-        return `CASE WHEN ${trimmed} IS NULL THEN 1 ELSE 0 END, LEN(${trimmed}) ${dir}, ${trimmed} ${dir}`;
-    }
-    return `[${col}] ${dir}`;
-};
-
-/**
- * Chuẩn hoá mệnh đề ORDER BY mặc định của source (vd 'Change_Date DESC, Lot_ID, Model')
- * để cột ngày cũng được so sánh theo giá trị ngày, đồng thời thêm StagingID làm
- * tie-breaker giúp phân trang OFFSET/FETCH không bị trùng/thiếu dòng giữa các trang.
- * Mệnh đề không nhận dạng được thì giữ nguyên (không đổi hành vi cũ).
- */
-const buildOrderBy = (raw) => {
-    const rawText = String(raw || '').trim() || 'StagingID DESC';
-    const terms = rawText.split(',').map((term) => {
-        const m = term.trim().match(/^\[?([A-Za-z_][A-Za-z0-9_]*)\]?(?:\s+(ASC|DESC))?$/i);
-        if (!m) return term.trim();
-        return orderTermsFor(m[1], (m[2] || 'ASC').toUpperCase());
-    });
-    if (!/stagingid/i.test(rawText)) terms.push('[StagingID] DESC');
-    return terms.join(', ');
-};
-
 const listStaging = (sourceKey) => async (req, res) => {
     let source = null;
     try {
@@ -422,20 +343,17 @@ const listStaging = (sourceKey) => async (req, res) => {
             });
         }
 
-        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
         // Data Grid nhập liệu gọi ?all=1 để nạp nhiều dòng trong 1 request (tối đa GRID_MAX_ROWS)
         const maxLimit = req.query.all === '1' ? GRID_MAX_ROWS : 500;
-        const limit = Math.min(maxLimit, Math.max(1, parseInt(req.query.limit, 10) || 50));
+        const { page, limit } = parsePagination(req.query, { defaultLimit: 50, maxLimit });
         const search = String(req.query.search || '').trim();
 
         const pool = await poolPromise;
         source = await resolveSource(pool, sourceKey);
         if (!source) return res.status(400).json({ success: false, message: 'Nguon du lieu khong hop le.' });
 
-        // Cột mở rộng do người dùng thêm động (từ bảng metadata)
+        // Cột hiển thị của nguồn dữ liệu
         const customCols = await getCustomColumns(pool, sourceKey);
-        // source.columns (registry đọc từ sys.columns) có thể ĐÃ bao gồm cột động
-        // -> loại trùng để cột không bị SELECT 2 lần (làm giá trị trả về thành mảng)
         const seenCols = new Set();
         const allColumns = [...source.columns, ...customCols.map((c) => c.ColumnName)].filter((c) => {
             const key = String(c).toLowerCase();
@@ -444,71 +362,99 @@ const listStaging = (sourceKey) => async (req, res) => {
             return true;
         });
 
-        // Điều kiện tìm kiếm trên mọi cột (tên cột là hằng số, giá trị là parameter)
-        const searchFilter = search
-            ? ` AND (${allColumns.map((c) => `[${c}] LIKE @Search`).join(' OR ')})`
+        // Ánh xạ 100% truy vấn hiển thị Web sang Core SQL View (KHÔNG SELECT từ bảng Staging)
+        const viewCfg = resolveCoreViewConfig(source.key);
+        const mappedCols = [];
+        for (const displayCol of allColumns) {
+            const viewCol = mapColumnToView(displayCol, viewCfg.colMap);
+            if (viewCol) {
+                mappedCols.push({ displayCol, viewCol });
+            }
+        }
+        const allowedDisplayCols = mappedCols.map((m) => m.displayCol);
+        const displayToView = new Map(mappedCols.map((m) => [m.displayCol, m.viewCol]));
+
+        // Điều kiện tìm kiếm trên các cột của Core View
+        const searchFilter = search && mappedCols.length > 0
+            ? ` AND (${mappedCols.map((m) => `CAST([${m.viewCol}] AS NVARCHAR(400)) LIKE @Search`).join(' OR ')})`
             : '';
 
         // Bộ lọc đa cột kiểu Excel: ?filters={"Vendor":["Foxconn"],"Build":["MP"]}
-        const columnFilters = parseColumnFilters(req.query.filters, allColumns);
+        const columnFilters = parseColumnFilters(req.query.filters, allowedDisplayCols);
+        const viewFilters = {};
+        for (const [dispCol, vals] of Object.entries(columnFilters)) {
+            const vc = displayToView.get(dispCol);
+            if (vc) viewFilters[vc] = vals;
+        }
 
-        // 1. Đếm tổng số dòng (theo bộ lọc) để phân trang
+        // 1. Đếm tổng số dòng từ Core SQL View
         const countReq = pool.request()
+            .input('SourceKey', sql.NVarChar(50), viewCfg.sourceKeyParam)
             .input('Search', sql.NVarChar(255), `%${search}%`);
-        const columnFilterSql = buildColumnFilterSql(columnFilters, countReq);
+        const columnFilterSql = buildColumnFilterSql(viewFilters, countReq);
         const countResult = await countReq
             .query(`
                 SELECT COUNT(*) AS TotalCount
-                FROM ${source.table}
-                WHERE 1 = 1${searchFilter}${columnFilterSql};
+                FROM ${viewCfg.viewName}
+                WHERE ${viewCfg.baseWhere}${searchFilter}${columnFilterSql};
             `);
         const totalRows = countResult.recordset[0].TotalCount;
         const totalPages = Math.max(1, Math.ceil(totalRows / limit));
         const safePage = Math.min(page, totalPages);
         const offset = (safePage - 1) * limit;
 
-        // Sắp xếp động theo cột người dùng click trên header bảng.
-        // Whitelist: chỉ chấp nhận tên cột nằm trong allColumns (hoặc StagingID) -> tránh SQL injection.
-        const sortableCols = ['StagingID', ...allColumns];
+        // Sắp xếp động theo cột người dùng click trên header bảng (map sang cột Core View)
         const rawSortBy = String(req.query.sortBy || '').trim();
-        const matchedSortCol = rawSortBy
-            ? sortableCols.find((c) => String(c).toLowerCase() === rawSortBy.toLowerCase())
-            : null;
         const sortDir = String(req.query.sortDir || '').trim().toLowerCase() === 'desc' ? 'DESC' : 'ASC';
-        // Cột ngày -> so sánh theo giá trị ngày nên DESC luôn cho "ngày mới nhất lên đầu".
-        // StagingID làm tie-breaker để phân trang ổn định khi nhiều dòng cùng giá trị.
-        const orderBy = matchedSortCol
-            ? `${orderTermsFor(matchedSortCol, sortDir)}, [StagingID] ${sortDir}`
-            : buildOrderBy(source.orderBy);
+        let orderBy = viewCfg.defaultOrderBy;
+        if (rawSortBy) {
+            if (rawSortBy.toLowerCase() === 'stagingid' || rawSortBy.toLowerCase() === viewCfg.idCol.toLowerCase()) {
+                orderBy = `[${viewCfg.idCol}] ${sortDir}`;
+            } else {
+                const matchedDisp = allowedDisplayCols.find((c) => c.toLowerCase() === rawSortBy.toLowerCase());
+                const matchedViewCol = matchedDisp ? displayToView.get(matchedDisp) : mapColumnToView(rawSortBy, viewCfg.colMap);
+                if (matchedViewCol) {
+                    orderBy = `[${matchedViewCol}] ${sortDir}, [${viewCfg.idCol}] ${sortDir}`;
+                }
+            }
+        }
 
-        // 2. Lấy đúng 1 trang dữ liệu từ Database (OFFSET/FETCH)
-        const colList = ['[StagingID]', ...allColumns.map((c) => `[${c}]`)].join(', ');
+        // 2. Lấy đúng 1 trang dữ liệu từ Core SQL View (OFFSET/FETCH)
+        const selectParts = [
+            `COALESCE(SourceStagingID, CAST([${viewCfg.idCol}] AS BIGINT)) AS [StagingID]`,
+            `[${viewCfg.idCol}]`,
+            ...mappedCols.map((m) => (
+                m.viewCol === m.displayCol
+                    ? `[${m.viewCol}]`
+                    : `[${m.viewCol}] AS [${m.displayCol}]`
+            )),
+        ];
         const dataReq = pool.request()
+            .input('SourceKey', sql.NVarChar(50), viewCfg.sourceKeyParam)
             .input('Search', sql.NVarChar(255), `%${search}%`)
             .input('Offset', sql.Int, offset)
             .input('Limit', sql.Int, limit);
-        const dataFilterSql = buildColumnFilterSql(columnFilters, dataReq);
+        const dataFilterSql = buildColumnFilterSql(viewFilters, dataReq);
         const dataResult = await dataReq
             .query(`
-                SELECT ${colList}
-                FROM ${source.table}
-                WHERE 1 = 1${searchFilter}${dataFilterSql}
+                SELECT ${selectParts.join(', ')}
+                FROM ${viewCfg.viewName}
+                WHERE ${viewCfg.baseWhere}${searchFilter}${dataFilterSql}
                 ORDER BY ${orderBy}
                 OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
             `);
 
-        // Thông tin header/metadata của sheet (tên file gốc, người nhập, thời gian, tổng bản ghi...)
+        // Thông tin header/metadata của sheet (số bản ghi đọc từ Core View)
         const sheetHeader = await buildSheetHeader(pool, source);
 
         return res.json({
             success: true,
             source: sourceKey,
             sourceKey: source.key,
-            tableName: source.table,
-            columns: source.columns,
+            tableName: viewCfg.viewName,
+            columns: allowedDisplayCols,
             customColumns: customCols,
             sheetHeader,
-            // Tiêu đề dòng 1 của file Excel gốc (alias top-level cho tiện tích hợp)
             sheetTitle: sheetHeader ? sheetHeader.sheetTitle : null,
             data: dataResult.recordset,
             pagination: {
@@ -517,7 +463,7 @@ const listStaging = (sourceKey) => async (req, res) => {
                 totalRows,
                 totalPages,
                 hasNextPage: safePage < totalPages,
-                totalColumns: allColumns.length,
+                totalColumns: allowedDisplayCols.length,
                 all: req.query.all === '1' ? 1 : 0,
             },
         });
@@ -552,33 +498,49 @@ const distinctColumnValuesHandler = async (req, res) => {
             seenCols.add(key);
             return true;
         });
-        const col = allColumns.find((c) => String(c).toLowerCase() === String(req.params.column || '').toLowerCase());
-        if (!col || !IDENT_RE.test(col)) {
+        const viewCfg = resolveCoreViewConfig(source.key);
+        const mappedCols = [];
+        for (const displayCol of allColumns) {
+            const viewCol = mapColumnToView(displayCol, viewCfg.colMap);
+            if (viewCol) mappedCols.push({ displayCol, viewCol });
+        }
+        const allowedDisplayCols = mappedCols.map((m) => m.displayCol);
+        const displayToView = new Map(mappedCols.map((m) => [m.displayCol, m.viewCol]));
+
+        const col = allowedDisplayCols.find((c) => String(c).toLowerCase() === String(req.params.column || '').toLowerCase());
+        const viewCol = col ? displayToView.get(col) : mapColumnToView(req.params.column, viewCfg.colMap);
+        if (!viewCol || !IDENT_RE.test(viewCol)) {
             return res.status(400).json({ success: false, message: 'Cot du lieu khong hop le.' });
         }
-        // Áp dụng search text + bộ lọc các cột KHÁC (giữ nguyên UX Excel: list thu hẹp theo filter ngoài)
+        // Áp dụng search text + bộ lọc các cột KHÁC trực tiếp trên Core SQL View
         const search = String(req.query.search || '').trim();
-        const otherFilters = parseColumnFilters(req.query.filters, allColumns);
-        delete otherFilters[col];
+        const otherFilters = parseColumnFilters(req.query.filters, allowedDisplayCols);
+        if (col) delete otherFilters[col];
+        const otherViewFilters = {};
+        for (const [dispCol, vals] of Object.entries(otherFilters)) {
+            const vc = displayToView.get(dispCol);
+            if (vc && vc !== viewCol) otherViewFilters[vc] = vals;
+        }
         const filterReq = pool.request()
+            .input('SourceKey', sql.NVarChar(50), viewCfg.sourceKeyParam)
             .input('ValSearch', sql.NVarChar(255), `%${search}%`);
-        let filterSql = buildColumnFilterSql(otherFilters, filterReq);
+        let filterSql = buildColumnFilterSql(otherViewFilters, filterReq);
         if (search) {
-            filterSql += ` AND (COALESCE(LTRIM(RTRIM(CAST([${col}] AS NVARCHAR(400)))), '') LIKE @ValSearch)`;
+            filterSql += ` AND (COALESCE(LTRIM(RTRIM(CAST([${viewCol}] AS NVARCHAR(400)))), '') LIKE @ValSearch)`;
         }
         const result = await filterReq.query(`
             SELECT TOP 1000
-                COALESCE(LTRIM(RTRIM(CAST([${col}] AS NVARCHAR(400)))), '') AS value,
+                COALESCE(LTRIM(RTRIM(CAST([${viewCol}] AS NVARCHAR(400)))), '') AS value,
                 COUNT(*) AS count
-            FROM ${source.table}
-            WHERE 1 = 1${filterSql}
-            GROUP BY COALESCE(LTRIM(RTRIM(CAST([${col}] AS NVARCHAR(400)))), '')
-            ORDER BY COUNT(*) DESC, COALESCE(LTRIM(RTRIM(CAST([${col}] AS NVARCHAR(400)))), '') ASC;
+            FROM ${viewCfg.viewName}
+            WHERE ${viewCfg.baseWhere}${filterSql}
+            GROUP BY COALESCE(LTRIM(RTRIM(CAST([${viewCol}] AS NVARCHAR(400)))), '')
+            ORDER BY COUNT(*) DESC, COALESCE(LTRIM(RTRIM(CAST([${viewCol}] AS NVARCHAR(400)))), '') ASC;
         `);
         return res.json({
             success: true,
             source: req.params.source,
-            column: col,
+            column: col || viewCol,
             values: result.recordset.map((r) => ({ value: r.value ?? '', count: r.count })),
         });
     } catch (error) {
@@ -692,7 +654,15 @@ const updateStagingRowHandler = async (req, res) => {
             ipAddress: getClientIp(req),
         });
 
-        return res.json({ success: true, message: 'Đã cập nhật dòng dữ liệu.', updatedColumns: Object.keys(values) });
+        // ===== ELT Sync: Đồng bộ ngay từ Staging -> Core sau khi cập nhật dòng =====
+        let eltSync = null;
+        try {
+            eltSync = await syncSourceToCore(pool, source.key, generateImportBatchId('ROW-UPD'));
+        } catch (syncErr) {
+            console.warn(`[ELT] Đồng bộ sau cập nhật dòng (${source.key}) thất bại:`, syncErr.message);
+        }
+
+        return res.json({ success: true, message: 'Đã cập nhật dòng dữ liệu.', updatedColumns: Object.keys(values), eltSync });
     } catch (error) {
         console.error(`Lỗi cập nhật dòng staging (${req.params.source} #${rowId}):`, error);
         return res.status(500).json({ success: false, message: 'Không cập nhật được dòng: ' + error.message });
@@ -753,7 +723,15 @@ const insertStagingRowHandler = async (req, res) => {
         await writeAuditLogSafe(pool, { ...createPayload, actionType: 'INSERT' });
         await writeAuditLogSafe(pool, { ...createPayload, actionType: 'CREATE' });
 
-        return res.status(201).json({ success: true, message: 'Đã thêm dòng mới.', StagingID: newId });
+        // ===== ELT Sync: Đồng bộ ngay từ Staging -> Core sau khi thêm dòng =====
+        let eltSync = null;
+        try {
+            eltSync = await syncSourceToCore(pool, source.key, generateImportBatchId('ROW-INS'));
+        } catch (syncErr) {
+            console.warn(`[ELT] Đồng bộ sau thêm dòng (${source.key}) thất bại:`, syncErr.message);
+        }
+
+        return res.status(201).json({ success: true, message: 'Đã thêm dòng mới.', StagingID: newId, eltSync });
     } catch (error) {
         console.error(`Lỗi thêm dòng staging (${req.params.source}):`, error);
         return res.status(500).json({ success: false, message: 'Không thêm được dòng mới: ' + error.message });
@@ -855,7 +833,45 @@ const deleteStagingRowHandler = async (req, res) => {
                 SELECT @@ROWCOUNT AS Affected;
             `);
         const affected = result.recordset[0].Affected;
-        if (affected === 0) {
+
+        // Đồng bộ xóa dòng tương ứng trên bảng Core (dbo.issues / dbo.InventoryLots)
+        const keyLower = String(source.key || '').toLowerCase();
+        const isLabOrLeftover = keyLower.startsWith('lab_') || keyLower.startsWith('leftover_');
+        let coreAffected = 0;
+        try {
+            if (isLabOrLeftover) {
+                const cRes = await pool.request()
+                    .input('SourceKey', sql.NVarChar(50), keyLower)
+                    .input('RowId', sql.BigInt, rowId)
+                    .query(`
+                        DELETE FROM dbo.issues
+                        WHERE SourceKey = @SourceKey AND COALESCE(SourceStagingID, issue_id) = @RowId;
+                    `);
+                coreAffected = Number(cRes.rowsAffected?.[0] || 0);
+            } else {
+                await pool.request()
+                    .input('SourceKey', sql.NVarChar(50), keyLower)
+                    .input('RowId', sql.BigInt, rowId)
+                    .query(`
+                        DELETE t
+                        FROM dbo.InventoryTransactions t
+                        INNER JOIN dbo.InventoryLots l ON l.LotRecordId = t.LotRecordId
+                        WHERE l.SourceKey = @SourceKey AND COALESCE(l.SourceStagingID, l.LotRecordId) = @RowId;
+                    `);
+                const cRes = await pool.request()
+                    .input('SourceKey', sql.NVarChar(50), keyLower)
+                    .input('RowId', sql.BigInt, rowId)
+                    .query(`
+                        DELETE FROM dbo.InventoryLots
+                        WHERE SourceKey = @SourceKey AND COALESCE(SourceStagingID, LotRecordId) = @RowId;
+                    `);
+                coreAffected = Number(cRes.rowsAffected?.[0] || 0);
+            }
+        } catch (coreErr) {
+            console.warn(`Không xóa được dòng tương ứng trên Core (${source.key} #${rowId}):`, coreErr.message);
+        }
+
+        if (affected === 0 && coreAffected === 0) {
             return res.status(404).json({ success: false, message: `Không tìm thấy dòng có StagingID = ${rowId}.` });
         }
         // ===== Nhật ký: lưu nguyên trạng dòng bị xóa =====
@@ -1160,6 +1176,17 @@ const bulkSaveHandler = async (req, res) => {
             console.warn('[bulk-save] Bỏ qua log IMPORT khởi tạo:', importLogErr.message);
         }
 
+        // ===== ELT Sync: Gọi Stored Procedure đồng bộ Staging -> Core ngay sau BULK INSERT =====
+        const importBatchId = generateImportBatchId('BULK');
+        let eltSync = null;
+        let eltWarning = null;
+        try {
+            eltSync = await syncSourceToCore(pool, source.key, importBatchId);
+        } catch (syncErr) {
+            console.error(`[ELT] Đồng bộ Staging -> Core (${source.key}) thất bại:`, syncErr.message);
+            eltWarning = syncErr.message;
+        }
+
         let message;
         if (mode === 'replace') {
             message = `Đã cập nhật sheet "${source.label}": thay thế toàn bộ dữ liệu bằng ${result.rowsInserted} dòng.`;
@@ -1177,6 +1204,8 @@ const bulkSaveHandler = async (req, res) => {
             message,
             source: source.key,
             ...result,
+            eltSync,
+            eltWarning,
         });
     } catch (error) {
         console.error(`Lỗi lưu Data Grid staging (${req.params.source}):`, error);
@@ -1320,16 +1349,44 @@ const listAuditTablesHandler = async (req, res) => {
 };
 
 /**
+ * Tra cứu SourceKey từ tên bảng Staging (vd 'Staging_SBN27' -> 'sbn27') để đồng bộ ELT sau Restore.
+ */
+async function resolveSourceKeyByTableName(pool, tableName) {
+    const bare = String(tableName || '').replace(/^dbo\./i, '').trim();
+    if (!bare) return null;
+    try {
+        const rs = await pool.request()
+            .input('T1', sql.NVarChar(128), bare)
+            .input('T2', sql.NVarChar(128), `dbo.${bare}`)
+            .query(`
+                SELECT TOP 1 SourceKey
+                FROM dbo.Staging_Sources
+                WHERE LOWER(TableName) = LOWER(@T1) OR LOWER(TableName) = LOWER(@T2);
+            `);
+        if (rs.recordset?.[0]?.SourceKey) {
+            return String(rs.recordset[0].SourceKey).toLowerCase();
+        }
+    } catch (_) {}
+    for (const [k, s] of Object.entries(STAGING_SOURCES)) {
+        if (String(s.table).replace(/^dbo\./i, '').toLowerCase() === bare.toLowerCase()) {
+            return k;
+        }
+    }
+    return null;
+}
+
+/**
  * POST /api/warehouse/audit-logs/:id/restore
  * Khôi phục dữ liệu từ 1 bản ghi nhật ký — CHỈ Admin (role_id=1):
- *   - DELETE → chèn lại dòng đã xóa từ snapshot old_values (giữ nguyên StagingID).
- *   - UPDATE → đưa các trường đã sửa về giá trị TRƯỚC đó (đọc lại giá trị hiện tại
- *              để ghi vào log RESTORE đúng before/after).
- * Sau khi thành công: ghi 1 log action RESTORE mới + đánh dấu log gốc restored_at
- * (chống khôi phục 2 lần). Hỗ trợ 2 dạng: log ĐƠN theo StagingID (record_id số)
- * và log BULK granular ({ summary, changes, truncated } — record_id dạng "*").
+ *   - Bọc toàn bộ quá trình khôi phục trong SQL Transaction (BEGIN/COMMIT/ROLLBACK).
+ *   - Hỗ trợ DELETE, BULK_DELETE, UPDATE (cả object đơn, { summary, changes }, hoặc mảng snapshot).
+ *   - Hỗ trợ khôi phục toàn bộ, khôi phục 1 dòng (`changeIndex`), hoặc nhiều dòng (`indexes: []`).
+ *   - TUYỆT ĐỐI không ghi vào SQL View (`vw_*`).
+ *   - Sau khi khôi phục vào bảng Staging thành công, tự động gọi `syncSourceToCore()` để
+ *     đẩy dữ liệu ngay vào Core (`InventoryLots`/`issues`) cho màn hình Web hiển thị lại lập tức.
  */
 const restoreAuditLogHandler = async (req, res) => {
+    let transaction = null;
     try {
         const pool = await poolPromise;
         const auditId = parseInt(req.params.id, 10);
@@ -1349,11 +1406,14 @@ const restoreAuditLogHandler = async (req, res) => {
         if (log.restored_at) {
             return res.status(409).json({ success: false, message: 'Bản ghi này đã được khôi phục trước đó.' });
         }
-        if (log.action_type !== 'DELETE' && log.action_type !== 'UPDATE') {
+
+        const isDeleteAction = log.action_type === 'DELETE' || log.action_type === 'BULK_DELETE';
+        const isUpdateAction = log.action_type === 'UPDATE';
+        if (!isDeleteAction && !isUpdateAction) {
             return res.status(400).json({ success: false, message: 'Chỉ có thể khôi phục thao tác Xóa hoặc Cập nhật.' });
         }
-        // Parse payload gốc (diff UPDATE = mảng; snapshot DELETE = object;
-        //  bulk granular = { summary, changes, truncated })
+
+        // Parse payload gốc (hỗ trợ cả dạng { summary, changes } lẫn mảng snapshot trực tiếp)
         let payload = log.changes_json;
         if (typeof payload === 'string') {
             try { payload = JSON.parse(payload); } catch { payload = null; }
@@ -1361,30 +1421,45 @@ const restoreAuditLogHandler = async (req, res) => {
         if (!payload || typeof payload !== 'object') {
             return res.status(400).json({ success: false, message: 'Dữ liệu nhật ký không đầy đủ hoặc đã bị cắt, không thể khôi phục tự động.' });
         }
+
+        // Chuẩn hóa trường hợp changes_json là mảng snapshot dòng bị xóa trực tiếp
+        if (isDeleteAction && Array.isArray(payload) && payload.length > 0 && payload.every((r) => r && typeof r === 'object' && r.field == null)) {
+            payload = {
+                summary: { mode: 'sync', deleted_count: payload.length, rowsDeleted: payload.length },
+                changes: payload.map((row, idx) => ({
+                    type: 'DELETE',
+                    row_identifier: row.StagingID != null ? `Row #${row.StagingID}` : `Row #${idx + 1}`,
+                    data: row,
+                })),
+                truncated: false,
+            };
+        }
+
         const isBulk = !Array.isArray(payload) && !!payload.summary && Array.isArray(payload.changes);
 
-        // Khôi phục theo TỪNG DÒNG (log bulk): body { changeIndex } — index trong changes[].
-        // Cho phép khôi phục dở dang: restored_indexes đánh dấu dòng đã xong,
-        // restored_at chỉ set khi đủ mọi dòng được khôi phục.
+        // Hỗ trợ cả `changeIndex` (1 dòng) và `indexes` (mảng index dòng)
         const rawIdx = req.body ? req.body.changeIndex : null;
         const changeIndex = rawIdx === undefined || rawIdx === null || rawIdx === '' ? null : Number(rawIdx);
+        const rawIndexes = Array.isArray(req.body?.indexes) ? req.body.indexes : null;
         if (changeIndex !== null && !Number.isInteger(changeIndex)) {
             return res.status(400).json({ success: false, message: 'changeIndex không hợp lệ.' });
         }
-        if (changeIndex !== null && !isBulk) {
-            return res.status(400).json({ success: false, message: 'Chỉ nhật ký bulk hỗ trợ khôi phục theo dòng (changeIndex).' });
+        if (rawIndexes && !rawIndexes.every((n) => Number.isInteger(Number(n)) && Number(n) >= 0)) {
+            return res.status(400).json({ success: false, message: 'Danh sách indexes không hợp lệ.' });
+        }
+        if ((changeIndex !== null || rawIndexes) && !isBulk) {
+            return res.status(400).json({ success: false, message: 'Chỉ nhật ký bulk hỗ trợ khôi phục theo dòng (changeIndex/indexes).' });
         }
 
-        // Log đơn cần StagingID số; log bulk ({summary, changes}) không có record_id riêng
         const recordId = parseInt(log.record_id, 10);
         if (!isBulk && (!Number.isInteger(recordId) || recordId <= 0)) {
-            return res.status(400).json({ success: false, message: 'Log này không đủ dữ liệu để khôi phục (cần log đơn theo StagingID hoặc log bulk chi tiết).' });
+            return res.status(400).json({ success: false, message: 'Log này không đủ dữ liệu để khôi phục (cần log đơn theo ID hoặc log bulk chi tiết).' });
         }
 
-        // Tên bảng lấy từ nhật ký — chỉ chấp nhận identifier thuần + phải còn tồn tại
-        const tableName = String(log.table_name || '');
-        if (!IDENT_RE.test(tableName)) {
-            return res.status(400).json({ success: false, message: 'Tên bảng trong nhật ký không hợp lệ.' });
+        // Tên bảng lấy từ nhật ký — tuyệt đối không cho phép ghi vào SQL View (vw_*)
+        const tableName = String(log.table_name || '').replace(/^dbo\./i, '').trim();
+        if (!IDENT_RE.test(tableName) || /^vw_/i.test(tableName)) {
+            return res.status(400).json({ success: false, message: 'Tên bảng trong nhật ký không hợp lệ hoặc là SQL View (không thể ghi trực tiếp).' });
         }
         const tblRes = await pool.request()
             .input('T', sql.NVarChar(128), tableName)
@@ -1394,33 +1469,48 @@ const restoreAuditLogHandler = async (req, res) => {
             return res.status(404).json({ success: false, message: `Bảng "${tableName}" không còn tồn tại, không thể khôi phục.` });
         }
         const metaMap = await getTableColumnMeta(pool, tableName);
-        if (!metaMap.get('stagingid')) {
-            return res.status(400).json({ success: false, message: 'Bảng không có cột StagingID, không hỗ trợ khôi phục.' });
+        const pkCol = metaMap.get('stagingid')?.ColumnName
+            || metaMap.get('lotrecordid')?.ColumnName
+            || metaMap.get('issue_id')?.ColumnName;
+        if (!pkCol) {
+            return res.status(400).json({ success: false, message: 'Bảng không có cột khóa chính hợp lệ, không hỗ trợ khôi phục.' });
         }
 
-        let restoreChanges; // payload ghi vào log RESTORE mới
-        let restoreMessage = null; // message riêng cho nhánh bulk
-        let bulkRestoredIdx = new Set(); // index dòng ĐÃ khôi phục trước đó (bulk)
-        let bulkTargetIdxs = []; // index dòng sẽ khôi phục trong LẦN này (bulk)
+        let restoreChanges;
+        let restoreMessage = null;
+        let bulkRestoredIdx = new Set();
+        let bulkTargetIdxs = [];
 
+        // Validate bulk trước khi mở Transaction
         if (isBulk) {
-            // ===== NHÁNH BULK: payload { summary, changes, truncated } =====
             const summary = payload.summary || {};
             const changes = payload.changes;
+            if (!changes.length) {
+                return res.status(409).json({ success: false, message: 'Nhật ký không lưu snapshot dòng chi tiết (changes rỗng), không thể khôi phục.' });
+            }
             if (payload.truncated) {
                 return res.status(409).json({ success: false, message: 'Nhật ký này đã bị cắt (quá 50 dòng/lần), dữ liệu không đủ để khôi phục toàn bộ.' });
             }
             if (String(summary.mode || '') === 'replace') {
                 return res.status(400).json({ success: false, message: 'Thao tác thay thế toàn bảng (replace/truncate) không thể khôi phục theo dòng.' });
             }
+            const expectedType = isDeleteAction ? 'DELETE' : 'UPDATE';
             const types = [...new Set(changes.map((c) => (c && c.type) || null).filter(Boolean))];
-            if (types.length !== 1 || types[0] !== log.action_type) {
+            if (types.length !== 1 || types[0] !== expectedType) {
                 return res.status(400).json({ success: false, message: 'Nhật ký thao tác hỗn hợp hoặc không khớp hành động, không thể khôi phục tự động.' });
             }
 
-            // Các dòng ĐÃ khôi phục trước đó (restored_indexes) → không chèn/revert lần 2
             bulkRestoredIdx = new Set(parseRestoredIdx(log.restored_indexes));
-            if (changeIndex !== null) {
+            if (rawIndexes && rawIndexes.length > 0) {
+                const requested = [...new Set(rawIndexes.map((n) => Number(n)))];
+                if (requested.some((n) => n >= changes.length)) {
+                    return res.status(400).json({ success: false, message: `Có index vượt quá số dòng trong nhật ký (${changes.length}).` });
+                }
+                bulkTargetIdxs = requested.filter((n) => !bulkRestoredIdx.has(n));
+                if (!bulkTargetIdxs.length) {
+                    return res.status(409).json({ success: false, message: 'Các dòng được chọn đều đã được khôi phục trước đó.' });
+                }
+            } else if (changeIndex !== null) {
                 if (changeIndex >= changes.length) {
                     return res.status(400).json({ success: false, message: `changeIndex ${changeIndex} vượt quá số dòng trong nhật ký (${changes.length}).` });
                 }
@@ -1434,32 +1524,36 @@ const restoreAuditLogHandler = async (req, res) => {
                     return res.status(409).json({ success: false, message: 'Tất cả dòng trong bản ghi này đã được khôi phục trước đó.' });
                 }
             }
+        }
 
-            if (log.action_type === 'DELETE') {
-                const deletedCount = Number(summary.deleted_count ?? summary.rowsDeleted ?? changes.length);
-                if (deletedCount !== changes.length) {
-                    return res.status(409).json({ success: false, message: `Nhật ký ghi ${deletedCount} dòng bị xóa nhưng chỉ còn ${changes.length} dòng chi tiết.` });
-                }
+        // Bọc toàn bộ thao tác khôi phục DB trong SQL Transaction
+        transaction = new sql.Transaction(pool);
+        await transaction.begin();
+        const txReq = () => new sql.Request(transaction);
+
+        if (isBulk) {
+            const changes = payload.changes;
+            if (isDeleteAction) {
                 let restoredRows = 0;
                 const detailChanges = [];
                 for (const idx of bulkTargetIdxs) {
                     const ch = changes[idx];
                     const data = ch.data && typeof ch.data === 'object' ? ch.data : null;
                     if (!data || !Object.keys(data).length) continue;
-                    const req_ = pool.request();
+                    const req_ = txReq();
                     const colList = [];
                     const paramList = [];
                     let hasIdentity = false;
                     let i = 0;
                     for (const [col, raw] of Object.entries(data)) {
-                        if (col === '…') continue; // placeholder "…(+N trường khác)" của audit
+                        if (col === '…') continue;
                         if (!IDENT_RE.test(col)) continue;
                         const meta = metaMap.get(col.toLowerCase());
                         if (!meta) continue;
+                        if (meta.IsIdentity) continue; // Tránh xung đột IDENTITY khi chèn lại bulk
                         req_.input(`v${i}`, bulkColumnType(meta), coerceValue(raw, meta));
                         colList.push(`[${col}]`);
                         paramList.push(`@v${i}`);
-                        if (meta.IsIdentity) hasIdentity = true;
                         i += 1;
                     }
                     if (!i) continue;
@@ -1482,6 +1576,8 @@ SET IDENTITY_INSERT dbo.${tableName} OFF;`);
                     detailChanges.push({ type: 'DELETE', row_identifier: ch.row_identifier, data });
                 }
                 if (!restoredRows) {
+                    await transaction.rollback();
+                    transaction = null;
                     return res.status(400).json({ success: false, message: 'Không có cột nào trong snapshot bulk khớp với bảng hiện tại.' });
                 }
                 restoreChanges = {
@@ -1490,9 +1586,8 @@ SET IDENTITY_INSERT dbo.${tableName} OFF;`);
                     summary: { mode: 'restore', inserted_count: restoredRows, rowsInserted: restoredRows },
                     changes: detailChanges,
                 };
-                restoreMessage = `Đã khôi phục (chèn lại) ${restoredRows} dòng vào bảng ${tableName}. Dòng được tạo với dữ liệu tại thời điểm xóa (StagingID mới nếu nhật ký không giữ ID cũ).`;
+                restoreMessage = `Đã khôi phục (chèn lại) ${restoredRows} dòng vào bảng ${tableName}.`;
             } else {
-                // UPDATE bulk: revert từng field, StagingID lấy từ row_identifier dạng "Row #123 (...)"
                 let restoredRows = 0;
                 let restoredFields = 0;
                 const detailChanges = [];
@@ -1501,7 +1596,9 @@ SET IDENTITY_INSERT dbo.${tableName} OFF;`);
                     const mm = String(ch.row_identifier || '').match(/#(\d+)/);
                     const sid = mm ? parseInt(mm[1], 10) : NaN;
                     if (!Number.isInteger(sid) || sid <= 0) {
-                        return res.status(400).json({ success: false, message: `Không xác định được StagingID từ dòng "${ch.row_identifier}" trong nhật ký.` });
+                        await transaction.rollback();
+                        transaction = null;
+                        return res.status(400).json({ success: false, message: `Không xác định được ${pkCol} từ dòng "${ch.row_identifier}" trong nhật ký.` });
                     }
                     const fields = [];
                     for (const c of (Array.isArray(ch.fields) ? ch.fields : [])) {
@@ -1512,23 +1609,24 @@ SET IDENTITY_INSERT dbo.${tableName} OFF;`);
                         fields.push({ meta, field: f, old: c.old_value });
                     }
                     if (!fields.length) continue;
-                    const exist = await pool.request()
+                    const exist = await txReq()
                         .input('RowId', sql.BigInt, sid)
-                        .query(`SELECT COUNT(*) AS Cnt FROM dbo.${tableName} WHERE StagingID = @RowId;`);
+                        .query(`SELECT COUNT(*) AS Cnt FROM dbo.${tableName} WHERE [${pkCol}] = @RowId;`);
                     if (exist.recordset[0].Cnt === 0) {
-                        return res.status(404).json({ success: false, message: `Dòng StagingID = ${sid} không còn tồn tại (có thể đã bị xóa sau thao tác này).` });
+                        await transaction.rollback();
+                        transaction = null;
+                        return res.status(404).json({ success: false, message: `Dòng ${pkCol} = ${sid} không còn tồn tại (có thể đã bị xóa sau thao tác này).` });
                     }
-                    // Đọc giá trị HIỆN TẠI trước khi revert (để ghi log RESTORE đúng before/after)
-                    const curRes = await pool.request()
+                    const curRes = await txReq()
                         .input('RowId', sql.BigInt, sid)
-                        .query(`SELECT ${fields.map((f) => `[${f.field}]`).join(', ')} FROM dbo.${tableName} WHERE StagingID = @RowId;`);
+                        .query(`SELECT ${fields.map((f) => `[${f.field}]`).join(', ')} FROM dbo.${tableName} WHERE [${pkCol}] = @RowId;`);
                     const currentRow = curRes.recordset[0] || {};
-                    const updReq = pool.request().input('RowId', sql.BigInt, sid);
-                    const setParts = fields.map((f, idx) => {
-                        updReq.input(`v${idx}`, bulkColumnType(f.meta), coerceValue(f.old, f.meta));
-                        return `[${f.field}] = @v${idx}`;
+                    const updReq = txReq().input('RowId', sql.BigInt, sid);
+                    const setParts = fields.map((f, fIdx) => {
+                        updReq.input(`v${fIdx}`, bulkColumnType(f.meta), coerceValue(f.old, f.meta));
+                        return `[${f.field}] = @v${fIdx}`;
                     });
-                    const upd = await updReq.query(`UPDATE dbo.${tableName} SET ${setParts.join(', ')} WHERE StagingID = @RowId;`);
+                    const upd = await updReq.query(`UPDATE dbo.${tableName} SET ${setParts.join(', ')} WHERE [${pkCol}] = @RowId;`);
                     if (!upd.rowsAffected || upd.rowsAffected[0] === 0) continue;
                     restoredRows += 1;
                     restoredFields += fields.length;
@@ -1543,6 +1641,8 @@ SET IDENTITY_INSERT dbo.${tableName} OFF;`);
                     });
                 }
                 if (!restoredRows) {
+                    await transaction.rollback();
+                    transaction = null;
                     return res.status(400).json({ success: false, message: 'Không có trường nào trong nhật ký bulk khớp với bảng để khôi phục.' });
                 }
                 restoreChanges = {
@@ -1555,22 +1655,24 @@ SET IDENTITY_INSERT dbo.${tableName} OFF;`);
             }
             const skippedRows = changes.length - bulkTargetIdxs.length;
             if (skippedRows > 0) {
-                restoreMessage += ` (Lần này chỉ xử lý ${bulkTargetIdxs.length}/${changes.length} dòng — ${skippedRows} dòng bỏ qua vì đã được khôi phục trước đó hoặc không được chọn.)`;
+                restoreMessage += ` (Đã xử lý ${bulkTargetIdxs.length}/${changes.length} dòng.)`;
             }
-        } else if (log.action_type === 'DELETE') {
+        } else if (isDeleteAction) {
             if (Array.isArray(payload) || payload.summary || Object.keys(payload).length === 0) {
+                await transaction.rollback();
+                transaction = null;
                 return res.status(400).json({ success: false, message: 'Snapshot dòng đã xóa không đúng định dạng, không thể khôi phục.' });
             }
-            // Dòng đã tồn tại (được khôi phục/lập lại) thì không chèn lần 2
-            const dup = await pool.request()
+            const dup = await txReq()
                 .input('RowId', sql.BigInt, recordId)
-                .query(`SELECT COUNT(*) AS Cnt FROM dbo.${tableName} WHERE StagingID = @RowId;`);
+                .query(`SELECT COUNT(*) AS Cnt FROM dbo.${tableName} WHERE [${pkCol}] = @RowId;`);
             if (dup.recordset[0].Cnt > 0) {
+                await transaction.rollback();
+                transaction = null;
                 return res.status(409).json({ success: false, message: 'Dòng dữ liệu đã tồn tại trong bảng (có thể đã được khôi phục trước đó).' });
             }
 
-            // Chỉ chèn các cột còn tồn tại (cột tùy chỉnh có thể đã bị xóa)
-            const req_ = pool.request();
+            const req_ = txReq();
             const colList = [];
             const paramList = [];
             let hasIdentity = false;
@@ -1586,12 +1688,13 @@ SET IDENTITY_INSERT dbo.${tableName} OFF;`);
                 i += 1;
             }
             if (!i) {
+                await transaction.rollback();
+                transaction = null;
                 return res.status(400).json({ success: false, message: 'Không còn cột nào trong snapshot khớp với bảng hiện tại.' });
             }
 
             const insertSql = `INSERT INTO dbo.${tableName} (${colList.join(', ')}) VALUES (${paramList.join(', ')});`;
             if (hasIdentity) {
-                // Giữ nguyên StagingID → cần IDENTITY_INSERT; bọc TRY/CATCH để luôn OFF khi lỗi
                 await req_.query(`
 SET IDENTITY_INSERT dbo.${tableName} ON;
 BEGIN TRY
@@ -1608,18 +1711,20 @@ SET IDENTITY_INSERT dbo.${tableName} OFF;`);
 
             restoreChanges = { restored_audit_id: log.audit_id, mode: 'DELETE', row: payload };
         } else {
-            // UPDATE → đưa các trường về giá trị `old`
             if (!Array.isArray(payload) || payload.length === 0) {
+                await transaction.rollback();
+                transaction = null;
                 return res.status(400).json({ success: false, message: 'Log cập nhật không có danh sách diff để khôi phục.' });
             }
-            const exist = await pool.request()
+            const exist = await txReq()
                 .input('RowId', sql.BigInt, recordId)
-                .query(`SELECT COUNT(*) AS Cnt FROM dbo.${tableName} WHERE StagingID = @RowId;`);
+                .query(`SELECT COUNT(*) AS Cnt FROM dbo.${tableName} WHERE [${pkCol}] = @RowId;`);
             if (exist.recordset[0].Cnt === 0) {
+                await transaction.rollback();
+                transaction = null;
                 return res.status(404).json({ success: false, message: 'Dòng dữ liệu không còn tồn tại (có thể đã bị xóa sau thao tác này).' });
             }
 
-            // Lọc field hợp lệ + còn tồn tại (bỏ cột đã bị xóa / cột identity)
             const fields = [];
             for (const c of payload) {
                 const f = c && c.field != null ? String(c.field) : '';
@@ -1629,22 +1734,25 @@ SET IDENTITY_INSERT dbo.${tableName} OFF;`);
                 fields.push({ meta, field: f, old: c.old });
             }
             if (!fields.length) {
+                await transaction.rollback();
+                transaction = null;
                 return res.status(400).json({ success: false, message: 'Không còn trường nào trong log khớp với bảng để khôi phục.' });
             }
 
-            // Đọc giá trị HIỆN TẠI trước khi revert (để ghi log RESTORE đúng before/after)
-            const curReq = pool.request().input('RowId', sql.BigInt, recordId);
-            const curSelect = fields.map((f) => `[${f.field}]`).join(', ');
-            const curRes = await curReq.query(`SELECT ${curSelect} FROM dbo.${tableName} WHERE StagingID = @RowId;`);
+            const curRes = await txReq()
+                .input('RowId', sql.BigInt, recordId)
+                .query(`SELECT ${fields.map((f) => `[${f.field}]`).join(', ')} FROM dbo.${tableName} WHERE [${pkCol}] = @RowId;`);
             const currentRow = curRes.recordset[0] || {};
 
-            const updReq = pool.request().input('RowId', sql.BigInt, recordId);
-            const setParts = fields.map((f, idx) => {
-                updReq.input(`v${idx}`, bulkColumnType(f.meta), coerceValue(f.old, f.meta));
-                return `[${f.field}] = @v${idx}`;
+            const updReq = txReq().input('RowId', sql.BigInt, recordId);
+            const setParts = fields.map((f, fIdx) => {
+                updReq.input(`v${fIdx}`, bulkColumnType(f.meta), coerceValue(f.old, f.meta));
+                return `[${f.field}] = @v${fIdx}`;
             });
-            const upd = await updReq.query(`UPDATE dbo.${tableName} SET ${setParts.join(', ')} WHERE StagingID = @RowId;`);
+            const upd = await updReq.query(`UPDATE dbo.${tableName} SET ${setParts.join(', ')} WHERE [${pkCol}] = @RowId;`);
             if (!upd.rowsAffected || upd.rowsAffected[0] === 0) {
+                await transaction.rollback();
+                transaction = null;
                 return res.status(404).json({ success: false, message: 'Không tìm thấy dòng cần khôi phục.' });
             }
 
@@ -1659,21 +1767,11 @@ SET IDENTITY_INSERT dbo.${tableName} OFF;`);
             };
         }
 
-        // Ghi log RESTORE mới (không ném lỗi) + đánh dấu log gốc đã khôi phục
-        await writeAuditLogSafe(pool, {
-            tableName: log.table_name,
-            recordId: log.record_id,
-            actionType: 'RESTORE',
-            ...(await auditActor(pool, req.user)),
-            changes: restoreChanges,
-            ipAddress: getClientIp(req),
-        });
+        // Cập nhật restored_indexes & restored_at trong cùng Transaction
         if (isBulk) {
-            // Bulk: đánh dấu TỪNG DÒNG đã khôi phục (restored_indexes) — restored_at
-            // chỉ set khi ĐỦ mọi dòng đã được khôi phục (hỗ trợ khôi phục dở dang).
             const nextIdxs = [...new Set([...bulkRestoredIdx, ...bulkTargetIdxs])].sort((a, b) => a - b);
             const allDone = nextIdxs.length >= payload.changes.length;
-            await pool.request()
+            await txReq()
                 .input('AuditId', sql.BigInt, auditId)
                 .input('RestIdx', sql.NVarChar(4000), JSON.stringify(nextIdxs))
                 .input('AllDone', sql.Bit, allDone)
@@ -1682,16 +1780,50 @@ SET IDENTITY_INSERT dbo.${tableName} OFF;`);
                             restored_at = CASE WHEN @AllDone = 1 AND restored_at IS NULL THEN GETDATE() ELSE restored_at END
                         WHERE audit_id = @AuditId;`);
         } else {
-            await pool.request()
+            await txReq()
                 .input('AuditId', sql.BigInt, auditId)
                 .query(`UPDATE ${AUDIT_TABLE} SET restored_at = GETDATE() WHERE audit_id = @AuditId AND restored_at IS NULL;`);
         }
 
-        const message = restoreMessage || (log.action_type === 'DELETE'
-            ? `Đã khôi phục (chèn lại) dòng StagingID = ${recordId} trong bảng ${tableName}.`
-            : `Đã khôi phục ${restoreChanges.diff.length} trường của dòng StagingID = ${recordId} trong bảng ${tableName}.`);
-        return res.json({ success: true, message, mode: log.action_type, auditId: log.audit_id });
+        await transaction.commit();
+        transaction = null;
+
+        // Đồng bộ ELT từ Staging -> Core ngay lập tức để Web Views hiển thị lại dữ liệu vừa khôi phục
+        let eltSync = null;
+        const resolvedSourceKey = await resolveSourceKeyByTableName(pool, tableName);
+        if (resolvedSourceKey) {
+            try {
+                eltSync = await syncSourceToCore(pool, resolvedSourceKey, generateImportBatchId('RESTORE'));
+            } catch (syncErr) {
+                console.error(`[ELT] Đồng bộ sau khôi phục (${resolvedSourceKey}) thất bại:`, syncErr.message);
+            }
+        }
+
+        // Ghi log RESTORE mới (không ném lỗi)
+        await writeAuditLogSafe(pool, {
+            tableName: log.table_name,
+            recordId: log.record_id,
+            actionType: 'RESTORE',
+            ...(await auditActor(pool, req.user)),
+            changes: restoreChanges,
+            ipAddress: getClientIp(req),
+        });
+
+        const message = restoreMessage || (isDeleteAction
+            ? `Đã khôi phục (chèn lại) dòng ${pkCol} = ${recordId} trong bảng ${tableName}.`
+            : `Đã khôi phục ${restoreChanges.diff.length} trường của dòng ${pkCol} = ${recordId} trong bảng ${tableName}.`);
+        return res.json({
+            success: true,
+            message,
+            mode: isDeleteAction ? 'DELETE' : 'UPDATE',
+            auditId: log.audit_id,
+            sourceKey: resolvedSourceKey,
+            eltSync,
+        });
     } catch (error) {
+        if (transaction) {
+            try { await transaction.rollback(); } catch (_) {}
+        }
         console.error(`Lỗi khôi phục dữ liệu từ nhật ký #${req.params.id}:`, error);
         return res.status(500).json({ success: false, message: 'Không khôi phục được dữ liệu: ' + error.message });
     }
@@ -1744,18 +1876,16 @@ const syncLabToIssuesHandler = async (req, res) => {
             });
         }
 
-        const rowsRes = await pool.request().query(`SELECT * FROM ${source.table} ORDER BY StagingID ASC`);
-        const rows = rowsRes.recordset || [];
-        const actorId = req.user && req.user.userId ? parseInt(req.user.userId, 10) : 1;
-
-        const syncedIds = await syncStagingLabRowsToIssues(pool, req.params.source, rows, actorId);
+        const importBatchId = generateImportBatchId('LAB-SYNC');
+        const syncRes = await syncSourceToCore(pool, req.params.source, importBatchId);
 
         return res.json({
             success: true,
             source: req.params.source,
-            syncedCount: syncedIds.length,
-            syncedIds,
-            message: `Đã đồng bộ ${syncedIds.length} mẫu Lab/LeftOver vào dbo.issues.`,
+            syncedCount: syncRes.rowsMerged,
+            importBatchId: syncRes.importBatchId,
+            eltSync: syncRes,
+            message: `Đã đồng bộ ${syncRes.rowsMerged} mẫu Lab/LeftOver vào dbo.issues qua Stored Procedure ELT.`,
         });
     } catch (error) {
         console.error(`Lỗi đồng bộ Lab sang issues (${req.params.source}):`, error);
@@ -1779,26 +1909,26 @@ const syncWarehouseToInventoryHandler = async (req, res) => {
         source = await resolveSource(pool, req.params.source);
         if (!source) return res.status(400).json({ success: false, message: 'Nguồn dữ liệu không hợp lệ.' });
 
-        const group = detectWarehouseGroup(req.params.source);
-        if (!group) {
+        const key = String(req.params.source || '').toLowerCase();
+        if (key.startsWith('lab_') || key.startsWith('leftover_') || key.startsWith('mbom_')) {
             return res.status(400).json({
                 success: false,
-                message: 'Nguồn không thuộc nhóm kho (Dự án / HTCC_SMT / NVL_UNPIVOT / Spare_Part).',
+                message: 'Nguồn không thuộc nhóm kho (Dự án / HTCC_SMT / NVL_UNPIVOT / Spare_Part / TongTon).',
             });
         }
 
-        const rowsRes = await pool.request().query(`SELECT * FROM ${source.table} ORDER BY StagingID ASC`);
-        const rows = rowsRes.recordset || [];
-        const actorId = req.user && req.user.userId ? parseInt(req.user.userId, 10) : 1;
-
-        const result = await syncStagingWarehouseRows(pool, req.params.source, rows, actorId);
+        const importBatchId = generateImportBatchId('WH-SYNC');
+        const syncRes = await syncSourceToCore(pool, req.params.source, importBatchId);
 
         return res.json({
             success: true,
             source: req.params.source,
-            group,
-            syncedLots: result.syncedLots,
-            message: `Đã đồng bộ ${result.syncedLots} lô vào dbo.InventoryLots + dbo.InventoryTransactions.`,
+            group: syncRes.targetGroup,
+            syncedLots: syncRes.rowsMerged,
+            transactionsMerged: syncRes.transactionsMerged,
+            importBatchId: syncRes.importBatchId,
+            eltSync: syncRes,
+            message: `Đã đồng bộ ${syncRes.rowsMerged} lô và ${syncRes.transactionsMerged} giao dịch xuất vào Core qua Stored Procedure ELT.`,
         });
     } catch (error) {
         console.error(`Lỗi đồng bộ kho sang InventoryLots (${req.params.source}):`, error);

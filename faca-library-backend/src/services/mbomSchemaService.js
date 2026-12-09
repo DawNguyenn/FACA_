@@ -31,19 +31,13 @@ async function ensureMbomSchema(pool) {
   }
 
   const batches = splitBatches(script);
-  let hasError = false;
 
   for (const batch of batches) {
     try {
       await pool.request().query(batch);
     } catch (err) {
-      hasError = true;
       console.warn('⚠️  Bỏ qua batch schema MBOM:', err.message);
     }
-  }
-
-  if (!hasError) {
-    console.log('✅ Schema MBOM (MbomConfigs, MbomItems, MbomProcesses) đã sẵn sàng.');
   }
 }
 

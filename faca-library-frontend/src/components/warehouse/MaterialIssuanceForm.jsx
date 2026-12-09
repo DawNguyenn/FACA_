@@ -7,19 +7,20 @@ import {
   LoadingOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import axios from 'axios';
 import {
   fetchMbomConfigs,
   fetchMbomModels,
   fetchMbomItems,
 } from '../../services/mbomService';
+import { fetchNpiPmUsers, createNpiRequest } from '../../services/npiRequestService';
+import { UNIT_OPTIONS, IQC_RESULT_OPTIONS as IQC_OPTIONS } from '../npi/npiConfig';
+import { getDefaultUserName } from '../../utils/userHelpers';
+import { filterByLabel } from '../../utils/filterHelpers';
+import { getTodayDateStr } from '../../utils/vnDateTime';
 import '../../styles/WarehouseForms.css';
 
 const FormItem = Form.Item;
 const { Option } = Select;
-
-const UNIT_OPTIONS = ['EA', 'PCS', 'SET', 'ROLL', 'PACK', 'LOT', 'KG', 'G'];
-const IQC_OPTIONS = ['PASS', 'FAIL', 'HOLD', 'PENDING', 'WAIVED'];
 
 const createEmptyLine = (id = Date.now()) => ({
   id,
@@ -66,25 +67,6 @@ const extractModelFromConfig = (c) => {
   return '';
 };
 
-const getAuthHeaders = () => {
-  const token = localStorage.getItem('token');
-  return token ? { Authorization: `Bearer ${token}` } : {};
-};
-
-const getDefaultUserName = () => {
-  try {
-    const raw = localStorage.getItem('user');
-    if (!raw) return '';
-    const user = JSON.parse(raw);
-    return user?.full_name || user?.fullName || user?.username || '';
-  } catch {
-    return '';
-  }
-};
-
-const filterByLabel = (inputValue, option) =>
-  String(option?.label || '').toLowerCase().includes(String(inputValue || '').toLowerCase());
-
 export const MaterialIssuanceForm = () => {
   const [form] = Form.useForm();
   const navigate = useNavigate();
@@ -102,7 +84,7 @@ export const MaterialIssuanceForm = () => {
 
   useEffect(() => {
     form.setFieldsValue({
-      requestDate: new Date().toISOString().slice(0, 10),
+      requestDate: getTodayDateStr(),
       rdDriRequester: getDefaultUserName(),
       rdWarehouseStaff: 'Chờ R&D Warehouse Staff xác nhận',
       rdOpConfirm: 'Chờ R&D OP xác nhận',
@@ -114,7 +96,7 @@ export const MaterialIssuanceForm = () => {
     if (!mbomId) return;
     setLoadingMbomIds((prev) => ({ ...prev, [mbomId]: true }));
     try {
-      const res = await fetchMbomItems({ mbomId }, { headers: getAuthHeaders() });
+      const res = await fetchMbomItems({ mbomId });
       if (res.data?.success) {
         setItemsByMbomId((prev) => ({ ...prev, [mbomId]: res.data.data || [] }));
         if (res.data.warning) {
@@ -134,7 +116,6 @@ export const MaterialIssuanceForm = () => {
 
   useEffect(() => {
     const controller = new AbortController();
-    const headers = getAuthHeaders();
 
     const initData = async () => {
       setMbomLoading(true);
@@ -143,13 +124,9 @@ export const MaterialIssuanceForm = () => {
 
       try {
         const [modelsRes, configsRes, pmRes] = await Promise.allSettled([
-          fetchMbomModels({ headers, signal: controller.signal }),
-          fetchMbomConfigs(undefined, { headers, signal: controller.signal }),
-          axios.get('/api/npi-requests/pm-users', {
-            params: { limit: 200 },
-            headers,
-            signal: controller.signal,
-          }),
+          fetchMbomModels({ signal: controller.signal }),
+          fetchMbomConfigs(undefined, { signal: controller.signal }),
+          fetchNpiPmUsers({ limit: 200 }, { signal: controller.signal }),
         ]);
 
         if (modelsRes.status === 'fulfilled' && modelsRes.value.data?.success) {
@@ -362,17 +339,13 @@ export const MaterialIssuanceForm = () => {
 
     setSubmitting(true);
     try {
-      await axios.post(
-        '/api/npi-requests',
-        {
-          docNo,
-          requestDate: values.requestDate || new Date().toISOString().slice(0, 10),
-          assignedPmUserId: values.assignedPmUserId ? Number(values.assignedPmUserId) : null,
-          remark: (values.remark || '').trim() || null,
-          lines: formattedLines,
-        },
-        { headers: getAuthHeaders() }
-      );
+      await createNpiRequest({
+        docNo,
+        requestDate: values.requestDate || getTodayDateStr(),
+        assignedPmUserId: values.assignedPmUserId ? Number(values.assignedPmUserId) : null,
+        remark: (values.remark || '').trim() || null,
+        lines: formattedLines,
+      });
       message.success('Đã gửi phiếu cấp phát NPI tới R&D PM để xin xác nhận');
       navigate('/');
     } catch (error) {

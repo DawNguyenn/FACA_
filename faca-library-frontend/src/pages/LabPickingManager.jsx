@@ -19,16 +19,24 @@ import {
   SendOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import axios from 'axios';
-import { fetchLabModelConfigOptions } from '../services/labService';
+import {
+  fetchLabPickingRequests,
+  fetchLabPickingRequestDetail,
+  updateLabPickingRequest,
+  deliverLabPickingRequest,
+} from '../services/labService';
+import { canEditWarehouse } from '../services/authUtils';
+import useLabModelConfigOptions from '../hooks/useLabModelConfigOptions';
+import { filterOptionByText } from '../utils/filterHelpers';
 
 const { Option } = Select;
 
 const STATUS_META = {
-  PENDING: { label: 'Chờ nhặt', color: 'gold' },
-  IN_PROGRESS: { label: 'Đang nhặt / Đã xác nhận', color: 'blue' },
+  PENDING: { label: 'Chờ duyệt / chờ nhặt', color: 'gold' },
+  IN_PROGRESS: { label: 'Đã xác nhận / đang nhặt', color: 'blue' },
   DELIVERED: { label: 'Đã bàn giao Lab', color: 'cyan' },
   COMPLETED: { label: 'Hoàn tất', color: 'green' },
+  REJECTED: { label: 'Đã từ chối', color: 'red' },
   CANCELLED: { label: 'Đã hủy', color: 'default' },
 };
 
@@ -38,11 +46,6 @@ const SAMPLE_TYPE_OPTIONS = [
   { value: 'Filter', label: 'Filter' },
 ];
 
-const filterOptionByText = (input, option) =>
-  String(option?.value ?? option?.label ?? '')
-    .toLowerCase()
-    .includes(String(input || '').trim().toLowerCase());
-
 export const LabPickingManager = () => {
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -51,8 +54,7 @@ export const LabPickingManager = () => {
   const [sampleTypeFilter, setSampleTypeFilter] = useState('');
   const [modelFilter, setModelFilter] = useState('');
   const [configFilter, setConfigFilter] = useState('');
-  const [models, setModels] = useState([]);
-  const [configs, setConfigs] = useState([]);
+  const { models, configs } = useLabModelConfigOptions();
 
   const [pagination, setPagination] = useState({
     current: 1,
@@ -66,66 +68,46 @@ export const LabPickingManager = () => {
   const [totalConfirmQty, setTotalConfirmQty] = useState(0);
 
   const navigate = useNavigate();
+  const canApprove = canEditWarehouse();
 
-  const getAuthHeaders = useCallback(() => {
-    const token = localStorage.getItem('token');
-    return token ? { Authorization: `Bearer ${token}` } : {};
-  }, []);
-
-  // Lấy danh sách Model / Config gợi ý từ DB khi component mount
-  useEffect(() => {
-    const controller = new AbortController();
-    let cancelled = false;
-
-    fetchLabModelConfigOptions()
-      .then((res) => {
-        if (cancelled) return;
-        const data = res && res.success ? res : {};
-        setModels(Array.isArray(data.models) ? data.models : []);
-        setConfigs(Array.isArray(data.configs) ? data.configs : []);
-      })
-      .catch((err) => {
-        if (cancelled || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
-          return;
-        }
-        console.warn('Không tải được danh sách Model/Config Lab:', err.message);
+  const queryRequests = useCallback(
+    async (pageNum = 1, pageSize = 20, status = 'PENDING') => {
+      const res = await fetchLabPickingRequests({
+        status: status || 'PENDING',
+        sampleType: sampleTypeFilter || undefined,
+        model: modelFilter.trim() || undefined,
+        config: configFilter.trim() || undefined,
+        page: pageNum,
+        limit: pageSize,
       });
 
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, []);
+      if (res.data?.success) {
+        const rows = Array.isArray(res.data.data) ? res.data.data : [];
+        return {
+          rows: rows.map((r, idx) => ({
+            ...r,
+            id: r.id ?? r.PickingRequestID ?? idx + 1,
+          })),
+          pagination: {
+            current: res.data.pagination?.currentPage || pageNum,
+            pageSize: res.data.pagination?.limit || pageSize,
+            total: res.data.pagination?.totalRows ?? rows.length,
+          },
+        };
+      }
+      return null;
+    },
+    [sampleTypeFilter, modelFilter, configFilter]
+  );
 
   const fetchRequests = useCallback(
     async (pageNum = 1, pageSize = 20, status = 'PENDING') => {
       setLoading(true);
       try {
-        const res = await axios.get('/api/warehouse/picking-requests', {
-          params: {
-            status: status || 'PENDING',
-            sampleType: sampleTypeFilter || undefined,
-            model: modelFilter.trim() || undefined,
-            config: configFilter.trim() || undefined,
-            page: pageNum,
-            limit: pageSize,
-          },
-          headers: getAuthHeaders(),
-        });
-
-        if (res.data?.success) {
-          const rows = Array.isArray(res.data.data) ? res.data.data : [];
-          setRequests(
-            rows.map((r, idx) => ({
-              ...r,
-              id: r.id ?? r.PickingRequestID ?? idx + 1,
-            }))
-          );
-          setPagination({
-            current: res.data.pagination?.currentPage || pageNum,
-            pageSize: res.data.pagination?.limit || pageSize,
-            total: res.data.pagination?.totalRows ?? rows.length,
-          });
+        const result = await queryRequests(pageNum, pageSize, status);
+        if (result) {
+          setRequests(result.rows);
+          setPagination(result.pagination);
         }
       } catch (err) {
         console.error('Lỗi tải danh sách yêu cầu nhặt mẫu:', err.message);
@@ -134,26 +116,39 @@ export const LabPickingManager = () => {
         setLoading(false);
       }
     },
-    [getAuthHeaders, sampleTypeFilter, modelFilter, configFilter]
+    [queryRequests]
   );
 
   useEffect(() => {
-    fetchRequests(1, pagination.pageSize, statusFilter);
-  }, [statusFilter, fetchRequests, pagination.pageSize]);
+    let active = true;
+    (async () => {
+      try {
+        const result = await queryRequests(1, pagination.pageSize, statusFilter);
+        if (active && result) {
+          setRequests(result.rows);
+          setPagination(result.pagination);
+        }
+      } catch (err) {
+        if (active) {
+          console.error('Lỗi tải danh sách yêu cầu nhặt mẫu:', err.message);
+          message.error('Không thể tải danh sách yêu cầu nhặt mẫu Lab');
+        }
+      }
+    })();
+    return () => { active = false; };
+  }, [statusFilter, queryRequests, pagination.pageSize]);
 
   const openPickModal = async (record) => {
     const reqId = record.id ?? record.PickingRequestID;
     let detail = record;
 
     try {
-      const res = await axios.get(`/api/warehouse/picking-requests/${reqId}`, {
-        headers: getAuthHeaders(),
-      });
+      const res = await fetchLabPickingRequestDetail(reqId);
       if (res.data?.success && res.data.data) {
         detail = { ...record, ...res.data.data };
       }
     } catch (err) {
-      console.warn(
+      console.error(
         'Không tải được chi tiết phiếu yêu cầu, dùng dữ liệu danh sách:',
         err.message
       );
@@ -224,20 +219,17 @@ export const LabPickingManager = () => {
         };
       });
 
-      const res = await axios.put(
-        `/api/warehouse/picking-request/${reqId}`,
-        {
-          status: 'IN_PROGRESS',
-          confirmedQty: qtyToConfirm,
-          Lines: lineDetails,
-        },
-        { headers: getAuthHeaders() }
-      );
+      const res = await updateLabPickingRequest(reqId, {
+        status: 'IN_PROGRESS',
+        confirmedQty: qtyToConfirm,
+        Lines: lineDetails,
+      });
 
       if (res.data?.success) {
         message.success(
-          `Đã xác nhận nhặt phiếu ${selectedRequest.refNo || selectedRequest.RefNo || reqId}`
+          `Đã xác nhận phiếu ${selectedRequest.refNo || selectedRequest.RefNo || reqId} và đồng bộ lên Lab-View`
         );
+        window.dispatchEvent(new CustomEvent('lab:updated'));
         setModalOpen(false);
         setSelectedRequest(null);
         fetchRequests(pagination.current, pagination.pageSize, statusFilter);
@@ -256,15 +248,12 @@ export const LabPickingManager = () => {
     const reqId = record.id ?? record.PickingRequestID;
     setSubmitting(true);
     try {
-      const res = await axios.post(
-        `/api/warehouse/picking-request/${reqId}/deliver`,
-        {},
-        { headers: getAuthHeaders() }
-      );
+      const res = await deliverLabPickingRequest(reqId);
       if (res.data?.success) {
         message.success(
           `Đã bàn giao mẫu phiếu ${record.refNo || record.RefNo || reqId} sang Lab-View`
         );
+        window.dispatchEvent(new CustomEvent('lab:updated'));
         setModalOpen(false);
         setSelectedRequest(null);
         fetchRequests(pagination.current, pagination.pageSize, statusFilter);
@@ -284,15 +273,11 @@ export const LabPickingManager = () => {
     const reqId = record.id ?? record.PickingRequestID;
     setSubmitting(true);
     try {
-      await axios.put(
-        `/api/warehouse/picking-request/${reqId}`,
-        { status: 'CANCELLED', confirmedQty: 0 },
-        { headers: getAuthHeaders() }
-      );
-      message.success(`Đã hủy phiếu ${record.refNo || record.RefNo || reqId}`);
+      await updateLabPickingRequest(reqId, { status: 'REJECTED', confirmedQty: 0 });
+      message.success(`Đã từ chối phiếu ${record.refNo || record.RefNo || reqId}`);
       fetchRequests(pagination.current, pagination.pageSize, statusFilter);
     } catch (err) {
-      message.error(err.response?.data?.message || 'Không thể hủy phiếu');
+      message.error(err.response?.data?.message || 'Không thể từ chối phiếu');
     } finally {
       setSubmitting(false);
     }
@@ -367,10 +352,10 @@ export const LabPickingManager = () => {
               icon={<EyeOutlined />}
               onClick={() => openPickModal(record)}
             >
-              {isPending ? 'Nhặt & xác nhận' : 'Xem chi tiết'}
+              {isPending && canApprove ? 'Nhặt & xác nhận' : 'Xem chi tiết'}
             </Button>
 
-            {isInProgress && (
+            {isInProgress && canApprove && (
               <Button
                 size="small"
                 type="primary"
@@ -382,7 +367,7 @@ export const LabPickingManager = () => {
               </Button>
             )}
 
-            {isPending && (
+            {isPending && canApprove && (
               <Button
                 size="small"
                 danger
@@ -390,7 +375,7 @@ export const LabPickingManager = () => {
                 disabled={submitting}
                 onClick={() => handleCancelRequest(record)}
               >
-                Hủy
+                Từ chối
               </Button>
             )}
           </Space>

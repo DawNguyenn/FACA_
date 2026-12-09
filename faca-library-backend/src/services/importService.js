@@ -1,8 +1,10 @@
 const Excel = require('exceljs');
-const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const JSZip = require('jszip');
 const { sql, poolPromise } = require('../config/db');
+const { toSqlDateOrNull, cleanStrOrNull } = require('../utils/dataFormatters');
 const { extractSheetTitle } = require('./sheetMetaService');
 const {
     detectLabSheetKind,
@@ -55,195 +57,25 @@ const HEADER_ROW = 4;
 const DATA_START_ROW = 5;
 const BATCH_SIZE = 1000;
 
-function normalizeHeader(value) {
-    if (value === null || value === undefined) return '';
-    return String(value).trim().toLowerCase().replace(/\s+/g, ' ');
-}
-
 /**
- * Check if a header row contains a LotCode column
- * This is the key check - sheets without LotCode like NVL sheets should be skipped
- * @param {Object} headerRow - Header row from Excel
- * @returns {boolean} - True if LotCode column is found
+ * Chuẩn hóa ngày tháng từ Excel sang định dạng ISO YYYY-MM-DD.
+ * Fallback về ngày hiện tại nếu ô trống (giữ nguyên hành vi cũ của parseExcelDate).
  */
-function hasLotCodeColumn(headerRow) {
-    const values = headerRow.values || [];
-    for (let i = 1; i < values.length; i++) {
-        const normalized = normalizeHeader(values[i]);
-        if (LOT_CODE_HEADERS.some(header => normalized.includes(header))) {
-            return true;
-        }
+function parseExcelDate(val) {
+    const parsed = toSqlDateOrNull(val);
+    if (parsed) return parsed;
+    if (val === null || val === undefined || String(val).trim() === '') {
+        return new Date().toISOString().split('T')[0];
     }
-    return false;
-}
-
-/**
- * Detect column mapping from header row using COLUMN_VARIANTS
- * Supports case-insensitive and trimmed matching against multiple header name variants
- * @param {Object} headerRow - Header row from Excel
- * @returns {Object} - Column index to field name mapping
- */
-function detectSheetColumnMap(headerRow) {
-    const values = headerRow.values || [];
-    const dynamicMap = {};
-
-    // Build lookup table from COLUMN_VARIANTS for quick matching
-    // Map each variant (lowercase) to its field name
-    const variantLookup = {};
-    for (const [fieldName, variants] of Object.entries(COLUMN_VARIANTS)) {
-        for (const variant of variants) {
-            variantLookup[normalizeHeader(variant)] = fieldName;
-        }
-    }
-
-    // Scan each header cell and try to match
-    for (let i = 1; i < values.length; i++) {
-        const cellValue = values[i];
-        if (cellValue === null || cellValue === undefined) continue;
-
-        const normalized = normalizeHeader(cellValue);
-        
-        // Try exact match first
-        if (variantLookup[normalized]) {
-            dynamicMap[i] = variantLookup[normalized];
-            continue;
-        }
-
-        // Try partial match (header contains a known variant)
-        for (const [fieldName, variants] of Object.entries(COLUMN_VARIANTS)) {
-            for (const variant of variants) {
-                const normVariant = normalizeHeader(variant);
-                if (normalized.includes(normVariant) || normVariant.includes(normalized)) {
-                    dynamicMap[i] = fieldName;
-                    break;
-                }
-            }
-        }
-    }
-
-    // Determine what columns were mapped
-    const mappedColumns = Object.values(dynamicMap);
-    const hasProject = mappedColumns.includes('ProjectName');
-    const hasMaterial = mappedColumns.includes('MaterialName');
-    const hasLot = mappedColumns.includes('LotCode');
-    const hasBuild = mappedColumns.includes('BuildCode');
-
-    // Only accept the dynamic map if it has the essential columns
-    // For inventory import, we critically need: ProjectName, MaterialName, LotCode
-    // BuildCode and VendorName are strongly recommended but not strictly required
-    const hasEssentialColumns = hasProject && hasMaterial && hasLot;
-    const hasEnoughColumns = Object.keys(dynamicMap).length >= 4;
-
-    if (hasEssentialColumns && hasEnoughColumns) {
-        // Log successful dynamic mapping
-        console.log(`✓ Sheet has LotCode column - using dynamic mapping (${Object.keys(dynamicMap).length} columns detected)`);
-        return dynamicMap;
-    }
-
-    // If this sheet doesn't have LotCode, it's likely a NVL/transaction sheet - skip it
-    if (!hasLot) {
-        console.log(`✗ Sheet does NOT have LotCode/Lot ID column - skipping (likely NVL or transaction sheet)`);
-        return null; // Signal to skip this sheet
-    }
-
-    // Fallback to fixed column positions if dynamic mapping didn't capture enough
-    console.log(`⚠ Sheet has LotCode but dynamic mapping incomplete - using fixed fallback mapping`);
-    return { ...FIXED_COLUMN_MAP };
+    return String(val).trim();
 }
 
 function normalizeDate(value) {
-    if (!value) return '';
-    if (value instanceof Date) {
-        const y = value.getFullYear();
-        const m = String(value.getMonth() + 1).padStart(2, '0');
-        const d = String(value.getDate()).padStart(2, '0');
-        return `${y}-${m}-${d}`;
-    }
-    if (typeof value === 'number') {
-        const date = new Date(Date.UTC(1899, 11, 30));
-        date.setUTCDate(date.getUTCDate() + value);
-        const y = date.getUTCFullYear();
-        const m = String(date.getUTCMonth() + 1).padStart(2, '0');
-        const d = String(date.getUTCDate()).padStart(2, '0');
-        return `${y}-${m}-${d}`;
-    }
-    const str = String(value).trim();
-    if (!str) return '';
-    const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
-    if (isoMatch) return isoMatch[0];
-    const slashMatch = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-    if (slashMatch) {
-        const d = slashMatch[1].padStart(2, '0');
-        const m = slashMatch[2].padStart(2, '0');
-        const y = slashMatch[3];
-        return `${y}-${m}-${d}`;
-    }
-    const parsed = new Date(str);
-    if (!isNaN(parsed)) {
-        const y = parsed.getFullYear();
-        const m = String(parsed.getMonth() + 1).padStart(2, '0');
-        const d = String(parsed.getDate()).padStart(2, '0');
-        return `${y}-${m}-${d}`;
-    }
-    return str;
-}
-
-/**
- * Chuẩn hóa ngày tháng từ Excel sang định dạng ISO YYYY-MM-DD
- * Xử lý: Date object, Excel Serial Number, String (DD/MM/YYYY, YYYY-MM-DD)
- * @param {*} val - Giá trị từ ô Excel
- * @returns {string|null} - Chuỗi ngày YYYY-MM-DD hoặc null nếu rỗng
- */
-function parseExcelDate(val) {
-    if (!val) {
-        // Nếu không có ngày, mặc định lấy ngày hiện tại YYYY-MM-DD
-        return new Date().toISOString().split('T')[0];
-    }
-
-    // 1. Trường hợp là đối tượng Date trong JS
-    if (val instanceof Date) {
-        return isNaN(val.getTime()) ? new Date().toISOString().split('T')[0] : val.toISOString().split('T')[0];
-    }
-
-        // 2. Trường hợp là Excel Serial Number (ví dụ: 46238)
-    if (typeof val === 'number') {
-        const utcDays = val - 25569;
-        const date = new Date(utcDays * 86400 * 1000);
-        return isNaN(date.getTime()) ? new Date().toISOString().split('T')[0] : date.toISOString().split('T')[0];
-    }
-
-    // 3. Trường hợp là String
-    if (typeof val === 'string') {
-        const clean = val.trim();
-        if (!clean) {
-            // Nếu chuỗi rỗng, mặc định lấy ngày hiện tại
-            return new Date().toISOString().split('T')[0];
-        }
-
-        // Xử lý định dạng DD/MM/YYYY hoặc DD-MM-YYYY
-        if (clean.includes('/') || clean.includes('-')) {
-            const parts = clean.split(/[\/\-]/);
-            if (parts.length === 3) {
-                // Nếu phần đầu là ngày (1-2 chữ số) và phần cuối là năm (4 chữ số)
-                if (parts[0].length <= 2 && parts[2].length === 4) {
-                    const day = parts[0].padStart(2, '0');
-                    const month = parts[1].padStart(2, '0');
-                    const year = parts[2];
-                    return `${year}-${month}-${day}`;
-                }
-            }
-        }
-        return clean;
-    }
-
-    return String(val);
+    return toSqlDateOrNull(value) ?? (value == null || String(value).trim() === '' ? null : String(value).trim());
 }
 
 function cleanValue(value, maxLength = 255) {
-    if (value === null || value === undefined) return '';
-    let str = String(value).trim();
-    if (maxLength && str.length > maxLength) str = str.substring(0, maxLength);
-    return str;
+    return cleanStrOrNull(value, maxLength);
 }
 
 function isEmptyRow(mapped) {
@@ -305,7 +137,7 @@ async function reorderZipForStreamReading(inputPath) {
         }
     }
 
-    const tmpDir = path.join(require('os').tmpdir(), 'faca-imports');
+    const tmpDir = path.join(os.tmpdir(), 'faca-imports');
     if (!fs.existsSync(tmpDir)) {
         fs.mkdirSync(tmpDir, { recursive: true });
     }
@@ -313,77 +145,6 @@ async function reorderZipForStreamReading(inputPath) {
     const buffer = await newZip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
     fs.writeFileSync(outputPath, buffer);
     return outputPath;
-}
-
-/**
- * Find the column index for a given field name in a column map.
- * Returns undefined if not found (cleanValue handles undefined → null).
- */
-function findKeyByValue(map, fieldName) {
-    if (!map) return undefined;
-    for (const key of Object.keys(map)) {
-        if (map[key] === fieldName) {
-            return Number(key);
-        }
-    }
-    return undefined;
-}
-
-// ---------------------------------------------------------------
-// Helper functions
-// ---------------------------------------------------------------
-
-/**
- * Normalise any date-like value into 'yyyy-MM-dd' for SQL Server.
- * ExcelJS may return a JS Date, a serial number, or a string.
- */
-function normalizeDate(value) {
-    if (value === null || value === undefined || value === '') return null;
-
-    // Native Date object
-    if (value instanceof Date) {
-        if (isNaN(value.getTime())) return null;
-        const y = value.getFullYear();
-        const m = String(value.getMonth() + 1).padStart(2, '0');
-        const d = String(value.getDate()).padStart(2, '0');
-        return `${y}-${m}-${d}`;
-    }
-
-    // Excel serial date (numeric)
-    if (typeof value === 'number') {
-        const date = new Date(EXCEL_EPOCH.getTime() + value * 86400000);
-        if (!isNaN(date.getTime())) {
-            const y = date.getFullYear();
-            const m = String(date.getMonth() + 1).padStart(2, '0');
-            const d = String(date.getDate()).padStart(2, '0');
-            return `${y}-${m}-${d}`;
-        }
-    }
-
-    // Try parsing as a string date
-    const parsed = new Date(value);
-    if (!isNaN(parsed.getTime())) {
-        const y = parsed.getFullYear();
-        const m = String(parsed.getMonth() + 1).padStart(2, '0');
-        const d = String(parsed.getDate()).padStart(2, '0');
-        return `${y}-${m}-${d}`;
-    }
-
-    // Last resort: return the raw string (SP TRY_CAST will flag it as invalid)
-    return String(value).trim();
-}
-
-/**
- * Trim + stringify a cell value; null for empty strings.
- */
-function cleanValue(value, maxLength) {
-    if (value === null || value === undefined) return null;
-    let str = String(value).trim();
-    if (str === '') return null;
-    if (maxLength && str.length > maxLength) {
-        str = str.substring(0, maxLength);
-    }
-    return str;
 }
 
 /**
@@ -735,7 +496,6 @@ async function processExcelStream(filePath, importId, userId) {
                     sheetStats[sheetName].status = 'COMPLETED';
                 }
             }
-            console.log(`[importService] Sheet "${sheetName}" finished. Rows processed: ${sheetRowCount}`);
             if (sheetTitle) capturedTitles[sheetName] = sheetTitle;
         });
 
@@ -775,10 +535,6 @@ async function processExcelStream(filePath, importId, userId) {
         batch = [];
     }
 
-    // Log sheet statistics
-    console.log(`[importService] Sheet statistics:`, JSON.stringify(sheetStats, null, 2));
-    console.log(`[importService] Total rows staged: ${totalRows}`);
-
     // ----------------------------------------------------------------
     // 2. Call the stored procedure: validate → FK map → INSERT
     //    → update history → clean up staging (khi có dòng staging).
@@ -815,7 +571,6 @@ async function processExcelStream(filePath, importId, userId) {
                     .input('ImportID', sql.Int, importId)
                     .input('SheetTitle', sql.NVarChar(255), primarySheetTitle)
                     .query(`UPDATE dbo.FileImportHistory SET SheetTitle = @SheetTitle WHERE ImportID = @ImportID;`);
-                console.log(`[importService] Sheet title: "${primarySheetTitle}"`);
             } else {
                 console.warn('[importService] Cột FileImportHistory.SheetTitle chưa tồn tại (chạy sql/add_sheet_title_columns.sql).');
             }

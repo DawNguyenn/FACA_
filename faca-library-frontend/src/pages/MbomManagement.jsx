@@ -262,14 +262,68 @@ export const MbomManagement = () => {
   }, []);
 
   useEffect(() => {
-    loadConfigs();
-  }, [loadConfigs]);
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetchMbomConfigs();
+        if (!active) return;
+        if (res.data?.success) {
+          const list = Array.isArray(res.data.data) ? res.data.data : [];
+          setConfigs(list);
+          if (list.length > 0) {
+            setSelectedConfig((prev) => {
+              if (!prev) return list[0];
+              return list.find((c) => c.MbomId === prev.MbomId) || list[0];
+            });
+          } else {
+            setSelectedConfig(null);
+            setItems([]);
+            setProcesses([]);
+          }
+        } else {
+          message.error(res.data?.message || 'Không tải được danh sách cấu hình MBOM');
+        }
+      } catch (err) {
+        if (active) {
+          message.error(`Lỗi tải cấu hình MBOM: ${err.response?.data?.message || err.message}`);
+        }
+      }
+    })();
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
-    if (selectedConfig?.MbomId) {
-      loadConfigDetails(selectedConfig.MbomId);
-    }
-  }, [selectedConfig?.MbomId, loadConfigDetails]);
+    const mbomId = selectedConfig?.MbomId;
+    if (!mbomId) return undefined;
+    let active = true;
+    (async () => {
+      try {
+        const [itemsRes, procsRes] = await Promise.allSettled([
+          fetchMbomItems({ mbomId }),
+          typeof fetchMbomProcesses === 'function'
+            ? fetchMbomProcesses(mbomId)
+            : Promise.resolve({ data: { success: true, data: [] } }),
+        ]);
+        if (!active) return;
+        if (itemsRes.status === 'fulfilled' && itemsRes.value.data?.success) {
+          setItems(itemsRes.value.data.data || []);
+          if (itemsRes.value.data.warning) {
+            message.warning(itemsRes.value.data.warning);
+          }
+        } else {
+          setItems([]);
+        }
+        if (procsRes.status === 'fulfilled' && procsRes.value.data?.success) {
+          setProcesses(procsRes.value.data.data || []);
+        } else {
+          setProcesses([]);
+        }
+      } catch (err) {
+        if (active) message.error(`Lỗi tải chi tiết MBOM: ${err.message}`);
+      }
+    })();
+    return () => { active = false; };
+  }, [selectedConfig?.MbomId]);
 
   const filteredConfigs = useMemo(() => {
     const kw = search.trim().toLowerCase();

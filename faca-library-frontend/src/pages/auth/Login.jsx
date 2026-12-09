@@ -2,10 +2,10 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { ShieldCheck, AlertCircle, Cpu, Mail, CheckCircle2, FileText, Database, AlertTriangle } from 'lucide-react';
-import axios from 'axios';
+import { login as loginRequest } from '../../services/authService';
 import LanguageSwitcher from '../../components/common/LanguageSwitcher';
 import PasswordInput from '../../components/common/PasswordInput';
-import { useToast } from '../../components/common/ToastProvider';
+import { useToast } from '../../hooks/useToast';
 import i18n from '../../i18n';
 import '../../styles/Auth.css';
 
@@ -20,8 +20,6 @@ const Login = () => {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
     const [showMsModal, setShowMsModal] = useState(false);
-
-    const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
     const handleMicrosoftLogin = (e) => {
         // Ngăn chặn hành vi mặc định & không gọi API MSAL/Azure AD
@@ -53,7 +51,7 @@ const Login = () => {
         setLoading(true);
 
         try {
-            const res = await axios.post(`${API_URL}/auth/login`, {
+            const res = await loginRequest({
                 email,
                 password,
                 // Gửi kèm ngôn ngữ đang chọn để backend đồng bộ cột language của user

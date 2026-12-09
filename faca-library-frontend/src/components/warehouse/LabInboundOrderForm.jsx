@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { Input, Select, Form, AutoComplete, message } from 'antd';
 import {
   PlusCircleOutlined,
@@ -7,8 +7,11 @@ import {
   LoadingOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import axios from 'axios';
-import { fetchLabModelConfigOptions } from '../../services/labService';
+import { createLabInboundOrder } from '../../services/labService';
+import useLabModelConfigOptions from '../../hooks/useLabModelConfigOptions';
+import { getDefaultUserName } from '../../utils/userHelpers';
+import { filterOptionByText } from '../../utils/filterHelpers';
+import { getCurrentTimeHHmm, getTodayDateStr, toDateOrNull } from '../../utils/vnDateTime';
 import '../../styles/WarehouseForms.css';
 
 const FormItem = Form.Item;
@@ -31,13 +34,6 @@ const ANALYSIS_STATUS_OPTIONS = [
   { value: 'HOLD', label: 'Hold (Tạm giữ)' },
 ];
 
-const getCurrentTimeHHmm = () => {
-  const now = new Date();
-  const hh = String(now.getHours()).padStart(2, '0');
-  const mm = String(now.getMinutes()).padStart(2, '0');
-  return `${hh}:${mm}`;
-};
-
 const createEmptySampleRow = (defaultTimeHour = '') => ({
   id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
   Barcode: '',
@@ -56,82 +52,27 @@ const createEmptySampleRow = (defaultTimeHour = '') => ({
   Note: '',
 });
 
-const toDateOrNull = (val) => {
-  if (!val) return null;
-  if (typeof val.format === 'function') return val.format('YYYY-MM-DD');
-  const s = String(val).trim();
-  return s ? s.slice(0, 10) : null;
-};
-
 const normalizeReturnTime = (val) => {
   if (val === null || val === undefined) return null;
   const s = String(val).trim();
   return s || null;
 };
 
-const filterOptionByText = (input, option) =>
-  String(option?.value ?? option?.label ?? '')
-    .toLowerCase()
-    .includes(String(input || '').trim().toLowerCase());
-
 export const LabInboundReturnForm = ({ onSaved }) => {
   const [form] = Form.useForm();
   const [samples, setSamples] = useState(() => [createEmptySampleRow()]);
   const [loading, setLoading] = useState(false);
-  const [models, setModels] = useState([]);
-  const [configs, setConfigs] = useState([]);
+  const { models, configs } = useLabModelConfigOptions();
   const navigate = useNavigate();
 
   const watchedEntryType = Form.useWatch('entryType', form);
 
-  const getAuthHeaders = useCallback(() => {
-    const token = localStorage.getItem('token');
-    return token ? { Authorization: `Bearer ${token}` } : {};
-  }, []);
-
   useEffect(() => {
-    const controller = new AbortController();
-    let cancelled = false;
-
-    fetchLabModelConfigOptions()
-      .then((res) => {
-        if (cancelled) return;
-        const data = res && res.success ? res : {};
-        setModels(Array.isArray(data.models) ? data.models : []);
-        setConfigs(Array.isArray(data.configs) ? data.configs : []);
-      })
-      .catch((err) => {
-        if (cancelled || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
-          return;
-        }
-        console.warn('Không tải được danh sách Model/Config Lab:', err.message);
-      });
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, []);
-
-  useEffect(() => {
-    const todayStr = new Date().toISOString().slice(0, 10);
-    let defaultReceiver = '';
-    try {
-      const userStr = localStorage.getItem('user');
-      if (userStr) {
-        const parsed = JSON.parse(userStr);
-        defaultReceiver =
-          parsed?.full_name || parsed?.fullName || parsed?.username || '';
-      }
-    } catch {
-      // intentionally empty
-    }
-
     form.setFieldsValue({
       entryType: 'LAB_INBOUND',
       DRI_FA: '',
-      Receiver: defaultReceiver,
-      Received_Date: todayStr,
+      Receiver: getDefaultUserName(),
+      Received_Date: getTodayDateStr(),
       Note: '',
     });
   }, [form]);
@@ -214,20 +155,16 @@ export const LabInboundReturnForm = ({ onSaved }) => {
       });
 
       setLoading(true);
-      await axios.post(
-        '/api/warehouse/inbound',
-        {
-          OrderKind: entryType,
-          updateInventoryLots: false,
-          DRI_FA: driFa,
-          Receiver: receiver,
-          Received_Date: eventDate,
-          Remark: headerNote,
-          Lines: items,
-          Items: items,
-        },
-        { headers: getAuthHeaders() }
-      );
+      await createLabInboundOrder({
+        OrderKind: entryType,
+        updateInventoryLots: false,
+        DRI_FA: driFa,
+        Receiver: receiver,
+        Received_Date: eventDate,
+        Remark: headerNote,
+        Lines: items,
+        Items: items,
+      });
 
       window.dispatchEvent(new Event('lab:updated'));
       message.success('Đã lưu dữ liệu mẫu Lab và đồng bộ lên Lab-View');

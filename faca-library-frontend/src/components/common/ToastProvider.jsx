@@ -1,13 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, XCircle, Info, X } from 'lucide-react';
-
-const ToastContext = createContext(null);
-
-export function useToast() {
-    const ctx = useContext(ToastContext);
-    if (!ctx) throw new Error('useToast phải được dùng bên trong <ToastProvider>.');
-    return ctx;
-}
+import { ToastContext } from '../../hooks/useToast';
 
 const TOAST_STYLES = {
     success: {
@@ -53,12 +46,12 @@ export default function ToastProvider({ children }) {
         return id;
     }, [dismiss]);
 
-    const api = {
+    const api = useMemo(() => ({
         success: (msg, opts) => push('success', msg, opts),
         error: (msg, opts) => push('error', msg, opts),
         info: (msg, opts) => push('info', msg, opts),
         dismiss,
-    };
+    }), [push, dismiss]);
 
     // Lắng nghe sự kiện `app:toast` để các tầng NGOÀI React (Axios interceptor,
     // service, apiClient) cũng bắn được toast — vd 401 "Phiên đăng nhập đã hết hạn".

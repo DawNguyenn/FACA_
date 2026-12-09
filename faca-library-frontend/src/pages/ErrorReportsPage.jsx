@@ -1,14 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import axios from 'axios';
 import {
     Zap, Eye, Wrench, Layers, Loader, RefreshCw, ExternalLink, Presentation, MonitorPlay, Search
 } from 'lucide-react';
-import { useToast } from '../components/common/ToastProvider';
+import { fetchErrorReports, syncErrorReports } from '../services/reportService';
+import { useToast } from '../hooks/useToast';
 import '../styles/Pages.css';
-
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
 // Danh mục lỗi — tương ứng category_code trong dbo.PresentationReports (do scannerService phân loại).
 // Tên danh mục là tiếng Anh (Electrical / Optical / Mechanical) và trùng với giá trị query ?category=
@@ -56,15 +54,13 @@ const ErrorReportsPage = () => {
         const loadReports = async () => {
             setLoading(true);
             try {
-                const token = localStorage.getItem('token');
-                const res = await axios.get(`${API_URL}/reports`, {
-                    params: { category, search: search || undefined },
-                    headers: { Authorization: `Bearer ${token}` },
-                    signal: controller.signal,
-                });
+                const res = await fetchErrorReports(
+                    { category, search: search || undefined },
+                    { signal: controller.signal },
+                );
                 setReports(res.data?.data || []);
             } catch (err) {
-                if (axios.isCancel(err)) return;
+                if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') return;
                 console.error('Không thể tải danh sách báo cáo PowerPoint:', err);
                 setReports([]);
                 toast.error(t('pages.loadFailReports'));
@@ -105,10 +101,7 @@ const ErrorReportsPage = () => {
     const handleSync = async () => {
         setSyncing(true);
         try {
-            const token = localStorage.getItem('token');
-            const res = await axios.post(`${API_URL}/reports/sync`, {}, {
-                headers: { Authorization: `Bearer ${token}` },
-            });
+            const res = await syncErrorReports();
             const summary = res.data?.data || {};
             const total = summary.totalFiles ?? 0;
             const warnings = summary.warnings || [];

@@ -24,7 +24,7 @@ function savePersistedCache(cache) {
         }
         localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(cache));
     } catch {
-  
+        // Ignore storage quota or private-mode errors
     }
 }
 

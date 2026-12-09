@@ -1,4 +1,4 @@
-﻿import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Table,
   Button,
@@ -22,80 +22,19 @@ import {
   ReloadOutlined,
   HistoryOutlined,
 } from '@ant-design/icons';
-import axios from 'axios';
+import {
+  fetchNpiRequests,
+  fetchNpiRequestDetail,
+  confirmNpiRequestPm,
+} from '../services/npiRequestService';
 import { getUserRoleId, ROLE_ID } from '../services/authUtils';
+import { getCurrentUser, stripEmailPrefix } from '../utils/userHelpers';
 import { formatVnDate, formatVnDateTime } from '../utils/vnDateTime';
+import { NPI_LINE_COLUMNS as LINE_COLUMNS, NPI_PM_STATUS_BADGE as STATUS_BADGE } from '../components/npi/npiConfig';
 
 const { Text } = Typography;
 
-const API_BASE = '/api/npi-requests';
-
-const stripEmailPrefix = (val) => {
-  if (!val) return '';
-  return String(val)
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '')
-    .replace(/^[-–—|:/,\s]+/, '')
-    .trim();
-};
-
-const getAuthHeaders = () => {
-  const token = localStorage.getItem('token');
-  return token ? { Authorization: `Bearer ${token}` } : {};
-};
-
-const getCurrentUser = () => {
-  try {
-    const raw = localStorage.getItem('user');
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-};
-
 const isAdminUser = (user) => getUserRoleId(user) === ROLE_ID.ADMIN;
-
-const STATUS_BADGE = {
-  PENDING_PM: { text: 'Chờ PM duyệt', badgeStatus: 'processing' },
-  PENDING_WAREHOUSE: { text: 'PM đã đồng ý · Chờ kho', badgeStatus: 'processing' },
-  COMPLETED: { text: 'PM đã đồng ý · Hoàn tất', badgeStatus: 'success' },
-  REJECTED: { text: 'PM đã từ chối', badgeStatus: 'error' },
-};
-
-const LINE_COLUMNS = [
-  { title: 'STT', dataIndex: 'STT', key: 'STT', width: 55 },
-  {
-    title: 'Model-Config',
-    dataIndex: 'ModelConfigName',
-    key: 'ModelConfigName',
-    width: 140,
-    render: (v) => v || '-',
-  },
-  {
-    title: 'Vật tư / Mô tả',
-    dataIndex: 'MaterialDescription',
-    key: 'MaterialDescription',
-    width: 210,
-    render: (v, r) => v || r.MaterialID || '-',
-  },
-  {
-    title: 'LG PartNo',
-    dataIndex: 'LG_PartNo',
-    key: 'LG_PartNo',
-    width: 120,
-    render: (v) => v || '-',
-  },
-  { title: 'Config', dataIndex: 'Config', key: 'Config', width: 100, render: (v) => v || '-' },
-  { title: 'Mã Lô (LotID)', dataIndex: 'LotID', key: 'LotID', width: 120, render: (v) => v || '-' },
-  { title: 'Số lượng', dataIndex: 'Quantity', key: 'Quantity', width: 95 },
-  { title: 'Đơn vị', dataIndex: 'Unit', key: 'Unit', width: 75 },
-  {
-    title: 'Kết quả IQC',
-    dataIndex: 'IQC_Result',
-    key: 'IQC_Result',
-    width: 105,
-    render: (v) => v || '-',
-  },
-];
 
 export const NpiPmConfirmPage = () => {
   const currentUser = getCurrentUser();
@@ -125,14 +64,12 @@ export const NpiPmConfirmPage = () => {
   const [rejectSignature, setRejectSignature] = useState('');
 
   const fetchPendingRequests = useCallback(async () => {
-    const res = await axios.get(`${API_BASE}?queue=pm_pending`, {
-      headers: getAuthHeaders(),
-    });
+    const res = await fetchNpiRequests({ queue: 'pm_pending' });
     setRequests(Array.isArray(res.data?.data) ? res.data.data : []);
   }, []);
 
   const fetchHistoryRequests = useCallback(async () => {
-    const res = await axios.get(API_BASE, { headers: getAuthHeaders() });
+    const res = await fetchNpiRequests();
     const all = Array.isArray(res.data?.data) ? res.data.data : [];
     const processed = all.filter((r) =>
       ['PENDING_WAREHOUSE', 'COMPLETED', 'REJECTED'].includes(r.Status)
@@ -152,8 +89,25 @@ export const NpiPmConfirmPage = () => {
   }, [fetchPendingRequests, fetchHistoryRequests]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    let active = true;
+    (async () => {
+      try {
+        const [pendingRes, allRes] = await Promise.all([
+          fetchNpiRequests({ queue: 'pm_pending' }),
+          fetchNpiRequests(),
+        ]);
+        if (!active) return;
+        setRequests(Array.isArray(pendingRes.data?.data) ? pendingRes.data.data : []);
+        const all = Array.isArray(allRes.data?.data) ? allRes.data.data : [];
+        setHistoryList(all.filter((r) => ['PENDING_WAREHOUSE', 'COMPLETED', 'REJECTED'].includes(r.Status)));
+      } catch (err) {
+        if (active) {
+          message.error(`Không tải được dữ liệu phiếu NPI: ${err.response?.data?.message || err.message}`);
+        }
+      }
+    })();
+    return () => { active = false; };
+  }, []);
 
   const filteredHistory = useMemo(() => {
     if (historyFilter === 'APPROVED') {
@@ -173,9 +127,7 @@ export const NpiPmConfirmPage = () => {
     setReviewModal(true);
     setReviewLoading(true);
     try {
-      const res = await axios.get(`${API_BASE}/${record.RequestID}`, {
-        headers: getAuthHeaders(),
-      });
+      const res = await fetchNpiRequestDetail(record.RequestID);
       const detail = res.data?.data || {};
       setSelectedRequest((prev) => ({ ...prev, ...detail }));
       setReviewLines(Array.isArray(detail.lines) ? detail.lines : []);
@@ -196,11 +148,10 @@ export const NpiPmConfirmPage = () => {
 
     setSubmitting(true);
     try {
-      await axios.patch(
-        `${API_BASE}/${selectedRequest.RequestID}/pm-confirm`,
-        { action: 'APPROVE', pmSignature: cleanSig },
-        { headers: getAuthHeaders() }
-      );
+      await confirmNpiRequestPm(selectedRequest.RequestID, {
+        action: 'APPROVE',
+        pmSignature: cleanSig,
+      });
       message.success('Đã duyệt phiếu và ký xác nhận. Phiếu chuyển sang Kho xuất kho.');
       setReviewModal(false);
       setSelectedRequest(null);
@@ -228,15 +179,11 @@ export const NpiPmConfirmPage = () => {
     const cleanSig = stripEmailPrefix(rejectSignature);
     setSubmitting(true);
     try {
-      await axios.patch(
-        `${API_BASE}/${rejectId}/pm-confirm`,
-        {
-          action: 'REJECT',
-          rejectReason: rejectReason.trim(),
-          pmSignature: cleanSig || null,
-        },
-        { headers: getAuthHeaders() }
-      );
+      await confirmNpiRequestPm(rejectId, {
+        action: 'REJECT',
+        rejectReason: rejectReason.trim(),
+        pmSignature: cleanSig || null,
+      });
       message.success('Đã từ chối phiếu và lưu lý do.');
       setRejectModal(false);
       setReviewModal(false);

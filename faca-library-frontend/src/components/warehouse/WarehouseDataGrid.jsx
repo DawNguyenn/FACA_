@@ -2,84 +2,25 @@ import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, us
 import { DataGrid, SelectColumn } from 'react-data-grid';
 import 'react-data-grid/lib/styles.css';
 import { Loader2, Plus, Trash2, Columns3, Save, RotateCcw, AlertTriangle, Keyboard, X, Search, Filter } from 'lucide-react';
-import axios from 'axios';
-import { useToast } from '../common/ToastProvider';
+import { useToast } from '../../hooks/useToast';
 import { useQueryClient } from '@tanstack/react-query';
 import ColumnSortHeader from './ColumnSortHeader';
+import GridTextEditor from './GridTextEditor';
+import GridAddColumnModal from './GridAddColumnModal';
+import GridConfirmSaveModal from './GridConfirmSaveModal';
 import { isDateColumn, isNumericLikeColumn, naturalCollator, parseSortableNumber } from './warehouseConfig';
-
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+import {
+    fetchWarehouseGridRows,
+    deleteWarehouseColumn,
+    bulkSaveWarehouseRows,
+} from '../../services/warehouseService';
 
 // Giới hạn số dòng nạp vào grid 1 lần (khớp GRID_MAX_ROWS của backend stagingDataController
 // và MAX_ROWS của bulk-save). React State giữ toàn bộ record In-Memory, DOM chỉ render
 // ~30 dòng viewport nhờ virtualization của react-data-grid.
 const GRID_MAX_ROWS = 20000;
 
-// Kiểu dữ liệu cho cột mới ('' = để backend tự quyết định NVARCHAR(255))
-const DATA_TYPES = [
-    '',
-    'NVARCHAR(50)',
-    'NVARCHAR(100)',
-    'NVARCHAR(255)',
-    'NVARCHAR(500)',
-    'NVARCHAR(1000)',
-    'NVARCHAR(MAX)',
-    'INT',
-    'BIGINT',
-    'FLOAT',
-    'DECIMAL(18,2)',
-    'DATE',
-    'DATETIME',
-    'BIT',
-];
-
 const COL_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/**
- * GridTextEditor — ô nhập cho Data Grid theo pattern UNCONTROLLED (state cục bộ):
- * - Người dùng gõ -> giá trị nằm trong `useState` của editor, ô hiển thị cập nhật tức thì
- *   KHÔNG cần grid re-render (mỗi keystroke không phải render lại bảng 10.000 dòng).
- * - Vẫn bắn `onRowChange` mỗi keystroke để đồng bộ vào activePosition.row của react-data-grid,
- *   nhờ đó MỌI đường commit (Enter / blur / click ra ngoài) đều lưu đúng ký tự cuối cùng.
- * - Commit on blur/Enter; Escape để react-data-grid tự xử lý (đóng editor, bỏ thay đổi).
- * - Dirty-tracking theo Cell Delta ({__rid, cột, giá trị mới}) vẫn nằm ở tầng cha
- *   (originalRowsRef + computeDeltas) — editor này không tự ý đánh dấu dirty.
- */
-function GridTextEditor({ row, column, onRowChange, onClose }) {
-    const [value, setValue] = useState(() => String(row[column.key] ?? ''));
-
-    const handleChange = (e) => {
-        const next = e.target.value;
-        setValue(next);
-        // Đồng bộ activePosition.row của RDG (không commit rows state — chỉ update bản nháp)
-        onRowChange({ ...row, [column.key]: next });
-    };
-
-    // Blur = commit không focus lại ô (tránh cướp focus khi user đang click sang ô khác)
-    const handleBlur = () => onClose(true, false);
-
-    const handleKeyDown = (e) => {
-        // Chặn bubble lên EditCell (RDG sẽ gọi onClose(true) với row cũ -> mất ký tự cuối)
-        if (e.key === 'Enter') {
-            e.preventDefault();
-            e.stopPropagation();
-            onClose(true, false);
-        }
-        // Escape: để RDG xử lý (onClose() không commit)
-    };
-
-    return (
-        <input
-            autoFocus
-            type="text"
-            value={value}
-            onChange={handleChange}
-            onBlur={handleBlur}
-            onKeyDown={handleKeyDown}
-            style={{ width: '100%', height: '100%', padding: '0 8px', border: '2px solid #217346', fontSize: 13, outline: 'none' }}
-        />
-    );
-}
 
 /**
  * Chuẩn hoá giá trị từ API về chuỗi hiển thị trong ô.
@@ -96,12 +37,6 @@ const toCellString = (value, dataType) => {
         return `${d} ${raw.slice(11, 16)}`;
     }
     return raw;
-};
-
-const getToken = () => localStorage.getItem('token');
-const authHeaders = () => {
-    const token = getToken();
-    return token ? { Authorization: `Bearer ${token}` } : {};
 };
 
 /**
@@ -157,68 +92,65 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
 
     // Giữ tham chiếu mới nhất của props/hàm ngoài để không trigger load lại dữ liệu
     const toastRef = useRef(toast);
-    toastRef.current = toast;
     const labelForRef = useRef(labelFor);
-    labelForRef.current = labelFor;
     const onStatsChangeRef = useRef(onStatsChange);
     // Đồng bộ callback mới nhất vào ref trong EFFECT (không ghi ref khi đang render).
-    // Nhờ đó effect báo stats không re-run chỉ vì tham số fn đổi identity -> tránh lặp vô hạn với cha.
-    useEffect(() => { onStatsChangeRef.current = onStatsChange; });
+    useEffect(() => {
+        toastRef.current = toast;
+        labelForRef.current = labelFor;
+        onStatsChangeRef.current = onStatsChange;
+    });
 
     const nextRid = () => `r${ridRef.current++}`;
+
+    const applyLoadedData = useCallback((data) => {
+        if (!data || !data.success) {
+            throw new Error(data?.message || 'Không tải được dữ liệu.');
+        }
+
+        const customCols = data.customColumns || [];
+        const cols = (data.columns || [])
+            .filter((c) => String(c).toLowerCase() !== 'stagingid')
+            .map((name) => {
+                const custom = customCols.find((c) => String(c.ColumnName).toLowerCase() === String(name).toLowerCase());
+                return {
+                    name,
+                    label: (custom && custom.Label) || (labelForRef.current ? labelForRef.current(name) : name),
+                    dataType: (custom && custom.DataType) || '',
+                    isCustom: !!custom,
+                };
+            });
+
+        const total = (data.pagination && data.pagination.totalRows) || 0;
+        if (total > GRID_MAX_ROWS) {
+            toastRef.current.info(`Sheet có ${total} dòng, chỉ nạp ${GRID_MAX_ROWS} dòng đầu vào bảng nhập liệu. Phần còn lại xem ở bảng phía dưới.`, { duration: 8000 });
+        }
+
+        setColumns(cols);
+        setSort({ by: '', dir: 'asc' });
+        setFilters({});
+        const loadedRows = (data.data || []).map((r) => {
+            const row = {
+                __rid: r.StagingID != null ? `sid-${r.StagingID}` : nextRid(),
+                _stagingId: r.StagingID != null ? r.StagingID : undefined,
+            };
+            cols.forEach((c) => { row[c.name] = toCellString(r[c.name], c.dataType); });
+            return row;
+        });
+        setRows(loadedRows);
+        originalRowsRef.current = new Map(loadedRows.map((r) => [r.__rid, { ...r }]));
+        setDeletedRowIds(new Set());
+        setSelectedRows(new Set());
+        setDirty(false);
+    }, []);
 
     // ===== Nạp toàn bộ dữ liệu sheet vào grid =====
     const loadData = useCallback(async () => {
         setLoading(true);
         setError(null);
         try {
-            const res = await axios.get(
-                `${API_BASE}/warehouse/${source}?page=1&limit=${GRID_MAX_ROWS}&all=1`,
-                { headers: authHeaders() }
-            );
-            const data = res.data || {};
-            if (!data.success) {
-                throw new Error(data.message || 'Không tải được dữ liệu.');
-            }
-
-            const customCols = data.customColumns || [];
-            const cols = (data.columns || [])
-                // StagingID là khoá tự tăng, người dùng không nhập -> ẩn khỏi grid
-                .filter((c) => String(c).toLowerCase() !== 'stagingid')
-                .map((name) => {
-                    const custom = customCols.find((c) => String(c.ColumnName).toLowerCase() === String(name).toLowerCase());
-                    return {
-                        name,
-                        label: (custom && custom.Label) || (labelForRef.current ? labelForRef.current(name) : name),
-                        dataType: (custom && custom.DataType) || '',
-                        isCustom: !!custom,
-                    };
-                });
-
-            const total = (data.pagination && data.pagination.totalRows) || 0;
-            if (total > GRID_MAX_ROWS) {
-                toastRef.current.info(`Sheet có ${total} dòng, chỉ nạp ${GRID_MAX_ROWS} dòng đầu vào bảng nhập liệu. Phần còn lại xem ở bảng phía dưới.`, { duration: 8000 });
-            }
-
-            setColumns(cols);
-            // Tải lại dữ liệu (sync / lưu) → bỏ sort cũ để tránh sort theo cột vừa bị xoá
-            setSort({ by: '', dir: 'asc' });
-            // ... và bỏ luôn bộ lọc (cột lọc có thể đã bị xoá / dữ liệu đã đổi)
-            setFilters({});
-            const loadedRows = (data.data || []).map((r) => {
-                const row = {
-                    __rid: r.StagingID != null ? `sid-${r.StagingID}` : nextRid(),
-                    _stagingId: r.StagingID != null ? r.StagingID : undefined,
-                };
-                cols.forEach((c) => { row[c.name] = toCellString(r[c.name], c.dataType); });
-                return row;
-            });
-            setRows(loadedRows);
-            // Snapshot gốc để tính delta (so sánh giá trị thay đổi)
-            originalRowsRef.current = new Map(loadedRows.map((r) => [r.__rid, { ...r }]));
-            setDeletedRowIds(new Set());
-            setSelectedRows(new Set());
-            setDirty(false);
+            const data = await fetchWarehouseGridRows(source, { limit: GRID_MAX_ROWS });
+            applyLoadedData(data);
         } catch (err) {
             setError(err.response?.data?.message || err.message || 'Không thể kết nối tới backend.');
             setColumns([]);
@@ -228,9 +160,26 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
         } finally {
             setLoading(false);
         }
-    }, [source]);
+    }, [source, applyLoadedData]);
 
-    useEffect(() => { loadData(); }, [loadData]);
+    useEffect(() => {
+        let active = true;
+        (async () => {
+            try {
+                const data = await fetchWarehouseGridRows(source, { limit: GRID_MAX_ROWS });
+                if (active) applyLoadedData(data);
+            } catch (err) {
+                if (active) {
+                    setError(err.response?.data?.message || err.message || 'Không thể kết nối tới backend.');
+                    setColumns([]);
+                    setRows([]);
+                    setDeletedRowIds(new Set());
+                    originalRowsRef.current = new Map();
+                }
+            }
+        })();
+        return () => { active = false; };
+    }, [source, applyLoadedData]);
 
     // ===== Lắng nghe sự kiện đồng bộ kho từ NPI Warehouse Confirm (cross-tab / cross-component) =====
     const loadDataRef = useRef(loadData);
@@ -613,7 +562,7 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
             return;
         }
         try {
-            await axios.delete(`${API_BASE}/warehouse/${source}/columns/${encodeURIComponent(col.name)}`, { headers: authHeaders() });
+            await deleteWarehouseColumn(source, col.name);
             toast.success(`Đã xoá cột "${col.name}" khỏi bảng SQL.`);
         } catch (err) {
             toast.error(err.response?.data?.message || err.message || `Không xoá được cột "${col.name}" khỏi SQL.`);
@@ -695,8 +644,7 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
                 };
             }
 
-            const res = await axios.post(`${API_BASE}/warehouse/${source}/bulk-save`, payload, { headers: authHeaders() });
-            const data = res.data || {};
+            const data = (await bulkSaveWarehouseRows(source, payload)) || {};
             if (data.success) {
                 toast.success(data.message || 'Đã lưu dữ liệu.');
                 if (data.newColumnsAdded && data.newColumnsAdded.length) {
@@ -897,112 +845,24 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
                 Lọc &amp; Sắp xếp chỉ đổi thứ tự hiển thị; cột mới và dữ liệu chỉ được ghi vào SQL Server khi bạn bấm <b>Lưu dữ liệu</b>.
             </p>
 
-            {/* Modal thêm cột mới */}
-            {showAddColumn && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" onClick={() => setShowAddColumn(false)}>
-                    <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
-                        <div className="mb-2 flex items-center gap-2">
-                            <Columns3 className="h-5 w-5 text-emerald-600" />
-                            <h3 className="text-base font-bold text-slate-800">Thêm cột mới</h3>
-                        </div>
-                        <p className="mb-4 text-xs text-slate-500">
-                            Cột sẽ hiện ngay trên bảng nhập liệu. Khi bấm <b>Lưu dữ liệu</b>, backend tự
-                            <code className="mx-1 rounded bg-slate-100 px-1">ALTER TABLE</code>
-                            thêm cột vào <code className="rounded bg-slate-100 px-1">{sourceInfo?.table || 'bảng staging'}</code>.
-                        </p>
-                        <div className="space-y-3">
-                            <div>
-                                <label className="mb-1 block text-xs font-semibold text-slate-600">Tên cột trong SQL *</label>
-                                <input
-                                    type="text"
-                                    value={newColumn.name}
-                                    onChange={(e) => setNewColumn((c) => ({ ...c, name: e.target.value.replace(/[^A-Za-z0-9_]/g, '') }))}
-                                    onKeyDown={(e) => { if (e.key === 'Enter') addColumn(); }}
-                                    placeholder="VD: Ghi_Chu_QC"
-                                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-100"
-                                />
-                            </div>
-                            <div>
-                                <label className="mb-1 block text-xs font-semibold text-slate-600">Tiêu đề hiển thị (tùy chọn)</label>
-                                <input
-                                    type="text"
-                                    value={newColumn.label}
-                                    onChange={(e) => setNewColumn((c) => ({ ...c, label: e.target.value }))}
-                                    onKeyDown={(e) => { if (e.key === 'Enter') addColumn(); }}
-                                    placeholder="VD: Ghi chú QC"
-                                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-100"
-                                />
-                            </div>
-                            <div>
-                                <label className="mb-1 block text-xs font-semibold text-slate-600">Kiểu dữ liệu trong SQL</label>
-                                <select
-                                    value={newColumn.dataType}
-                                    onChange={(e) => setNewColumn((c) => ({ ...c, dataType: e.target.value }))}
-                                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-100"
-                                >
-                                    {DATA_TYPES.map((t) => (
-                                        <option key={t || 'default'} value={t}>{t || 'Mặc định (NVARCHAR(255))'}</option>
-                                    ))}
-                                </select>
-                            </div>
-                        </div>
-                        <div className="mt-5 flex justify-end gap-2">
-                            <button
-                                type="button"
-                                onClick={() => setShowAddColumn(false)}
-                                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-50"
-                            >
-                                Hủy
-                            </button>
-                            <button
-                                type="button"
-                                onClick={addColumn}
-                                className="rounded-lg bg-[#217346] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#1a5c38]"
-                            >
-                                Thêm cột
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            )}
+            <GridAddColumnModal
+                open={showAddColumn}
+                sourceInfo={sourceInfo}
+                newColumn={newColumn}
+                onChange={setNewColumn}
+                onClose={() => setShowAddColumn(false)}
+                onSubmit={addColumn}
+            />
 
-            {/* Modal xác nhận ghi đè toàn bộ dữ liệu (mode = replace) */}
-            {confirmSave && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" onClick={() => !saving && setConfirmSave(false)}>
-                    <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
-                        <div className="mb-3 flex items-center gap-2">
-                            <AlertTriangle className="h-5 w-5 text-amber-500" />
-                            <h3 className="text-base font-bold text-slate-800">Ghi đè toàn bộ dữ liệu sheet?</h3>
-                        </div>
-                        <p className="text-sm text-slate-600">
-                            Chế độ <b>Thay thế toàn bộ</b> sẽ xoá hết dữ liệu hiện có trong{' '}
-                            <code className="rounded bg-slate-100 px-1">{sourceInfo?.table || 'bảng staging'}</code>{' '}
-                            rồi ghi lại <b>{rows.length}</b> dòng đang có trên bảng nhập liệu
-                            {pendingNewCols.length > 0 ? <> (kèm tạo {pendingNewCols.length} cột mới trong SQL: <code className="rounded bg-slate-100 px-1">{pendingNewCols.join(', ')}</code>)</> : null}.
-                        </p>
-                        <p className="mt-2 text-xs text-slate-500">Muốn giữ dữ liệu cũ? Chọn “Cập nhật thay đổi” hoặc “Chỉ thêm mới” trong ô chế độ.</p>
-                        <div className="mt-5 flex justify-end gap-2">
-                            <button
-                                type="button"
-                                onClick={() => setConfirmSave(false)}
-                                disabled={saving}
-                                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
-                            >
-                                Huỷ
-                            </button>
-                            <button
-                                type="button"
-                                onClick={saveData}
-                                disabled={saving}
-                                className="flex items-center gap-1.5 rounded-lg bg-[#217346] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#1a5c38] disabled:opacity-50"
-                            >
-                                {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-                                {saving ? 'Đang lưu...' : 'Đồng ý, lưu'}
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            )}
+            <GridConfirmSaveModal
+                open={confirmSave}
+                saving={saving}
+                sourceInfo={sourceInfo}
+                rowCount={rows.length}
+                pendingNewCols={pendingNewCols}
+                onClose={() => setConfirmSave(false)}
+                onConfirm={saveData}
+            />
         </div>
     );
 }

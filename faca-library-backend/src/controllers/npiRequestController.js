@@ -1,5 +1,4 @@
 const sql = require('mssql');
-const { syncNpiOutboundToStaging } = require('../services/npiStagingSyncService');
 
 const getPool = (req) => req.app.get('dbPool') || global.dbPool;
 
@@ -664,42 +663,30 @@ exports.warehouseConfirmRequest = async (req, res) => {
             WHERE LotRecordId = @InventoryLotID AND StockQty >= @Qty;
           `);
 
-        // Ghi log giao dịch xuất kho vào dbo.InventoryTransactions (chuẩn hóa: OUTBOUND, Quantity DECIMAL, ReferenceNo = DocNo)
+        // Ghi log giao dịch xuất kho vào dbo.InventoryTransactions (chuẩn hóa: OUTBOUND, LotRecordId, Quantity > 0)
         await new sql.Request(tx)
-          .input('InventoryLotID', sql.Int, lotRow.InventoryLotID)
+          .input('LotRecordId', sql.BigInt, lotRow.InventoryLotID)
           .input('TransactionType', sql.VarChar(20), 'OUTBOUND')
           .input('TransactionDate', sql.Date, new Date().toISOString().slice(0, 10))
-          .input('Quantity', sql.Decimal(18, 4), qtyToIssue)
+          .input('Quantity', sql.Int, Math.round(qtyToIssue))
           .input('EmployeeID', sql.Int, Number(actor.userId))
+          .input('DRI_Name', sql.NVarChar(100), String(actor.name || '').slice(0, 100) || null)
           .input('Note', sql.NVarChar(500), 'Xuất kho NPI phiếu ' + header.DocNo)
           .input('ReferenceNo', sql.NVarChar(60), String(header.DocNo || '').slice(0, 60))
-          .input('LotCode', sql.NVarChar(50), String(lotId || matchedLotId || '').slice(0, 50))
           .input('MaterialID', sql.Int, materialId)
           .input('BuildID', sql.Int, null)
           .input('CreatedBy', sql.Int, Number(actor.userId))
           .query(`
             INSERT INTO dbo.InventoryTransactions (
-              InventoryLotID, TransactionType, TransactionDate, Quantity, EmployeeID,
-              Note, ReferenceNo, LotCode, MaterialID, BuildID, CreatedBy
+              LotRecordId, TransactionType, TransactionDate, Quantity, EmployeeID,
+              DRI_Name, Note, ReferenceNo, MaterialID, BuildID, CreatedBy
             )
             VALUES (
-              @InventoryLotID, @TransactionType, @TransactionDate, @Quantity, @EmployeeID,
-              @Note, @ReferenceNo, @LotCode, @MaterialID, @BuildID, @CreatedBy
+              @LotRecordId, @TransactionType, @TransactionDate, @Quantity, @EmployeeID,
+              @DRI_Name, @Note, @ReferenceNo, @MaterialID, @BuildID, @CreatedBy
             );
           `);
-
-        // Đồng bộ xuất kho sang bảng dbo.Staging_* (trong cùng transaction)
-        try {
-          const syncResult = await syncNpiOutboundToStaging(
-            pool, tx, line, qtyToIssue, lotId || matchedLotId || null, actor.name, Number(actor.userId), String(header.DocNo || '')
-          );
-          if (!syncResult.synced) {
-            console.warn('[NPI Warehouse Confirm] Staging sync skipped for line STT ' + line.STT + ': ' + syncResult.reason);
-          }
-        } catch (syncErr) {
-          console.warn('[NPI Warehouse Confirm] Staging sync error for line STT ' + line.STT + ':', syncErr.message);
-          // Không rollback toàn bộ giao dịch do lỗi sync staging — chỉ log cảnh báo
-        }
+        // Theo kiến trúc ELT: KHÔNG ghi ngược từ Core sang bảng Staging (Web đọc trực tiếp từ Core Views).
       }
     }
 

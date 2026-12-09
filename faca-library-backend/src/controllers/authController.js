@@ -386,7 +386,6 @@ exports.forgotPassword = async (req, res) => {
 
         // Gửi mã OTP đến hộp thư Gmail của người dùng qua SMTP.
         const { sendOtpEmail } = require('../utils/mailer');
-        console.log(`📧 [ForgotPassword] Đang gửi OTP tới ${user.email} (user_id=${user.user_id})...`);
         const mailResult = await sendOtpEmail(user.email, otp, OTP_TTL_MINUTES);
 
         if (!mailResult.success) {

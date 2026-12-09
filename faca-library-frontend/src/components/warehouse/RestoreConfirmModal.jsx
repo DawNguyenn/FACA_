@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
 import ModalShell from '../admin/ModalShell';
-import { useToast } from '../common/ToastProvider';
+import { useToast } from '../../hooks/useToast';
 import { restoreAuditLog } from '../../services/auditLogService';
 import { ChangeDetail } from '../Audit/AuditLogTable';
 import { formatAuditDate, getActionMeta, isRestorableLog, parseChangeDetail, parseRestoredIndexes } from '../Audit/auditConfig';
@@ -17,7 +17,7 @@ export default function RestoreConfirmModal({ log, changeIndex = null, onClose, 
     const toast = useToast();
     const [busy, setBusy] = useState(false);
     const meta = getActionMeta(log.action_type);
-    const isDelete = log.action_type === 'DELETE';
+    const isDelete = log.action_type === 'DELETE' || log.action_type === 'BULK_DELETE';
     const detail = parseChangeDetail(log.changes_json);
     const isBulk = detail.kind === 'bulk';
     // Khôi phục 1 dòng của log bulk (nút "Khôi phục dòng này" trên card Row #)
@@ -48,6 +48,8 @@ export default function RestoreConfirmModal({ log, changeIndex = null, onClose, 
         try {
             const data = await restoreAuditLog(log.audit_id, isScoped && scopedChange ? { changeIndex } : {});
             toast.success(data?.message || 'Đã khôi phục dữ liệu thành công.');
+            window.dispatchEvent(new CustomEvent('warehouse:updated', { detail: { sourceKey: data?.sourceKey || null, auditId: log.audit_id } }));
+            window.dispatchEvent(new CustomEvent('lab:updated', { detail: { sourceKey: data?.sourceKey || null, auditId: log.audit_id } }));
             if (onRestored) onRestored(data?.message);
         } catch (err) {
             toast.error(err?.response?.data?.message || err?.message || 'Không khôi phục được dữ liệu.');

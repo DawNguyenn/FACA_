@@ -7,7 +7,8 @@ import {
     KeyRound, Pencil, History, Layers, ArrowDownToLine, ArrowUpFromLine, ClipboardCheck,
     ClipboardList, CheckSquare, ArrowLeftRight, FlaskConical
 } from 'lucide-react';
-import axios from 'axios';
+import { fetchCurrentUser } from '../../services/authService';
+import { fetchPendingRoleRequestCount } from '../../services/roleRequestService';
 import { canEditWarehouseUser, getUserRoleId, ROLE_ID } from '../../services/authUtils';
 import { LANGUAGES } from '../../i18n';
 import '../../styles/Header.css';
@@ -34,8 +35,6 @@ const Header = () => {
     const [user, setUser] = useState(null);
     const [loading, setLoading] = useState(true);
 
-    const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
-
     useEffect(() => {
         const fetchUser = async () => {
             const token = localStorage.getItem('token');
@@ -46,9 +45,7 @@ const Header = () => {
             }
 
             try {
-                const res = await axios.get(`${API_URL}/auth/me`, {
-                    headers: { Authorization: `Bearer ${token}` }
-                });
+                const res = await fetchCurrentUser();
                 const data = res.data?.user || res.data;
                 setUser(data);
                 if (data) {
@@ -76,16 +73,14 @@ const Header = () => {
         const handleUserUpdated = () => fetchUser();
         window.addEventListener('user:updated', handleUserUpdated);
         return () => window.removeEventListener('user:updated', handleUserUpdated);
-    }, [API_URL]);
+    }, []);
 
     useEffect(() => {
         const loadPendingCount = async () => {
             const token = localStorage.getItem('token');
             if (!token) return;
             try {
-                const res = await axios.get(`${API_URL}/role-requests/pending-count`, {
-                    headers: { Authorization: `Bearer ${token}` },
-                });
+                const res = await fetchPendingRoleRequestCount();
                 setPendingRequests(res.data?.pending || 0);
             } catch {
                 setPendingRequests(0);
@@ -95,15 +90,9 @@ const Header = () => {
         const onUserUpdated = () => loadPendingCount();
         window.addEventListener('user:updated', onUserUpdated);
         return () => window.removeEventListener('user:updated', onUserUpdated);
-    }, [API_URL]);
+    }, []);
 
-    const isAdmin =
-        user &&
-        (user.RoleId === 1 ||
-            user.role_id === 1 ||
-            user.roleid === 1 ||
-            String(user.RoleId || user.role_id || user.roleid || '') === '1' ||
-            user.role === 'admin');
+    const isAdmin = getUserRoleId(user) === ROLE_ID.ADMIN;
 
     const avatarUrl = user ? (user.avatar_url || user.AvatarUrl || user.avatarUrl) : null;
     const canEditWh = canEditWarehouseUser(user);

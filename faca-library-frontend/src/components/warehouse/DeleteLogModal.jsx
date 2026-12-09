@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { AlertTriangle, Trash2 } from 'lucide-react';
 import ModalShell from '../admin/ModalShell';
-import { useToast } from '../common/ToastProvider';
+import { useToast } from '../../hooks/useToast';
 import { deleteAuditLog } from '../../services/auditLogService';
 import { ChangeDetail } from '../../components/Audit/AuditLogTable';
 import { formatAuditDate, getActionMeta } from '../Audit/auditConfig';

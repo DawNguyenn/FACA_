@@ -5,7 +5,7 @@ import {
   getPaginatedInventoryRnD,
 } from '../services/inventoryService';
 import { getProjectsPaginated } from '../services/warehouseService';
-import { useToast } from '../components/common/ToastProvider';
+import { useToast } from '../hooks/useToast';
 import Skeleton from '../components/common/Skeleton';
 import WarehousePagination from '../components/warehouse/WarehousePagination';
 import RecordDetailModal from '../components/warehouse/RecordDetailModal';
@@ -97,7 +97,7 @@ export default function InventoryLotsPage() {
     staleTime: 30_000,
   });
 
-  const inventoryLots = data?.data ?? [];
+  const inventoryLots = useMemo(() => data?.data ?? [], [data?.data]);
   const pagination = data?.pagination ?? {};
   const totalPages = pagination.totalPages ?? 1;
   const totalRows = pagination.totalCount ?? pagination.totalRows ?? inventoryLots.length;

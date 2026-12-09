@@ -1,8 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Save, Loader, User, Pencil, Link, ShieldCheck, IdCard } from 'lucide-react';
 import { getMyProfile, updateMyProfile } from '../services/profileService';
-import { useToast } from '../components/common/ToastProvider';
+import { useToast } from '../hooks/useToast';
 import { LANGUAGES } from '../i18n';
 import i18n from '../i18n';
 import '../styles/Profile.css';
@@ -66,7 +66,9 @@ const syncCachedUser = (patch) => {
         if (cached) {
             localStorage.setItem('user', JSON.stringify({ ...JSON.parse(cached), ...patch }));
         }
-    } catch {}
+    } catch {
+        // Ignore invalid JSON in localStorage
+    }
 };
 
 const ProfilePage = () => {
@@ -76,9 +78,13 @@ const ProfilePage = () => {
     const [formData, setFormData] = useState(EMPTY_FORM);
     const [original, setOriginal] = useState(EMPTY_FORM);
     const [userRole, setUserRole] = useState({ id: null, name: '', description: '' });
-    const [previewUrl, setPreviewUrl] = useState(null);
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
+
+    const previewUrl = useMemo(
+        () => (formData.avatar_url && isValidUrl(formData.avatar_url) ? formData.avatar_url : null),
+        [formData.avatar_url],
+    );
 
     const applyUserState = (user, setOrig = false) => {
         const data = extractProfileData(user);
@@ -98,7 +104,9 @@ const ProfilePage = () => {
                 if (cached) {
                     try {
                         applyUserState(JSON.parse(cached), false);
-                    } catch {}
+                    } catch {
+        // Ignore invalid JSON in localStorage
+    }
                 }
                 toast.error(t('profile.loadFailed') || 'Không thể tải thông tin.');
             } finally {
@@ -108,10 +116,6 @@ const ProfilePage = () => {
         loadProfile();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
-
-    useEffect(() => {
-        setPreviewUrl(formData.avatar_url && isValidUrl(formData.avatar_url) ? formData.avatar_url : null);
-    }, [formData.avatar_url]);
 
     const handleCancel = () => {
         setFormData({ ...original });
