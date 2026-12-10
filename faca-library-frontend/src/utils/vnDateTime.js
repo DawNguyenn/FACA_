@@ -145,3 +145,67 @@ export function getCurrentTimeHHmm() {
   const mm = String(now.getMinutes()).padStart(2, '0');
   return `${hh}:${mm}`;
 }
+
+/**
+ * Kiểm tra thời điểm đăng nhập gần nhất có nằm trong cửa sổ trực tuyến hay không (mặc định 30 phút).
+ */
+export function isRecentlyOnline(value, windowMinutes = 30) {
+  const d = parseVnDate(value);
+  if (!d) return false;
+  const diffMs = Date.now() - d.getTime();
+  return diffMs >= -60_000 && diffMs <= windowMinutes * 60_000;
+}
+
+/**
+ * Định dạng thời gian tương đối dễ đọc theo giờ Việt Nam:
+ * "Vừa xong" / "15 phút trước" / "2 giờ trước" / "Hôm qua lúc 14:30" / "10/12/2026 08:15".
+ * Chỉ trả về '—' khi chưa từng đăng nhập (value rỗng/null).
+ */
+export function formatRelativeVnTime(value, fallback = '—') {
+  if (!value) return fallback;
+  const d = parseVnDate(value);
+  if (!d) return fallback;
+
+  const now = new Date();
+  const diffMs = now.getTime() - d.getTime();
+  const diffMin = Math.floor(diffMs / 60_000);
+
+  if (diffMin < 1) return 'Vừa xong';
+  if (diffMin < 60) return `${diffMin} phút trước`;
+
+  const parts = vnDateTimeFmt.formatToParts(d);
+  const get = (t) => parts.find((p) => p.type === t)?.value || '';
+  const hhmm = `${get('hour')}:${get('minute')}`;
+  const ddmmyyyy = `${get('day')}/${get('month')}/${get('year')}`;
+
+  const nowParts = vnDateFmt.formatToParts(now);
+  const nowGet = (t) => nowParts.find((p) => p.type === t)?.value || '';
+  const todayStr = `${nowGet('day')}/${nowGet('month')}/${nowGet('year')}`;
+
+  if (ddmmyyyy === todayStr) {
+    const diffHours = Math.max(1, Math.floor(diffMin / 60));
+    return `${diffHours} giờ trước`;
+  }
+
+  const yesterday = new Date(now.getTime() - 24 * 60 * 60_000);
+  const yParts = vnDateFmt.formatToParts(yesterday);
+  const yGet = (t) => yParts.find((p) => p.type === t)?.value || '';
+  const yesterdayStr = `${yGet('day')}/${yGet('month')}/${yGet('year')}`;
+
+  if (ddmmyyyy === yesterdayStr) {
+    return `Hôm qua lúc ${hhmm}`;
+  }
+
+  return `${ddmmyyyy} ${hhmm}`;
+}
+
+/** Định dạng gọn HH:mm - DD/MM/YYYY cho phiên đăng nhập hiện tại. */
+export function formatVnTimeDate(value, fallback = '—') {
+  if (!value) return fallback;
+  const d = parseVnDate(value);
+  if (!d) return fallback;
+
+  const parts = vnDateTimeFmt.formatToParts(d);
+  const get = (t) => parts.find((p) => p.type === t)?.value || '';
+  return `${get('hour')}:${get('minute')} - ${get('day')}/${get('month')}/${get('year')}`;
+}

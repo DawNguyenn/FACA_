@@ -10,7 +10,6 @@ import {
   Typography,
   Descriptions,
   Timeline,
-  message,
 } from 'antd';
 import {
   HistoryOutlined,
@@ -20,20 +19,27 @@ import {
   CheckCircleFilled,
   CloseCircleFilled,
   ClockCircleFilled,
+  FileExcelOutlined,
 } from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
+import { exportToExcel } from '../../utils/exportToExcel';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { canEditWarehouse, canApproveMaterialRequest } from '../../services/authUtils';
 import {
   fetchNpiRequests,
   fetchNpiRequestDetail,
   fetchNpiRequestLogs,
 } from '../../services/npiRequestService';
 import '../../styles/WarehouseForms.css';
+import { useToast } from '../../hooks/useToast';
 import { formatVnDate, formatVnDateTime } from '../../utils/vnDateTime';
+import { NPI_LINE_COLUMNS, resolveLineModel } from '../npi/npiConfig';
+import NpiQuantitySummaryBar from '../npi/NpiQuantitySummaryBar';
 import {
   PageContainer,
   PageHeaderCard,
   PageContentCard,
 } from '../common/PageContainer';
+import TableSkeleton from '../common/TableSkeleton';
 
 const { Text } = Typography;
 const { Option } = Select;
@@ -64,6 +70,7 @@ const flattenRequestRows = (requestsWithLines) =>
       rejectReason: req.RejectReason || '',
       stt: line.STT ?? idx + 1,
       requestDate: req.RequestDate,
+      modelName: resolveLineModel(line),
       modelConfigName: line.ModelConfigName || '-',
       materialDescription:
         line.MaterialDescription || (line.MaterialID ? `Material #${line.MaterialID}` : '-'),
@@ -73,10 +80,24 @@ const flattenRequestRows = (requestsWithLines) =>
       quantity: line.Quantity ?? '-',
       unit: line.Unit || 'EA',
       requesterName: req.RequesterName || '-',
+      pmStatus: req.PmStatus || (req.Status === 'REJECTED' ? 'REJECTED' : req.Status === 'PENDING_PM' ? 'PENDING' : 'APPROVED'),
+      pmApprovedBy: req.PmApprovedBy || req.PmConfirmedByName || '',
+      pmApprovedAt: req.PmApprovedAt || req.PmConfirmedAt || null,
       pmConfirmDisplay:
         req.Status === 'REJECTED'
           ? `Từ chối (${req.PmConfirmedByName || 'PM'})`
           : req.PmConfirmedByName || (req.Status === 'PENDING_PM' ? 'Chờ duyệt' : '-'),
+      warehouseStatus:
+        req.WarehouseStatus ||
+        (req.Status === 'COMPLETED'
+          ? 'COMPLETED'
+          : req.Status === 'PENDING_WAREHOUSE'
+            ? 'PENDING'
+            : req.Status === 'REJECTED'
+              ? 'REJECTED'
+              : 'WAITING_PM'),
+      warehouseApprovedBy: req.WarehouseApprovedBy || req.WarehouseStaffName || '',
+      warehouseApprovedAt: req.WarehouseApprovedAt || req.WarehouseConfirmedAt || null,
       warehouseStaffDisplay:
         req.WarehouseStaffName || (req.Status === 'PENDING_WAREHOUSE' ? 'Chờ xuất' : '-'),
       rdOpConfirm: req.RdOpConfirm || '-',
@@ -88,15 +109,18 @@ const flattenRequestRows = (requestsWithLines) =>
 
 const buildColumns = (onOpenDetail) => [
   {
-    title: 'Mã phiếu / Trạng thái PM',
+    title: 'Mã phiếu / Trạng thái',
     key: 'docAndPmStatus',
-    width: 210,
+    width: 215,
     fixed: 'left',
     render: (_, r) => {
       const meta = STATUS_META[r.status] || { label: r.status, color: 'default' };
       return (
         <div>
-          <div><Text code>{r.docNo}</Text></div>
+          <div>
+            <Text code>{r.docNo}</Text>
+            <span className="ml-1.5 text-[11px] text-slate-400">#{r.stt}</span>
+          </div>
           <Tag color={meta.color} icon={meta.icon} style={{ marginTop: 4 }}>
             {meta.label}
           </Tag>
@@ -105,59 +129,100 @@ const buildColumns = (onOpenDetail) => [
     },
   },
   {
-    title: 'Lý do từ chối (PM)',
-    dataIndex: 'rejectReason',
-    key: 'rejectReason',
-    width: 190,
-    render: (reason, r) =>
-      r.status === 'REJECTED' ? (
-        <Text type="danger">{reason || 'Không ghi lý do'}</Text>
-      ) : (
-        <Text type="secondary">-</Text>
-      ),
-  },
-  { title: 'STT', dataIndex: 'stt', key: 'stt', width: 65, align: 'center' },
-  {
-    title: 'Request Date',
+    title: 'Ngày YC',
     dataIndex: 'requestDate',
     key: 'requestDate',
-    width: 120,
+    width: 105,
     render: (v) => formatVnDate(v, '-'),
   },
-  { title: 'Model-Config Name', dataIndex: 'modelConfigName', key: 'modelConfigName', width: 155 },
   {
-    title: 'Material Description (Tên NVL_Vendor_Config)',
+    title: 'Model',
+    dataIndex: 'modelName',
+    key: 'modelName',
+    width: 90,
+    render: (v) => (v && v !== '-' ? <Tag color="blue">{v}</Tag> : '-'),
+  },
+  { title: 'Model-Config', dataIndex: 'modelConfigName', key: 'modelConfigName', width: 145 },
+  {
+    title: 'Vật tư (Material Description)',
     dataIndex: 'materialDescription',
     key: 'materialDescription',
-    width: 240,
-  },
-  { title: 'LG PartNo', dataIndex: 'lgPartNo', key: 'lgPartNo', width: 130 },
-  { title: 'Config', dataIndex: 'config', key: 'config', width: 100 },
-  { title: 'Lot ID', dataIndex: 'lotId', key: 'lotId', width: 125 },
-  { title: 'Quantity', dataIndex: 'quantity', key: 'quantity', width: 95, align: 'right' },
-  { title: 'Unit', dataIndex: 'unit', key: 'unit', width: 75, align: 'center' },
-  { title: 'R&D DRI Requester', dataIndex: 'requesterName', key: 'requesterName', width: 150 },
-  { title: 'R&D PM Confirm', dataIndex: 'pmConfirmDisplay', key: 'pmConfirmDisplay', width: 165 },
-  {
-    title: 'R&D Warehouse Staff',
-    dataIndex: 'warehouseStaffDisplay',
-    key: 'warehouseStaffDisplay',
-    width: 165,
-  },
-  { title: 'R&D OP Confirm', dataIndex: 'rdOpConfirm', key: 'rdOpConfirm', width: 135 },
-  { title: 'NPI Line Confirm', dataIndex: 'npiLineConfirm', key: 'npiLineConfirm', width: 135 },
-  {
-    title: 'Ghi chú (Qty cả lô hàng/Bill-Invoice)',
-    dataIndex: 'remark',
-    key: 'remark',
-    width: 210,
+    width: 225,
     ellipsis: true,
   },
-  { title: 'IQC Result', dataIndex: 'iqcResult', key: 'iqcResult', width: 105, align: 'center' },
+  { title: 'LG PartNo', dataIndex: 'lgPartNo', key: 'lgPartNo', width: 125 },
+  { title: 'Config', dataIndex: 'config', key: 'config', width: 95 },
+  { title: 'Lot ID', dataIndex: 'lotId', key: 'lotId', width: 120 },
   {
-    title: 'Đối chiếu',
+    title: 'Số lượng',
+    key: 'quantityWithUnit',
+    width: 105,
+    align: 'right',
+    render: (_, r) => (
+      <span className="font-semibold text-slate-800">
+        {r.quantity ?? '-'}{' '}
+        <span className="text-xs font-normal text-slate-500">{r.unit || 'EA'}</span>
+      </span>
+    ),
+  },
+  { title: 'Người yêu cầu', dataIndex: 'requesterName', key: 'requesterName', width: 145 },
+  {
+    title: 'Phê duyệt R&D PM',
+    key: 'pmApproval',
+    width: 205,
+    render: (_, r) => {
+      if (r.pmStatus === 'REJECTED') {
+        return (
+          <div>
+            <Tag color="error" icon={<CloseCircleFilled />}>PM từ chối</Tag>
+            {r.pmApprovedBy && <div className="mt-0.5 text-xs font-medium text-slate-700">{r.pmApprovedBy}</div>}
+            {r.rejectReason && (
+              <div className="mt-0.5 text-[11px] text-red-600">Lý do: {r.rejectReason}</div>
+            )}
+            {r.pmApprovedAt && <div className="text-[11px] text-slate-400">{formatVnDateTime(r.pmApprovedAt, '')}</div>}
+          </div>
+        );
+      }
+      if (r.pmStatus === 'APPROVED') {
+        return (
+          <div>
+            <Tag color="success" icon={<CheckCircleFilled />}>PM đã duyệt</Tag>
+            {r.pmApprovedBy && <div className="mt-0.5 text-xs font-medium text-slate-700">{r.pmApprovedBy}</div>}
+            {r.pmApprovedAt && <div className="text-[11px] text-slate-400">{formatVnDateTime(r.pmApprovedAt, '')}</div>}
+          </div>
+        );
+      }
+      return <Tag color="gold" icon={<ClockCircleFilled />}>Chờ PM duyệt</Tag>;
+    },
+  },
+  {
+    title: 'Xác nhận Kho (Warehouse)',
+    key: 'warehouseApproval',
+    width: 195,
+    render: (_, r) => {
+      if (r.warehouseStatus === 'COMPLETED') {
+        return (
+          <div>
+            <Tag color="success" icon={<CheckCircleFilled />}>Kho đã xuất</Tag>
+            {r.warehouseApprovedBy && <div className="mt-0.5 text-xs font-medium text-slate-700">{r.warehouseApprovedBy}</div>}
+            {r.warehouseApprovedAt && <div className="text-[11px] text-slate-400">{formatVnDateTime(r.warehouseApprovedAt, '')}</div>}
+          </div>
+        );
+      }
+      if (r.warehouseStatus === 'PENDING') {
+        return <Tag color="processing" icon={<ClockCircleFilled />}>Chờ Kho xuất</Tag>;
+      }
+      if (r.warehouseStatus === 'REJECTED') {
+        return <Text type="secondary">Đã dừng (PM từ chối)</Text>;
+      }
+      return <Text type="secondary">Chờ bước PM</Text>;
+    },
+  },
+  { title: 'IQC', dataIndex: 'iqcResult', key: 'iqcResult', width: 80, align: 'center' },
+  {
+    title: 'Chi tiết',
     key: 'detail',
-    width: 110,
+    width: 100,
     fixed: 'right',
     align: 'center',
     render: (_, r) => (
@@ -169,9 +234,14 @@ const buildColumns = (onOpenDetail) => [
 ];
 
 export const NpiRequestHistoryPage = () => {
+  const toast = useToast();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const highlightedRequestId = Number(searchParams.get('id') || 0) || null;
+  const isPrivilegedViewer = canEditWarehouse() || canApproveMaterialRequest();
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [searchText, setSearchText] = useState('');
 
@@ -181,21 +251,11 @@ export const NpiRequestHistoryPage = () => {
   const [auditLogs, setAuditLogs] = useState([]);
 
   const loadHistoryRows = useCallback(async (status) => {
-    const params = status && status !== 'ALL' ? { status } : {};
+    const params = { includeLines: 1 };
+    if (status && status !== 'ALL') params.status = status;
     const listRes = await fetchNpiRequests(params);
-    const headers = Array.isArray(listRes.data?.data) ? listRes.data.data : [];
-
-    const details = await Promise.all(
-      headers.map(async (h) => {
-        try {
-          const dRes = await fetchNpiRequestDetail(h.RequestID);
-          return dRes.data?.data || { ...h, lines: [] };
-        } catch {
-          return { ...h, lines: [] };
-        }
-      })
-    );
-    return flattenRequestRows(details);
+    const headersWithLines = Array.isArray(listRes.data?.data) ? listRes.data.data : [];
+    return flattenRequestRows(headersWithLines);
   }, []);
 
   const fetchHistory = useCallback(async () => {
@@ -203,12 +263,12 @@ export const NpiRequestHistoryPage = () => {
     try {
       setRows(await loadHistoryRows(statusFilter));
     } catch (err) {
-      message.error(`Không tải được lịch sử yêu cầu: ${err.response?.data?.message || err.message}`);
+      toast.error(`Không tải được lịch sử yêu cầu: ${err.response?.data?.message || err.message}`);
       setRows([]);
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, loadHistoryRows]);
+  }, [statusFilter, loadHistoryRows, toast]);
 
   useEffect(() => {
     let active = true;
@@ -218,19 +278,21 @@ export const NpiRequestHistoryPage = () => {
         if (active) setRows(nextRows);
       } catch (err) {
         if (active) {
-          message.error(`Không tải được lịch sử yêu cầu: ${err.response?.data?.message || err.message}`);
+          toast.error(`Không tải được lịch sử yêu cầu: ${err.response?.data?.message || err.message}`);
           setRows([]);
         }
       }
     })();
     return () => { active = false; };
-  }, [statusFilter, loadHistoryRows]);
+  }, [statusFilter, loadHistoryRows, toast]);
 
   const filteredRows = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     if (!q) return rows;
     const fields = [
       'docNo',
+      'modelName',
+      'modelConfigName',
       'materialDescription',
       'lgPartNo',
       'lotId',
@@ -261,16 +323,75 @@ export const NpiRequestHistoryPage = () => {
         setAuditLogs(detailData.logs);
       }
     } catch (err) {
-      message.error(`Không tải được chi tiết phiếu: ${err.message}`);
+      toast.error(`Không tải được chi tiết phiếu: ${err.message}`);
     } finally {
       setDetailLoading(false);
     }
-  }, []);
+  }, [toast]);
+
+  const handleExportExcel = useCallback(async () => {
+    if (exporting) return;
+    if (!filteredRows.length) {
+      toast.warning('Không có dữ liệu phù hợp bộ lọc để xuất Excel.');
+      return;
+    }
+    setExporting(true);
+    try {
+      const cols = [
+        { key: 'docNo', label: 'Mã phiếu' },
+        { key: 'statusLabel', label: 'Trạng thái' },
+        { key: 'requestDate', label: 'Ngày yêu cầu' },
+        { key: 'modelName', label: 'Model' },
+        { key: 'modelConfigName', label: 'Model-Config' },
+        { key: 'materialDescription', label: 'Vật tư (Material Description)' },
+        { key: 'lgPartNo', label: 'LG PartNo' },
+        { key: 'config', label: 'Config' },
+        { key: 'lotId', label: 'Lot ID' },
+        { key: 'qtyUnit', label: 'Số lượng' },
+        { key: 'requesterName', label: 'Người yêu cầu' },
+        { key: 'pmConfirmDisplay', label: 'R&D PM Confirm' },
+        { key: 'warehouseStaffDisplay', label: 'R&D Warehouse Staff' },
+        { key: 'rejectReason', label: 'Lý do từ chối' },
+        { key: 'iqcResult', label: 'IQC Result' },
+      ];
+      const exportRows = filteredRows.map((r) => ({
+        ...r,
+        statusLabel: STATUS_META[r.status]?.label || r.status || '',
+        requestDate: formatVnDate(r.requestDate, ''),
+        qtyUnit: `${r.quantity ?? ''} ${r.unit || 'EA'}`.trim(),
+      }));
+      const { fileName, count } = await exportToExcel({
+        filenamePrefix: 'Lich_Su_Phieu_NPI',
+        sheetName: 'NPI_History',
+        columns: cols,
+        rows: exportRows,
+      });
+      toast.success(`Đã xuất ${count} dòng ra file ${fileName}`);
+    } catch (err) {
+      toast.error(err?.response?.data?.message || err?.message || 'Không thể xuất file Excel.');
+    } finally {
+      setExporting(false);
+    }
+  }, [exporting, filteredRows, toast]);
 
   const columns = useMemo(() => buildColumns(openDetailModal), [openDetailModal]);
 
+  // Tự động mở chi tiết phiếu khi điều hướng từ Chuông thông báo (?id=<RequestID>)
+  useEffect(() => {
+    if (highlightedRequestId) {
+      openDetailModal(highlightedRequestId);
+    }
+  }, [highlightedRequestId, openDetailModal]);
+
   return (
     <PageContainer>
+      {!isPrivilegedViewer && (
+        <div className="mb-3 flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs font-medium text-sky-800">
+          <span>
+            Bạn đang xem danh sách phiếu yêu cầu và lịch sử giao dịch của cá nhân bạn.
+          </span>
+        </div>
+      )}
       <PageHeaderCard
         accent="emerald"
         icon={<HistoryOutlined />}
@@ -278,6 +399,15 @@ export const NpiRequestHistoryPage = () => {
         subtitle="Công ty TNHH LG Innotek Việt Nam Hải Phòng · Theo dõi trạng thái duyệt PM, lý do từ chối và lịch sử xuất kho đối chiếu."
         actions={
           <Space wrap>
+            <Button
+              icon={<FileExcelOutlined />}
+              onClick={handleExportExcel}
+              loading={exporting}
+              disabled={loading || filteredRows.length === 0}
+              style={{ borderColor: '#10b981', color: '#047857', background: '#ecfdf5' }}
+            >
+              Xuất Excel
+            </Button>
             <Button icon={<ReloadOutlined />} onClick={fetchHistory} loading={loading}>
               Làm mới
             </Button>
@@ -315,16 +445,28 @@ export const NpiRequestHistoryPage = () => {
       />
 
       <PageContentCard padded>
-        <Table
-          rowKey="rowKey"
-          columns={columns}
-          dataSource={filteredRows}
-          loading={loading}
-          size="small"
-          scroll={{ x: 'max-content' }}
-          pagination={{ pageSize: 20, showSizeChanger: true }}
-          locale={{ emptyText: 'Chưa có yêu cầu cấp phát NPI nào.' }}
-        />
+        {loading && filteredRows.length === 0 ? (
+          <TableSkeleton rows={6} cols={6} />
+        ) : (
+          <Table
+            rowKey="rowKey"
+            columns={columns}
+            dataSource={filteredRows}
+            loading={loading}
+            size="small"
+            scroll={{ x: 'max-content', y: 'calc(100vh - 280px)' }}
+            onRow={(record) => ({
+              'data-record-id': String(record.requestId),
+            })}
+            rowClassName={(record) =>
+              highlightedRequestId && Number(record.requestId) === highlightedRequestId
+                ? 'bg-rose-50'
+                : ''
+            }
+            pagination={{ pageSize: 20, showSizeChanger: true }}
+            locale={{ emptyText: 'Chưa có yêu cầu cấp phát NPI nào.' }}
+          />
+        )}
       </PageContentCard>
 
       <Modal
@@ -340,7 +482,8 @@ export const NpiRequestHistoryPage = () => {
             Đóng
           </Button>,
         ]}
-        width={820}
+        width={1040}
+        style={{ maxWidth: '96vw' }}
       >
         {detailLoading ? (
           <div style={{ padding: 24, textAlign: 'center' }}>Đang tải dữ liệu đối chiếu...</div>
@@ -389,10 +532,32 @@ export const NpiRequestHistoryPage = () => {
                   ? `(${formatVnDateTime(selectedDetail.WarehouseConfirmedAt, '-')})`
                   : ''}
               </Descriptions.Item>
-              <Descriptions.Item label="Ghi chú phiếu">
+              <Descriptions.Item label="Xác nhận OP / NPI Line">
+                {[
+                  selectedDetail.RdOpConfirm ? `OP: ${selectedDetail.RdOpConfirm}` : '',
+                  selectedDetail.NpiLineConfirm ? `NPI Line: ${selectedDetail.NpiLineConfirm}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || '-'}
+              </Descriptions.Item>
+              <Descriptions.Item label="Ghi chú phiếu" span={2}>
                 {selectedDetail.Remark || '-'}
               </Descriptions.Item>
             </Descriptions>
+
+            <div style={{ fontWeight: 600, marginBottom: 8 }}>Danh sách vật tư của phiếu</div>
+            <Table
+              rowKey={(r, idx) => r.LineID ?? r.STT ?? idx}
+              columns={NPI_LINE_COLUMNS}
+              dataSource={Array.isArray(selectedDetail.lines) ? selectedDetail.lines : []}
+              size="small"
+              pagination={false}
+              scroll={{ x: 'max-content' }}
+              style={{ marginBottom: 12 }}
+              locale={{ emptyText: 'Phiếu chưa có dòng vật tư.' }}
+            />
+
+            <NpiQuantitySummaryBar lines={selectedDetail.lines || []} style={{ marginTop: 0 }} />
 
             <div style={{ fontWeight: 600, marginBottom: 8 }}>Nhật ký đối chiếu qua các bước</div>
             {auditLogs.length > 0 ? (

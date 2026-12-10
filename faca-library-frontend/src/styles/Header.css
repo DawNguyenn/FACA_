@@ -5,9 +5,17 @@
     position: sticky;
     top: 0;
     z-index: 1000;
+    transition: background-color 0.2s ease, box-shadow 0.2s ease, backdrop-filter 0.2s ease;
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+}
+
+.main-header--scrolled {
+    background-color: rgba(255, 255, 255, 0.95);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
 }
 
 .header-container {
@@ -18,7 +26,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12Spx;
+    gap: 12px;
 }
 
 /* Brand Logo */
@@ -33,7 +41,7 @@
 .brand-icon {
     width: 36px;
     height: 36px;
-    background-color: #c00000;
+    background-color: var(--brand-primary, #c8102e);
     border-radius: 8px;
     display: flex;
     align-items: center;
@@ -94,8 +102,204 @@
 
 .search-input:focus {
     background-color: #ffffff;
-    border-color: #c00000;
+    border-color: var(--brand-primary, #c8102e);
     box-shadow: 0 0 0 3px rgba(192, 0, 0, 0.08);
+}
+
+.search-input--with-clear {
+    padding-right: 30px;
+}
+
+.search-clear-btn {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border: none;
+    border-radius: 999px;
+    background: #e5e7eb;
+    color: #4b5563;
+    cursor: pointer;
+    padding: 0;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.search-clear-btn:hover {
+    background: #d1d5db;
+    color: #111827;
+}
+
+/* Live Search Dropdown cho Tìm kiếm Người dùng */
+.user-search-dropdown {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    width: 380px;
+    max-width: min(92vw, 400px);
+    max-height: 420px;
+    overflow-y: auto;
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    border-radius: 14px;
+    box-shadow: 0 18px 36px -10px rgba(15, 23, 42, 0.22);
+    padding: 6px;
+    z-index: 1100;
+    animation: nav-menu-pop 0.14s ease-out;
+}
+
+.user-search-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 10px;
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: #6b7280;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    border-bottom: 1px solid #f3f4f6;
+    margin-bottom: 4px;
+}
+
+.user-search-hint {
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: 0;
+    color: #9ca3af;
+}
+
+.user-search-state {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 20px 12px;
+    font-size: 0.82rem;
+    color: #6b7280;
+}
+
+.user-search-state--error {
+    color: #dc2626;
+}
+
+.user-search-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border: none;
+    border-radius: 10px;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.14s ease;
+}
+
+.user-search-item:hover,
+.user-search-item.is-active {
+    background-color: #fef2f2;
+}
+
+.user-search-avatar {
+    width: 34px;
+    height: 34px;
+    border-radius: 999px;
+    background-color: #fee2e2;
+    color: var(--brand-primary, #c8102e);
+    border: 1px solid #fecaca;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    overflow: hidden;
+}
+
+.user-search-initials {
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+}
+
+.user-search-info {
+    min-width: 0;
+    flex: 1;
+}
+
+.user-search-name-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.user-search-name {
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: #111827;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.user-search-item.is-active .user-search-name {
+    color: var(--brand-primary, #c8102e);
+}
+
+.user-search-emp {
+    font-size: 0.68rem;
+    font-weight: 700;
+    color: #475569;
+    background: #f1f5f9;
+    border: 1px solid #e2e8f0;
+    padding: 1px 6px;
+    border-radius: 6px;
+    flex-shrink: 0;
+}
+
+.user-search-meta {
+    margin-top: 2px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.user-search-email {
+    font-size: 0.72rem;
+    color: #6b7280;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.user-search-badges {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.user-search-badge {
+    font-size: 0.66rem;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+.user-search-badge--dept {
+    background: #f3f4f6;
+    color: #374151;
+}
+
+.user-search-badge--role {
+    background: #fee2e2;
+    color: #b91c1c;
 }
 
 /* Navigation Links */
@@ -120,12 +324,12 @@
 
 .nav-item:hover {
     background-color: #f3f4f6;
-    color: #c00000;
+    color: var(--brand-primary, #c8102e);
 }
 
 .nav-item.active {
     background-color: #fff0f3;
-    color: #c00000;
+    color: var(--brand-primary, #c8102e);
     font-weight: 600;
 }
 
@@ -142,7 +346,7 @@
 
 .nav-dropdown:hover {
     background-color: #f3f4f6;
-    color: #c00000;
+    color: var(--brand-primary, #c8102e);
 }
 
 .nav-chevron {
@@ -153,7 +357,7 @@
 .nav-dropdown:hover .nav-chevron,
 .nav-dropdown[aria-expanded='true'] .nav-chevron {
     transform: rotate(180deg);
-    color: #c00000;
+    color: var(--brand-primary, #c8102e);
 }
 
 .nav-dropdown[aria-expanded='true'] {
@@ -197,7 +401,7 @@
 }
 
 .nav-dropdown-item svg {
-    color: #c00000;
+    color: var(--brand-primary, #c8102e);
     flex-shrink: 0;
 }
 
@@ -208,7 +412,7 @@
 }
 
 .nav-dropdown-item:hover .nav-dropdown-label {
-    color: #c00000;
+    color: var(--brand-primary, #c8102e);
 }
 
 /* Badge yêu cầu đang chờ duyệt trong dropdown Admin */
@@ -223,7 +427,7 @@
     font-size: 0.68rem;
     font-weight: 800;
     color: #ffffff;
-    background-color: #c00000;
+    background-color: var(--brand-primary, #c8102e);
     border-radius: 999px;
     line-height: 1;
 }
@@ -292,13 +496,23 @@
     position: absolute;
     right: 0;
     top: 48px;
-    width: 230px;
+    width: 248px;
     background-color: #ffffff;
     border: 1px solid #e5e7eb;
     border-radius: 12px;
-    box-shadow: 0 10px 20px rgba(0, 0, 0, 0.08);
-    padding: 10px;
+    box-shadow: 0 10px 24px rgba(15, 23, 42, 0.1);
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     z-index: 1001;
+}
+
+.popover-header {
+    padding: 8px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
 }
 
 .popover-header strong {
@@ -306,37 +520,43 @@
     font-size: 0.85rem;
     font-weight: 700;
     color: #111827;
+    line-height: 1.3;
     letter-spacing: -0.01em;
 }
 
 .popover-header span {
-    font-size: 0.72rem;
+    display: block;
+    font-size: 0.73rem;
     color: #6b7280;
+    line-height: 1.3;
 }
 
 .profile-popover hr {
-    margin: 8px 0;
+    margin: 5px 0;
     border: none;
-    border-top: 1px solid #f3f4f6;
+    border-top: 1px solid #f1f5f9;
 }
 
 .popover-logout-btn {
     width: 100%;
+    min-height: 36px;
     display: flex;
     align-items: center;
     justify-content: flex-start;
     gap: 10px;
-    padding: 8px 10px;
+    padding: 8px 12px;
+    margin: 0;
     background: none;
     border: none;
     color: #dc2626;
-    font-size: 0.82rem;
+    font-size: 0.83rem;
     font-weight: 500;
+    line-height: 1.2;
     border-radius: 8px;
     cursor: pointer;
     white-space: nowrap;
     text-align: left;
-    transition: background-color 0.15s ease;
+    transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .popover-logout-btn svg {
@@ -344,35 +564,38 @@
 }
 
 .popover-logout-btn:hover {
-    background-color: #fef2f2;
+    background-color: #fdecec;
+    color: var(--brand-primary, #c8102e);
 }
 
-/* Nút Trang cá nhân trong popover (màu xám trung tính) */
+/* Các mục điều hướng trong popover (màu xám trung tính) */
 .popover-profile-btn {
     color: #374151;
 }
 
 .popover-profile-btn:hover {
     background-color: #f3f4f6;
+    color: #111827;
 }
 
 /* ================================================================
-   Mục Ngôn ngữ trong User Dropdown Menu (dưới Xin cấp quyền, trên Sign Out)
-   Thiết kế kiểu "segmented control": khung pill nền xám nhạt, nút
-   đang chọn nổi bật đỏ có bóng — rõ trạng thái hơn và đều tay hơn.
+   Mục Ngôn ngữ trong User Dropdown Menu (dưới Xin cấp quyền, trên Hướng dẫn sử dụng)
+   Thiết kế kiểu "segmented control" gọn gàng, 3 nút giãn đều 100% chiều ngang.
    ================================================================ */
 .popover-language-block {
-    padding: 6px 12px 10px;
+    padding: 4px 12px 6px;
 }
 
 .popover-language-title {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 8px 0 8px;
+    padding: 2px 0;
+    margin-bottom: 6px;
     color: #374151;
     font-size: 0.82rem;
     font-weight: 500;
+    line-height: 1.2;
 }
 
 .popover-language-title svg {
@@ -380,29 +603,31 @@
     flex-shrink: 0;
 }
 
-/* Khóm chứa 3 nút — nền xám nhạt, bo tròn, tạo cảm giác 1 bộ điều khiển */
+/* Khung chứa 3 nút — grid 3 cột bằng nhau, vừa khít chiều ngang dropdown */
 .popover-language-options {
-    display: flex;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 4px;
-    padding: 3px;
+    width: 100%;
+    padding: 4px;
     background-color: #f1f3f5;
     border-radius: 999px;
 }
 
 .popover-language-option {
-    flex: 1;
+    width: 100%;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 5px;
+    gap: 4px;
     min-height: 26px;
-    padding: 5px 4px;
+    padding: 4px 8px;
     background-color: transparent;
     border: 1px solid transparent;
     border-radius: 999px;
-    font-size: 0.7rem;
+    font-size: 0.72rem;
     font-weight: 700;
-    letter-spacing: 0.03em;
+    letter-spacing: 0.02em;
     color: #4b5563;
     cursor: pointer;
     transition: background-color 0.18s ease, border-color 0.18s ease,
@@ -413,7 +638,7 @@
 .popover-language-option:hover {
     background-color: #ffffff;
     border-color: #e5e7eb;
-    color: #c00000;
+    color: var(--brand-primary, #c8102e);
 }
 
 /* Nhấn xuống nhẹ khi click cho cảm giác "có phản hồi" */
@@ -428,8 +653,8 @@
 }
 
 .popover-language-option.active {
-    background-color: #c00000;
-    border-color: #c00000;
+    background-color: var(--brand-primary, #c8102e);
+    border-color: var(--brand-primary, #c8102e);
     color: #ffffff;
     box-shadow: 0 1px 3px rgba(192, 0, 0, 0.35);
 }
@@ -455,7 +680,7 @@
     align-items: center;
     gap: 7px;
     padding: 8px 16px;
-    background-color: #c00000;
+    background-color: var(--brand-primary, #c8102e);
     color: #ffffff;
     font-size: 0.82rem;
     font-weight: 600;
@@ -617,4 +842,22 @@
 .nav-subgroup-item {
     padding-left: 10px;
     font-size: 13.5px;
+}
+
+/* Tối ưu khoảng thở trên màn hình laptop 13–14 inch (1024px–1366px) */
+@media (min-width: 1024px) and (max-width: 1366px) {
+    .header-container {
+        padding: 0 1.25rem;
+        gap: 8px;
+    }
+
+    .nav-item {
+        padding: 6px 8px;
+        gap: 5px;
+        font-size: 0.84rem;
+    }
+
+    .header-search-form {
+        max-width: 210px;
+    }
 }

@@ -1,4 +1,5 @@
 const { poolPromise, sql } = require('../config/db');
+const { ensureUserProfileColumns } = require('../utils/ensureUserProfileColumns');
 
 const VALID_STATUSES = ['active', 'inactive', 'blocked'];
 const VALID_LANGUAGES = ['vi', 'en', 'ko'];
@@ -16,6 +17,7 @@ const SELECT_COLUMNS = `
     u.is_active,
     u.status,
     ISNULL(u.avatar_url, '') AS avatar_url,
+    ISNULL(u.cover_url, '') AS cover_url,
     ISNULL(u.language, 'vi') AS language,
     u.created_at,
     u.last_login_at
@@ -32,6 +34,7 @@ const formatUser = (u) => ({
     is_active: u.is_active !== undefined ? u.is_active : true,
     status: u.status || 'active',
     avatar_url: u.avatar_url || '',
+    cover_url: u.cover_url || '',
     language: u.language || 'vi',
     created_at: u.created_at || null,
     last_login_at: u.last_login_at || null,
@@ -58,6 +61,7 @@ async function findRoleId(roleName) {
 
 async function getUserRowById(id) {
     const pool = await poolPromise;
+    await ensureUserProfileColumns(pool);
     const result = await pool.request()
         .input('id', sql.Int, id)
         .query(`
@@ -103,6 +107,7 @@ async function checkDuplicates({ email, employeeCode, excludeUserId = null }) {
 
 async function queryUsersList({ search, role, status }, includeDepartmentSearch = false) {
     const pool = await poolPromise;
+    await ensureUserProfileColumns(pool);
     let query = `
         SELECT ${SELECT_COLUMNS}
         FROM dbo.users u
@@ -132,10 +137,10 @@ async function queryUsersList({ search, role, status }, includeDepartmentSearch 
     return result.recordset.map(formatUser);
 }
 
-// 1. GET /api/users
+// 1. GET /api/users (hỗ trợ tìm kiếm theo họ tên, email, mã nhân viên và bộ phận)
 const getUsers = async (req, res) => {
     try {
-        const users = await queryUsersList(req.query, false);
+        const users = await queryUsersList(req.query, true);
         res.status(200).json({ success: true, count: users.length, data: users });
     } catch (error) {
         console.error('getUsers error:', error);
@@ -411,7 +416,7 @@ const updateMyProfile = async (req, res) => {
             return res.status(401).json({ success: false, message: 'Không tìm thấy thông tin người dùng trong token.' });
         }
 
-        const { full_name, employee_code, department, avatar_url, language } = req.body || {};
+        const { full_name, employee_code, department, avatar_url, cover_url, language } = req.body || {};
         const normalizedEmp = normalizeEmployeeCode(employee_code);
 
         if (full_name !== undefined && !String(full_name).trim()) {
@@ -429,6 +434,9 @@ const updateMyProfile = async (req, res) => {
         if (avatar_url && String(avatar_url).length > 2048) {
             return res.status(400).json({ success: false, message: 'Đường dẫn ảnh đại diện không hợp lệ.' });
         }
+        if (cover_url && String(cover_url).length > 500) {
+            return res.status(400).json({ success: false, message: 'Đường dẫn ảnh bìa không hợp lệ (tối đa 500 ký tự).' });
+        }
 
         if (normalizedEmp) {
             const duplicateMsg = await checkDuplicates({ employeeCode: normalizedEmp, excludeUserId: userId });
@@ -437,20 +445,43 @@ const updateMyProfile = async (req, res) => {
             }
         }
 
+        const hasAvatarUrl = avatar_url !== undefined ? 1 : 0;
+        const cleanAvatarUrl =
+            avatar_url !== undefined && avatar_url !== null && String(avatar_url).trim() !== ''
+                ? String(avatar_url).trim()
+                : null;
+        const hasCoverUrl = cover_url !== undefined ? 1 : 0;
+        const cleanCoverUrl =
+            cover_url !== undefined && cover_url !== null && String(cover_url).trim() !== ''
+                ? String(cover_url).trim()
+                : null;
+
+        if (cleanCoverUrl && /^blob:/i.test(cleanCoverUrl)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Không được phép lưu đường dẫn ảnh bìa dạng blob:. Vui lòng tải ảnh lên máy chủ.',
+            });
+        }
+
         const pool = await poolPromise;
+        await ensureUserProfileColumns(pool);
         const upd = await pool.request()
             .input('user_id', sql.Int, userId)
             .input('full_name', sql.NVarChar, full_name !== undefined ? String(full_name).trim() : null)
             .input('employee_code', sql.VarChar, normalizedEmp !== null ? (normalizedEmp || null) : null)
             .input('department', sql.NVarChar, department !== undefined ? String(department).trim() : null)
-            .input('avatar_url', sql.NVarChar, avatar_url !== undefined ? String(avatar_url) : null)
+            .input('has_avatar_url', sql.Bit, hasAvatarUrl)
+            .input('avatar_url', sql.NVarChar, cleanAvatarUrl)
+            .input('has_cover_url', sql.Bit, hasCoverUrl)
+            .input('cover_url', sql.NVarChar(500), cleanCoverUrl)
             .input('language', sql.VarChar, language !== undefined && language !== null ? String(language) : null)
             .query(`
                 UPDATE dbo.users
                 SET full_name     = COALESCE(@full_name, full_name),
                     employee_code = COALESCE(@employee_code, employee_code),
                     department    = COALESCE(@department, department),
-                    avatar_url    = COALESCE(@avatar_url, avatar_url),
+                    avatar_url    = CASE WHEN @has_avatar_url = 1 THEN @avatar_url ELSE avatar_url END,
+                    cover_url     = CASE WHEN @has_cover_url = 1 THEN @cover_url ELSE cover_url END,
                     language      = COALESCE(@language, language)
                 WHERE user_id = @user_id
             `);
@@ -472,6 +503,33 @@ const updateMyProfile = async (req, res) => {
     }
 };
 
+// 7. POST /api/users/me/cover-upload
+const uploadMyCoverImage = async (req, res) => {
+    try {
+        if (!req.file) {
+            return res.status(400).json({
+                success: false,
+                message: 'Vui lòng chọn file ảnh bìa để tải lên.',
+            });
+        }
+        const version = Date.now();
+        const imageUrl = `/uploads/covers/${req.file.filename}?v=${version}`;
+        return res.json({
+            success: true,
+            message: 'Tải ảnh bìa thành công.',
+            imageUrl,
+            filename: req.file.filename,
+            version,
+        });
+    } catch (error) {
+        console.error('uploadMyCoverImage error:', error);
+        return res.status(500).json({
+            success: false,
+            message: 'Lỗi hệ thống khi tải ảnh bìa lên máy chủ.',
+        });
+    }
+};
+
 module.exports = {
     getUsers,
     getAdminUsers,
@@ -482,4 +540,5 @@ module.exports = {
     updateUser,
     deleteUser,
     updateMyProfile,
+    uploadMyCoverImage,
 };

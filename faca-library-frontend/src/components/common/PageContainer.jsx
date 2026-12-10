@@ -33,7 +33,7 @@ const ACCENT_STYLES = {
 
 export function PageContainer({ children, className = '' }) {
     return (
-        <div className={`mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-6 space-y-5 ${className}`.trim()}>
+        <div className={`mx-auto w-full max-w-[1320px] px-6 py-6 space-y-5 ${className}`.trim()}>
             {children}
         </div>
     );

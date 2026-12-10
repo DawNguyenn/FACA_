@@ -1,4 +1,4 @@
-﻿// Bản dịch tiếng Việt (mặc định)
+// Bản dịch tiếng Việt (mặc định)
 const vi = {
     translation: {
         common: {
@@ -17,7 +17,7 @@ const vi = {
             issues: 'Quản lý Lỗi',
             inventory: 'Kho & Vật tư',
             admin: 'Quản trị',
-            searchPlaceholder: 'Tìm báo cáo, linh kiện, mã lỗi...',
+            searchPlaceholder: 'Tìm kiếm người dùng',
             defaultDept: 'Camera PE',
             requestRole: 'Xin cấp quyền',
             catElectrical: 'Lỗi điện',
@@ -33,6 +33,7 @@ const vi = {
             leftoverView: 'Leftover',
             leftoverManagement: 'Chỉnh sửa Leftover',
             auditLog: 'Nhật ký chỉnh sửa',
+            adminBanners: 'Quản lý Banner',
             editWarehouse: 'Chỉnh sửa dữ liệu kho',
             facaReports: 'Báo cáo FACA',
             slideSearch: 'Tìm kiếm Slide',
@@ -115,7 +116,7 @@ const vi = {
             adminDeleteConfirm: 'Xóa vĩnh viễn?',
             adminDeleteOk: 'Đã xóa vĩnh viễn yêu cầu.',
             selectRole: '— Chọn vai trò —',
-            searchUser: 'Tìm theo tên, mã nhân viên, email, bộ phận...',
+            searchUser: 'Tìm kiếm người dùng',
             employeeCode: 'Mã nhân viên',
             role: 'Vai trò',
             active: 'Hoạt động',

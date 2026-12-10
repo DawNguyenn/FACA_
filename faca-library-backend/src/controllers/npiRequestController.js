@@ -5,6 +5,13 @@ const {
   canApproveMaterialRequest,
   canEditWarehouseLab,
 } = require('../utils/roles');
+const { generateNpiIssuanceExcel } = require('../services/npiExcelExportService');
+const {
+  NOTIFICATION_TYPES,
+  REFERENCE_TYPES,
+  getUserIdsByRoles,
+  createNotificationsSafe,
+} = require('../services/notificationService');
 
 const getPool = (req) => req.app.get('dbPool') || global.dbPool;
 
@@ -56,7 +63,46 @@ const resolveActorFullName = async (pool, actor) => {
   }
 };
 
-// Chuẩn hóa tên trả về cho record để không bao giờ dính email
+// Luôn tra cứu role_id + employee_code mới nhất từ dbo.users để tránh JWT cũ làm sai phân quyền
+const resolveLiveActor = async (pool, req) => {
+  const actor = getActor(req);
+  const uid = Number(actor.userId);
+  if (!Number.isInteger(uid) || uid <= 0) return actor;
+  try {
+    const rs = await pool
+      .request()
+      .input('Uid', sql.Int, uid)
+      .query(`
+        SELECT TOP 1
+          u.user_id,
+          u.role_id,
+          ISNULL(r.role_name, '') AS role_name,
+          ISNULL(u.employee_code, '') AS employee_code,
+          ISNULL(u.full_name, '') AS full_name,
+          ISNULL(u.email, '') AS email
+        FROM dbo.users u
+        LEFT JOIN dbo.roles r ON u.role_id = r.role_id
+        WHERE u.user_id = @Uid
+      `);
+    const row = rs.recordset?.[0];
+    if (row) {
+      return {
+        ...actor,
+        userId: Number(row.user_id),
+        roleId: Number(row.role_id || actor.roleId || 0),
+        roleName: String(row.role_name || actor.roleName || '').toUpperCase(),
+        employeeCode: String(row.employee_code || '').trim(),
+        name: stripEmailPrefix(row.full_name) || actor.name,
+        email: row.email || actor.email,
+      };
+    }
+  } catch (_) {
+    // Fallback sang actor từ JWT
+  }
+  return actor;
+};
+
+// Chuẩn hóa tên & thông tin phê duyệt PM / Warehouse cho record trả về
 const normalizeRequestRecord = (row) => {
   if (!row) return row;
   const reqName =
@@ -72,12 +118,39 @@ const normalizeRequestRecord = (row) => {
     stripEmailPrefix(row.WarehouseStaffName) ||
     '';
 
+  const status = String(row.Status || '').toUpperCase();
+  const pmStatus =
+    status === 'REJECTED'
+      ? 'REJECTED'
+      : status === 'PENDING_WAREHOUSE' || status === 'COMPLETED'
+        ? 'APPROVED'
+        : 'PENDING';
+  const warehouseStatus =
+    status === 'COMPLETED'
+      ? 'COMPLETED'
+      : status === 'PENDING_WAREHOUSE'
+        ? 'PENDING'
+        : status === 'REJECTED'
+          ? 'REJECTED'
+          : 'WAITING_PM';
+
   const { UserFullName, PmUserFullName, WhUserFullName, ...cleanRow } = row;
   return {
     ...cleanRow,
     RequesterName: reqName,
     PmConfirmedByName: pmName,
     WarehouseStaffName: whName,
+    PmStatus: pmStatus,
+    PmApprovedBy: pmName || null,
+    PmApprovedAt: row.PmConfirmedAt || null,
+    PmNote: status === 'REJECTED' ? row.RejectReason || '' : '',
+    WarehouseStatus: warehouseStatus,
+    WarehouseApprovedBy: whName || null,
+    WarehouseApprovedAt: row.WarehouseConfirmedAt || null,
+    WarehouseNote:
+      [row.RdOpConfirm ? `OP: ${row.RdOpConfirm}` : '', row.NpiLineConfirm ? `NPI: ${row.NpiLineConfirm}` : '']
+        .filter(Boolean)
+        .join(' · ') || '',
   };
 };
 
@@ -97,6 +170,7 @@ const buildLogSnapshot = (lines) =>
         lines.map((l) => ({
           STT: l.STT,
           MaterialID: l.MaterialID,
+          ModelName: l.ModelName || l.Model || null,
           MaterialDescription: l.MaterialDescription,
           ModelConfigName: l.ModelConfigName,
           LG_PartNo: l.LG_PartNo,
@@ -256,10 +330,29 @@ exports.createRequest = async (req, res) => {
 
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i];
+      const mbomIdVal = l.MbomId || l.mbomId ? Number(l.MbomId ?? l.mbomId) : null;
+      let resolvedModelName = (l.ModelName ?? l.modelName ?? l.Model ?? l.model ?? '').trim() || null;
+
+      // Fallback tu dong lay ModelName tu dbo.MbomConfigs neu client truyen MbomId ma chua co ModelName
+      if (!resolvedModelName && mbomIdVal) {
+        try {
+          const mcRes = await new sql.Request(tx)
+            .input('MbomId', sql.Int, mbomIdVal)
+            .query('SELECT TOP 1 ModelName FROM dbo.MbomConfigs WHERE MbomId = @MbomId');
+          const dbModel = mcRes.recordset?.[0]?.ModelName;
+          if (dbModel && String(dbModel).trim()) {
+            resolvedModelName = String(dbModel).trim();
+          }
+        } catch (_) {
+          // Bo qua neu bang MbomConfigs chua co du lieu
+        }
+      }
+
       const lineData = {
         STT: i + 1,
-        MbomId: l.MbomId || l.mbomId ? Number(l.MbomId ?? l.mbomId) : null,
+        MbomId: mbomIdVal,
         MaterialID: l.MaterialID || l.materialId ? Number(l.MaterialID ?? l.materialId) : null,
+        ModelName: resolvedModelName,
         ModelConfigName: (l.ModelConfigName ?? l.modelConfigName ?? '').trim() || null,
         MaterialDescription: (l.MaterialDescription ?? l.materialDescription ?? '').trim() || null,
         LG_PartNo: (l.LG_PartNo ?? l.lgPartNo ?? '').trim() || null,
@@ -276,6 +369,7 @@ exports.createRequest = async (req, res) => {
         .input('MbomId', sql.Int, lineData.MbomId)
         .input('STT', sql.Int, lineData.STT)
         .input('MaterialID', sql.Int, lineData.MaterialID)
+        .input('ModelName', sql.NVarChar(100), lineData.ModelName)
         .input('ModelConfigName', sql.NVarChar(150), lineData.ModelConfigName)
         .input('MaterialDescription', sql.NVarChar(255), lineData.MaterialDescription)
         .input('LG_PartNo', sql.VarChar(100), lineData.LG_PartNo)
@@ -286,11 +380,11 @@ exports.createRequest = async (req, res) => {
         .input('IQC_Result', sql.VarChar(30), lineData.IQC_Result)
         .query(`
           INSERT INTO dbo.NPI_MaterialRequestLines (
-            RequestID, MbomId, STT, MaterialID, ModelConfigName, MaterialDescription,
+            RequestID, MbomId, STT, MaterialID, ModelName, ModelConfigName, MaterialDescription,
             LG_PartNo, Config, LotID, Quantity, Unit, IQC_Result
           )
           VALUES (
-            @RequestID, @MbomId, @STT, @MaterialID, @ModelConfigName, @MaterialDescription,
+            @RequestID, @MbomId, @STT, @MaterialID, @ModelName, @ModelConfigName, @MaterialDescription,
             @LG_PartNo, @Config, @LotID, @Quantity, @Unit, @IQC_Result
           );
         `);
@@ -310,6 +404,20 @@ exports.createRequest = async (req, res) => {
       null
     );
 
+    // Trigger thong bao cho PM phu trach (hoac toan bo PM) + Admin co quyen duyet NPI
+    const adminRecipients = await getUserIdsByRoles(pool, [ROLES.ADMIN]);
+    const pmRecipients = assignedPmUserId
+      ? [Number(assignedPmUserId), ...adminRecipients]
+      : await getUserIdsByRoles(pool, [ROLES.PM, ROLES.ADMIN]);
+    await createNotificationsSafe(pool, pmRecipients, {
+      senderUserId: actor.userId,
+      type: NOTIFICATION_TYPES.MATERIAL_REQUEST_NEW,
+      referenceType: REFERENCE_TYPES.MATERIAL_REQUEST,
+      referenceId: createdRequestId,
+      title: `Yêu cầu cấp liệu mới #${docNo}`,
+      message: `${requesterFullName} vừa gửi yêu cầu cấp liệu #${docNo} đang chờ PM phê duyệt.`,
+    });
+
     return res.status(201).json({
       success: true,
       message: 'Đã gửi phiếu cấp phát NPI tới R&D PM để xin xác nhận',
@@ -321,13 +429,14 @@ exports.createRequest = async (req, res) => {
   }
 };
 
-// 2. Lấy danh sách phiếu
+// 2. Lấy danh sách phiếu (Row-level security: Admin / WareHouse / PM xem toàn bộ; Engineer / User chỉ xem phiếu của chính mình)
 exports.listRequests = async (req, res) => {
   const pool = getPool(req);
-  const actor = getActor(req);
   const { status, queue } = req.query;
 
   try {
+    const actor = await resolveLiveActor(pool, req);
+    const canViewAll = isAdmin(actor) || isWarehouseStaff(actor) || isPmUser(actor);
     const request = pool.request();
     const whereClauses = ['1=1'];
 
@@ -336,7 +445,15 @@ exports.listRequests = async (req, res) => {
       whereClauses.push('r.Status = @Status');
     }
 
-    if (queue === 'pm_pending') {
+    if (!canViewAll) {
+      // Bắt buộc lọc theo chính chủ với Engineer / User / QA... (không bao giờ trả phiếu của người khác)
+      const currentUserId = Number(actor.userId);
+      if (!Number.isInteger(currentUserId) || currentUserId <= 0) {
+        return res.status(401).json({ success: false, message: 'Chưa xác thực người dùng.' });
+      }
+      request.input('CurrentUserId', sql.Int, currentUserId);
+      whereClauses.push('r.RequesterUserID = @CurrentUserId');
+    } else if (queue === 'pm_pending') {
       whereClauses.push("r.Status = 'PENDING_PM'");
       if (!isAdmin(actor)) {
         request.input('UserId', sql.Int, Number(actor.userId));
@@ -363,13 +480,52 @@ exports.listRequests = async (req, res) => {
       ORDER BY r.CreatedAt DESC;
     `);
     const cleaned = (result.recordset || []).map(normalizeRequestRecord);
+
+    // Tối ưu chống N+1: hỗ trợ ?includeLines=1 để tải toàn bộ dòng vật tư trong 1 query duy nhất
+    const includeLines = req.query.includeLines === '1' || req.query.includeLines === 'true';
+    if (includeLines && cleaned.length > 0) {
+      const ids = cleaned.map((r) => Number(r.RequestID)).filter((id) => Number.isInteger(id) && id > 0);
+      if (ids.length > 0) {
+        const linesReq = pool.request();
+        const placeholders = ids.map((id, idx) => {
+          linesReq.input(`rid_${idx}`, sql.Int, id);
+          return `@rid_${idx}`;
+        });
+        const linesRes = await linesReq.query(`
+          SELECT
+            l.*,
+            COALESCE(NULLIF(LTRIM(RTRIM(l.ModelName)), N''), mc.ModelName) AS ResolvedModelName
+          FROM dbo.NPI_MaterialRequestLines l
+          LEFT JOIN dbo.MbomConfigs mc ON l.MbomId = mc.MbomId
+          WHERE l.RequestID IN (${placeholders.join(', ')})
+          ORDER BY l.RequestID DESC, l.STT ASC;
+        `);
+
+        const linesByReqId = new Map();
+        for (const row of linesRes.recordset || []) {
+          const { ResolvedModelName, ...rest } = row;
+          const modelVal = ResolvedModelName || rest.ModelName || null;
+          const normalized = { ...rest, ModelName: modelVal, Model: modelVal };
+          const key = Number(row.RequestID);
+          if (!linesByReqId.has(key)) linesByReqId.set(key, []);
+          linesByReqId.get(key).push(normalized);
+        }
+
+        const withLines = cleaned.map((h) => ({
+          ...h,
+          lines: linesByReqId.get(Number(h.RequestID)) || [],
+        }));
+        return res.json({ success: true, data: withLines });
+      }
+    }
+
     return res.json({ success: true, data: cleaned });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }
 };
 
-// 3. Lấy chi tiết 1 phiếu + danh sách dòng vật tư
+// 3. Lấy chi tiết 1 phiếu + danh sách dòng vật tư + nhật ký đối chiếu (Row-level security)
 exports.getRequestById = async (req, res) => {
   const pool = getPool(req);
   const requestId = Number(req.params.id);
@@ -378,6 +534,7 @@ exports.getRequestById = async (req, res) => {
   }
 
   try {
+    const actor = await resolveLiveActor(pool, req);
     const reqHeader = await pool
       .request()
       .input('RequestID', sql.Int, requestId)
@@ -398,14 +555,105 @@ exports.getRequestById = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Không tìm thấy phiếu yêu cầu' });
     }
 
-    const reqLines = await pool
-      .request()
-      .input('RequestID', sql.Int, requestId)
-      .query('SELECT * FROM dbo.NPI_MaterialRequestLines WHERE RequestID = @RequestID ORDER BY STT ASC');
+    const headerRow = reqHeader.recordset[0];
+    const canViewAll = isAdmin(actor) || isWarehouseStaff(actor) || isPmUser(actor);
+    if (!canViewAll && Number(headerRow.RequesterUserID) !== Number(actor.userId)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Bạn chỉ có quyền xem chi tiết phiếu yêu cầu của chính mình.',
+      });
+    }
+
+    const [reqLines, reqLogs] = await Promise.all([
+      pool
+        .request()
+        .input('RequestID', sql.Int, requestId)
+        .query(`
+          SELECT
+            l.*,
+            COALESCE(NULLIF(LTRIM(RTRIM(l.ModelName)), N''), mc.ModelName) AS ResolvedModelName
+          FROM dbo.NPI_MaterialRequestLines l
+          LEFT JOIN dbo.MbomConfigs mc ON l.MbomId = mc.MbomId
+          WHERE l.RequestID = @RequestID
+          ORDER BY l.STT ASC;
+        `),
+      pool
+        .request()
+        .input('RequestID', sql.Int, requestId)
+        .query(`
+          SELECT LogID, RequestID, ActionType, StepName, ActorUserID, ActorName, ActorRole,
+                 SignatureText, Note, RejectReason, CreatedAt
+          FROM dbo.NPI_MaterialRequestLogs
+          WHERE RequestID = @RequestID
+          ORDER BY CreatedAt ASC, LogID ASC;
+        `)
+        .catch(() => ({ recordset: [] })),
+    ]);
+
+    const normalizedLines = (reqLines.recordset || []).map((row) => {
+      const { ResolvedModelName, ...rest } = row;
+      const modelVal = ResolvedModelName || rest.ModelName || null;
+      return {
+        ...rest,
+        ModelName: modelVal,
+        Model: modelVal,
+      };
+    });
 
     return res.json({
       success: true,
-      data: { ...normalizeRequestRecord(reqHeader.recordset[0]), lines: reqLines.recordset },
+      data: {
+        ...normalizeRequestRecord(headerRow),
+        lines: normalizedLines,
+        logs: reqLogs.recordset || [],
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// 3b. GET /api/npi-requests/:id/logs — Nhật ký phê duyệt PM & Warehouse của phiếu (Row-level security)
+exports.getRequestLogs = async (req, res) => {
+  const pool = getPool(req);
+  const requestId = Number(req.params.id);
+  if (!Number.isInteger(requestId) || requestId <= 0) {
+    return res.status(400).json({ success: false, message: 'RequestID không hợp lệ' });
+  }
+
+  try {
+    const actor = await resolveLiveActor(pool, req);
+    const headerRes = await pool
+      .request()
+      .input('RequestID', sql.Int, requestId)
+      .query('SELECT RequestID, RequesterUserID FROM dbo.NPI_MaterialRequests WHERE RequestID = @RequestID');
+
+    if (headerRes.recordset.length === 0) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy phiếu yêu cầu' });
+    }
+
+    const canViewAll = isAdmin(actor) || isWarehouseStaff(actor) || isPmUser(actor);
+    if (!canViewAll && Number(headerRes.recordset[0].RequesterUserID) !== Number(actor.userId)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Bạn chỉ có quyền xem lịch sử phiếu yêu cầu của chính mình.',
+      });
+    }
+
+    const logsRes = await pool
+      .request()
+      .input('RequestID', sql.Int, requestId)
+      .query(`
+        SELECT LogID, RequestID, ActionType, StepName, ActorUserID, ActorName, ActorRole,
+               SignatureText, Note, RejectReason, CreatedAt
+        FROM dbo.NPI_MaterialRequestLogs
+        WHERE RequestID = @RequestID
+        ORDER BY CreatedAt ASC, LogID ASC;
+      `);
+
+    return res.json({
+      success: true,
+      data: logsRes.recordset || [],
     });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -491,6 +739,36 @@ exports.pmConfirmRequest = async (req, res) => {
       action === 'APPROVE' ? `R&D PM ký xác nhận: ${signatureText}` : 'R&D PM từ chối phiếu',
       action === 'REJECT' ? String(rejectReason).trim() : null
     );
+
+    // Trigger thong bao sau khi PM duyet / tu choi
+    if (action === 'APPROVE') {
+      await createNotificationsSafe(pool, current.RequesterUserID, {
+        senderUserId: actor.userId,
+        type: NOTIFICATION_TYPES.MATERIAL_PM_APPROVED,
+        referenceType: REFERENCE_TYPES.MATERIAL_REQUEST,
+        referenceId: requestId,
+        title: `PM đã duyệt phiếu cấp liệu #${current.DocNo}`,
+        message: `Yêu cầu #${current.DocNo} của bạn đã được PM ${signatureText} phê duyệt, đang chuyển sang Kho (Warehouse) xử lý.`,
+      });
+      const whRecipients = await getUserIdsByRoles(pool, [ROLES.WAREHOUSE, ROLES.ADMIN]);
+      await createNotificationsSafe(pool, whRecipients, {
+        senderUserId: actor.userId,
+        type: NOTIFICATION_TYPES.MATERIAL_PM_APPROVED,
+        referenceType: REFERENCE_TYPES.MATERIAL_REQUEST,
+        referenceId: requestId,
+        title: `Phiếu cấp liệu #${current.DocNo} chờ Kho xuất`,
+        message: `Yêu cầu #${current.DocNo} đã được PM ${signatureText} duyệt, chờ Kho xác nhận xuất vật tư.`,
+      });
+    } else {
+      await createNotificationsSafe(pool, current.RequesterUserID, {
+        senderUserId: actor.userId,
+        type: NOTIFICATION_TYPES.MATERIAL_PM_REJECTED,
+        referenceType: REFERENCE_TYPES.MATERIAL_REQUEST,
+        referenceId: requestId,
+        title: `PM từ chối phiếu cấp liệu #${current.DocNo}`,
+        message: `Yêu cầu #${current.DocNo} của bạn đã bị PM ${signatureText} từ chối. Lý do: ${String(rejectReason || '').trim() || 'Không ghi lý do'}.`,
+      });
+    }
 
     return res.json({
       success: true,
@@ -734,6 +1012,16 @@ exports.warehouseConfirmRequest = async (req, res) => {
       null
     );
 
+    // Trigger thong bao cho nguoi tao phieu khi Kho hoan tat cap phat
+    await createNotificationsSafe(pool, header.RequesterUserID, {
+      senderUserId: actor.userId,
+      type: NOTIFICATION_TYPES.MATERIAL_WAREHOUSE_APPROVED,
+      referenceType: REFERENCE_TYPES.MATERIAL_REQUEST,
+      referenceId: requestId,
+      title: `Kho đã hoàn tất cấp phát #${header.DocNo}`,
+      message: `Kho (${warehouseSig}) đã duyệt và chuẩn bị xong vật tư cho phiếu #${header.DocNo}. Bạn có thể đến nhận ngay.`,
+    });
+
     return res.json({
       success: true,
       message: 'R&D Warehouse Staff đã xác nhận cấp phát và cập nhật tồn kho thành công',
@@ -742,5 +1030,37 @@ exports.warehouseConfirmRequest = async (req, res) => {
   } catch (err) {
     try { await tx.rollback(); } catch (_) {}
     return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// 6. Xuất Excel bản cứng ký tay trực tiếp từ form (KHÔNG bắt buộc gửi duyệt PM)
+exports.exportExcelManual = async (req, res) => {
+  try {
+    const { requestDate, requesterName, pmName, remark, lines } = req.body || {};
+    if (!Array.isArray(lines) || lines.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Cần có ít nhất 1 dòng vật tư để xuất file Excel.',
+      });
+    }
+
+    const { buffer, fileName } = await generateNpiIssuanceExcel({
+      requestDate,
+      requesterName: stripEmailPrefix(requesterName) || '',
+      pmName: stripEmailPrefix(pmName) || '',
+      remark: remark || '',
+      lines,
+    });
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('X-Export-Filename', fileName);
+    return res.send(Buffer.from(buffer));
+  } catch (err) {
+    console.error('Lỗi xuất Excel phiếu NPI:', err);
+    return res.status(500).json({
+      success: false,
+      message: 'Không thể tạo file Excel: ' + err.message,
+    });
   }
 };

@@ -27,4 +27,18 @@ export const uploadAvatar = async (url) => {
     return returnedUrl;
 };
 
-export default { getMyProfile, updateMyProfile, uploadAvatar };
+export const uploadProfileCover = async (file) => {
+    if (!getToken()) throw new Error('Không tìm thấy token xác thực.');
+    const formData = new FormData();
+    formData.append('image', file);
+
+    const { data } = await apiClient.post('/users/me/cover-upload', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    if (!data?.success || !data?.imageUrl) {
+        throw new Error(data?.message || 'Không thể tải ảnh bìa lên máy chủ.');
+    }
+    return data.imageUrl;
+};
+
+export default { getMyProfile, updateMyProfile, uploadAvatar, uploadProfileCover };

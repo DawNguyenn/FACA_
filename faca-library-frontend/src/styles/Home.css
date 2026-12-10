@@ -3,7 +3,7 @@
    ========================================================== */
 
 .home-container {
-    max-width: 1200px;
+    max-width: 1320px;
     margin: 0 auto;
     padding: 2rem 1.5rem;
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -11,11 +11,17 @@
     -moz-osx-font-smoothing: grayscale;
 }
 
-/* ====== Hero Banner KPI (tone màu tối hiện đại) ====== */
+/* ====== Hero Banner KPI (Full-bleed background phủ toàn bộ chiều cao khung banner) ====== */
 .home-hero {
+    position: relative;
+    width: 100%;
+    height: 460px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
     background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
     border-radius: 16px;
-    padding: 3rem 2.5rem;
+    padding: 0;
     color: #f8fafc;
     box-shadow: 0 24px 48px -16px rgba(2, 6, 23, 0.55);
 }
@@ -23,52 +29,60 @@
 .home-hero-badge {
     display: inline-flex;
     align-items: center;
-    padding: 7px 16px;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 6px 14px;
     border-radius: 999px;
-    background-color: #c00000;
+    background-color: var(--brand-primary, #c8102e);
     color: #ffffff;
-    font-size: 0.75rem;
+    font-size: 0.72rem;
     font-weight: 700;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    margin-bottom: 1.4rem;
+    margin-bottom: 0.85rem;
 }
 
 .home-hero-title {
-    margin: 0 0 0.75rem;
-    font-size: clamp(2rem, 4vw, 3rem);
+    margin: 0 0 0.65rem;
+    font-size: clamp(1.75rem, 3.2vw, 2.5rem);
     font-weight: 800;
     color: #ffffff;
     letter-spacing: -0.02em;
     line-height: 1.2;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
 }
 
 .home-hero-desc {
     max-width: 640px;
-    margin: 0 0 2rem;
-    font-size: 1.05rem;
-    line-height: 1.65;
+    margin: 0;
+    font-size: 0.98rem;
+    line-height: 1.55;
     color: #cbd5e1;
-}
-
-/* ====== Hero Slider (vùng banner động phía trên Stat Card) ====== */
-.home-hero {
-    position: relative;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
     overflow: hidden;
-    /* Bỏ padding trên/trái/phải để slider full-bleed phủ kín nền;
-       chỉ giữ padding dưới cho khối Stat Card. */
-    padding: 0 0 2.5rem;
 }
 
-/* Slider chiếm full chiều rộng + chiều cao vùng banner, min 320px cho thoáng */
+/* ====== Hero Slider (tràn 100% khung .home-hero, ảnh nền phủ trọn cả vùng thẻ KPI bên dưới) ====== */
 .home-hero-slider {
     position: relative;
     width: 100%;
-    min-height: 320px;
+    flex: 1 1 0;
+    height: 100%;
+    min-height: 0;
     display: flex;
     flex-direction: column;
-    justify-content: center;
-    padding: 3rem 2.5rem 3.25rem;
+    justify-content: flex-end;
+    padding: 0;
+    border-radius: inherit;
     outline: none;
     overflow: hidden;
 }
@@ -76,8 +90,10 @@
 .home-hero-bg {
     position: absolute;
     inset: 0;
+    z-index: 0;
     width: 100%;
     height: 100%;
+    border-radius: inherit;
     background-size: cover;
     background-position: center;
     background-repeat: no-repeat;
@@ -121,8 +137,10 @@
 .home-hero-grid-overlay {
     position: absolute;
     inset: 0;
+    z-index: 1;
     width: 100%;
     height: 100%;
+    border-radius: inherit;
     pointer-events: none;
     object-fit: cover;
     background-image:
@@ -136,27 +154,129 @@
 .home-hero-shade {
     position: absolute;
     inset: 0;
+    z-index: 1;
     width: 100%;
     height: 100%;
+    border-radius: inherit;
     pointer-events: none;
     background: linear-gradient(to right, rgba(2, 6, 23, 0.92) 0%, rgba(15, 23, 42, 0.7) 45%, transparent 100%);
 }
 
+/* Khối slide hợp nhất: ảnh nền + lớp phủ gradient + nội dung chuyển động đồng bộ 1 khối liền mạch */
+.home-hero-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    padding: 2rem 2.5rem 2.75rem;
+    border-radius: inherit;
+    overflow: hidden;
+    opacity: 0;
+    transform: translate3d(18px, 0, 0) scale(1.012);
+    transition:
+        opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1),
+        transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+    pointer-events: none;
+    will-change: opacity, transform;
+}
+
+.home-hero-layer.is-active {
+    z-index: 2;
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    pointer-events: auto;
+}
+
+.home-hero-slider--with-stats .home-hero-layer {
+    padding: 2rem 2.5rem 8.4rem;
+}
+
+/* Ảnh nền tùy chỉnh do Admin upload / nhập URL */
+.home-hero-custom-img {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    object-fit: cover;
+    object-position: center;
+    pointer-events: none;
+}
+
+/* Làm mờ nhẹ CHỈ ở vùng nền sau khối chữ bên trái, tan dần hoàn toàn sang phải nhờ mask */
+.home-hero-custom-blur {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    pointer-events: none;
+    backdrop-filter: blur(3px);
+    -webkit-backdrop-filter: blur(3px);
+    mask-image: linear-gradient(
+        90deg,
+        #000 0%,
+        #000 32%,
+        rgba(0, 0, 0, 0.45) 52%,
+        transparent 70%
+    );
+    -webkit-mask-image: linear-gradient(
+        90deg,
+        #000 0%,
+        #000 32%,
+        rgba(0, 0, 0, 0.45) 52%,
+        transparent 70%
+    );
+}
+
+/* Lớp phủ Linear-Gradient hòa quyện từ tông dark bên trái -> transparent bên phải + làm dịu cực nhẹ mép đáy */
+.home-hero-custom-overlay {
+    --hero-ov-start: 0.94;
+    --hero-ov-mid: 0.65;
+    --hero-ov-soft: 0.27;
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    pointer-events: none;
+    background:
+        linear-gradient(
+            to top,
+            rgba(11, 22, 34, 0.42) 0%,
+            rgba(11, 22, 34, 0.14) 24%,
+            transparent 46%
+        ),
+        linear-gradient(
+            90deg,
+            rgba(15, 23, 42, var(--hero-ov-start)) 0%,
+            rgba(15, 23, 42, var(--hero-ov-start)) 24%,
+            rgba(15, 23, 42, var(--hero-ov-mid)) 48%,
+            rgba(15, 23, 42, var(--hero-ov-soft)) 68%,
+            rgba(15, 23, 42, 0) 88%,
+            transparent 100%
+        );
+}
+
 .home-hero-slide {
     position: relative;
-    z-index: 1;
+    z-index: 10;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 2rem;
     width: 100%;
-    min-height: 240px;
-    padding-bottom: 0.5rem;
+    height: 100%;
+    overflow: hidden;
 }
 
 .home-hero-copy {
     position: relative;
-    z-index: 1;
+    z-index: 10;
     max-width: 620px;
     /* Lùi khối chữ vào trong ~56px để tách khỏi nút mũi tên trái */
     padding-left: 3.5rem;
@@ -267,24 +387,27 @@
     box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45), 0 0 18px var(--hero-glow);
 }
 
-/* Mũi tên + dots điều hướng thủ công — gọn sát mép trong khung banner */
+/* Mũi tên + dots điều hướng thủ công — kính mờ nổi khối (Glassmorphism) đè trên ảnh nền */
 .home-hero-arrow {
     position: absolute;
-    top: 50%;
+    top: 40%;
     transform: translateY(-50%);
-    z-index: 3;
+    z-index: 20;
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 32px;
-    height: 32px;
+    width: 36px;
+    height: 36px;
     border-radius: 50%;
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    background: rgba(255, 255, 255, 0.08);
-    color: #e2e8f0;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    background: rgba(11, 22, 34, 0.55);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    box-shadow: 0 6px 18px rgba(2, 6, 23, 0.35);
+    color: #f8fafc;
     cursor: pointer;
-    opacity: 0;
-    transition: opacity 0.25s ease, background-color 0.25s ease;
+    opacity: 0.82;
+    transition: opacity 0.25s ease, background-color 0.25s ease, border-color 0.25s ease, transform 0.25s ease;
 }
 
 .home-hero-slider:hover .home-hero-arrow,
@@ -293,26 +416,32 @@
 }
 
 .home-hero-arrow:hover {
-    background: rgba(255, 255, 255, 0.18);
+    background: rgba(15, 28, 44, 0.78);
+    border-color: rgba(255, 255, 255, 0.38);
+    transform: translateY(-50%) scale(1.06);
 }
 
 .home-hero-arrow--prev {
-    left: 14px;
+    left: 16px;
 }
 
 .home-hero-arrow--next {
-    right: 14px;
+    right: 16px;
 }
 
 .home-hero-dots {
     position: absolute;
     left: 6rem;
     bottom: 1rem;
-    z-index: 3;
+    z-index: 20;
     display: flex;
     align-items: center;
     gap: 8px;
     margin-top: 0;
+}
+
+.home-hero-slider--with-stats .home-hero-dots {
+    bottom: 7.45rem;
 }
 
 .home-hero-dot {
@@ -332,38 +461,38 @@
     box-shadow: 0 0 12px rgba(255, 255, 255, 0.6);
 }
 
-/* ====== KPI Stats Bar — độc lập nửa dưới, không bị slider phía trên ảnh hưởng ====== */
+/* ====== KPI Stats Bar — Glassmorphism nổi khối trực tiếp trên ảnh nền full-bleed ====== */
 .home-stats {
     position: relative;
-    z-index: 1;
+    z-index: 20;
+    flex-shrink: 0;
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 1rem;
-    margin: 0 2.5rem;
-    padding-top: 1.75rem;
-    border-top: 1px solid rgba(255, 255, 255, 0.12);
-}
-
-@media (min-width: 1025px) {
-    .home-stats {
-        grid-template-columns: repeat(4, 1fr);
-    }
+    margin: auto 2.5rem 1.5rem;
+    padding-top: 0;
+    border-top: none;
 }
 
 .home-stat-item {
     display: flex;
     align-items: center;
     gap: 0.9rem;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 12px;
-    padding: 1rem 1.25rem;
-    transition: background-color 0.25s ease, transform 0.25s ease;
+    background: rgba(11, 22, 34, 0.6);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 13px;
+    padding: 0.95rem 1.2rem;
+    box-shadow: 0 10px 26px rgba(2, 6, 23, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    transition: background-color 0.25s ease, border-color 0.25s ease, transform 0.25s ease, box-shadow 0.25s ease;
 }
 
 .home-stat-item:hover {
-    background: rgba(255, 255, 255, 0.1);
-    transform: translateY(-2px);
+    background: rgba(15, 28, 44, 0.74);
+    border-color: rgba(255, 255, 255, 0.28);
+    box-shadow: 0 14px 32px rgba(2, 6, 23, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    transform: translateY(-3px);
 }
 
 .home-stat-item > div {
@@ -381,7 +510,7 @@
 
 .home-stat-label {
     font-size: 0.8rem;
-    color: #94a3b8;
+    color: #cbd5e1;
     font-weight: 500;
     margin-top: 2px;
 }
@@ -402,20 +531,20 @@
 
 .home-features-grid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    grid-auto-rows: minmax(300px, auto);
-    gap: 1.25rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+    gap: 24px;
 }
 
 @media (min-width: 768px) {
     .home-features-grid {
-        grid-template-columns: repeat(2, 1fr);
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
 
 @media (min-width: 1025px) {
     .home-features-grid {
-        grid-template-columns: repeat(4, 1fr);
+        grid-template-columns: repeat(4, minmax(0, 1fr));
     }
 }
 
@@ -423,6 +552,8 @@
     display: flex;
     flex-direction: column;
     align-items: flex-start;
+    height: 100%;
+    box-sizing: border-box;
     gap: 0.65rem;
     padding: 1.75rem;
     background: #ffffff;
@@ -431,14 +562,13 @@
     text-decoration: none;
     color: inherit;
     transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
-    /* Equal height cards via grid rows */
     margin: 0;
 }
 
 .home-feature-card:hover {
     transform: translateY(-6px);
     box-shadow: 0 20px 35px -12px rgba(0, 0, 0, 0.18);
-    border-color: #c00000;
+    border-color: var(--brand-primary, #c8102e);
 }
 
 .home-feature-icon {
@@ -446,7 +576,7 @@
     height: 56px;
     border-radius: 14px;
     background-color: #fff0f0;
-    color: #c00000;
+    color: var(--brand-primary, #c8102e);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -472,10 +602,11 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    margin-top: 0.5rem;
+    margin-top: auto;
+    padding-top: 20px;
     font-size: 0.85rem;
     font-weight: 700;
-    color: #c00000;
+    color: var(--brand-primary, #c8102e);
 }
 
 /* ====== Responsive ====== */
@@ -485,12 +616,63 @@
     }
 
     .home-hero {
-        padding: 0 0 1.5rem;
+        height: auto;
+        min-height: 540px;
+        padding: 0;
     }
 
     .home-hero-slider {
-        min-height: 280px;
-        padding: 2rem 1.5rem 3rem;
+        flex: 1 1 auto;
+        height: auto;
+        min-height: 540px;
+        padding: 0;
+    }
+
+    .home-hero-layer,
+    .home-hero-slider--with-stats .home-hero-layer {
+        align-items: flex-start;
+        padding: 1.75rem 1.25rem 18rem;
+    }
+
+    .home-hero-slider--with-stats .home-hero-dots {
+        left: 1.25rem;
+        bottom: 16.5rem;
+    }
+
+    .home-stats {
+        margin: auto 1.25rem 1.25rem;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.7rem;
+    }
+
+    .home-stat-item {
+        padding: 0.75rem 0.9rem;
+    }
+
+    /* Mobile: chuyển hướng gradient từ dưới lên trên để chữ luôn dễ đọc mà không che mất điểm nhấn ảnh */
+    .home-hero-custom-overlay {
+        background: linear-gradient(
+            0deg,
+            rgba(15, 23, 42, var(--hero-ov-start)) 0%,
+            rgba(15, 23, 42, var(--hero-ov-mid)) 58%,
+            rgba(15, 23, 42, var(--hero-ov-soft)) 84%,
+            rgba(15, 23, 42, 0.14) 100%
+        );
+    }
+
+    .home-hero-custom-blur {
+        mask-image: linear-gradient(
+            0deg,
+            #000 0%,
+            rgba(0, 0, 0, 0.65) 54%,
+            transparent 88%
+        );
+        -webkit-mask-image: linear-gradient(
+            0deg,
+            #000 0%,
+            rgba(0, 0, 0, 0.65) 54%,
+            transparent 88%
+        );
     }
 
     .home-hero-copy {
@@ -498,15 +680,7 @@
     }
 
     .home-hero-dots {
-        left: 1.5rem;
-    }
-
-    .home-stats {
-        margin: 0 1.5rem;
-    }
-
-    .home-stats {
-        grid-template-columns: 1fr;
+        left: 1.25rem;
     }
 
     .home-features-grid {
@@ -527,12 +701,44 @@
 }
 
 @media (min-width: 769px) and (max-width: 1024px) {
+    .home-hero {
+        height: 420px;
+        padding: 0;
+    }
+
+    .home-hero-slider {
+        padding: 0;
+    }
+
+    .home-hero-layer {
+        padding: 1.5rem 2rem 2.25rem;
+    }
+
+    .home-hero-slider--with-stats .home-hero-layer {
+        padding: 1.5rem 2rem 7.8rem;
+    }
+
+    .home-hero-slider--with-stats .home-hero-dots {
+        left: 5.5rem;
+        bottom: 6.9rem;
+    }
+
+    .home-stats {
+        margin: auto 2rem 1.25rem;
+        gap: 0.75rem;
+        padding-top: 0;
+    }
+
+    .home-stat-item {
+        padding: 0.75rem 0.9rem;
+    }
+
     .home-features-grid {
-        grid-template-columns: repeat(2, 1fr);
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
     .home-hero-art {
-        width: 170px;
-        height: 170px;
+        width: 150px;
+        height: 150px;
     }
 }

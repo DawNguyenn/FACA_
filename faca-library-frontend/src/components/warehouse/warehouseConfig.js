@@ -4,6 +4,8 @@
  * mà không vi phạm rule react-refresh (file component chỉ export component).
  */
 
+import { formatDateOnly, cleanDisplayText } from '../../utils/formatters';
+
 // Danh mục sheet mặc định, dùng khi backend chưa kịp phản hồi GET /warehouse/sources
 export const FALLBACK_SOURCES = [
     // 8 sheet dự án NPI
@@ -185,11 +187,17 @@ export const makeColumnLabel = (customColumns = []) => (col) => {
     return COLUMN_LABELS[col] || col;
 };
 
-/** Chuẩn hoá giá trị 1 ô để hiển thị: bỏ dấu " thừa, định dạng số kiểu vi-VN */
+/** Chuẩn hoá giá trị 1 ô để hiển thị: bỏ dấu " thừa, định dạng ngày DD/MM/YYYY & số kiểu vi-VN */
+const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}(?:T00:00:00(?:\.000)?Z)?$/;
+
 export const displayValue = (col, value) => {
     if (value === null || value === undefined) return '';
-    const cleaned = String(value).replace(/"/g, '').trim();
-    if (NUMERIC_COLS.has(col) && cleaned !== '' && !Number.isNaN(Number(cleaned))) {
+    const cleaned = cleanDisplayText(value);
+    if (!cleaned) return '';
+    if (isDateColumn(col) || ISO_DATE_ONLY_RE.test(cleaned)) {
+        return formatDateOnly(cleaned, '');
+    }
+    if (NUMERIC_COLS.has(col) && !Number.isNaN(Number(cleaned))) {
         return Number(cleaned).toLocaleString('vi-VN');
     }
     return cleaned;

@@ -1,5 +1,6 @@
 const { sql, poolPromise } = require('../config/db');
 const { parsePagination } = require('../utils/pagination');
+const { normalizeRowDatesForApi } = require('../utils/dataFormatters');
 const { bulkSaveData, getTableColumnMeta, coerceValue, bulkColumnType } = require('../services/bulkSaveService');
 const {
     getSheetMeta, upsertSheetMeta, buildSheetHeader, resolveUserName, toDateOrNull,
@@ -475,7 +476,7 @@ const listStaging = (sourceKey) => async (req, res) => {
             customColumns: customCols,
             sheetHeader,
             sheetTitle: sheetHeader ? sheetHeader.sheetTitle : null,
-            data: dataResult.recordset,
+            data: (dataResult.recordset || []).map(normalizeRowDatesForApi),
             pagination: {
                 page: safePage,
                 pageSize: limit,

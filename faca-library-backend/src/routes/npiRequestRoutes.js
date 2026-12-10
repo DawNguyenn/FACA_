@@ -24,8 +24,10 @@ router.use(async (req, res, next) => {
 });
 
 router.get('/pm-users', controller.getPmUsers);
+router.post('/export-excel', controller.exportExcelManual);
 router.post('/', controller.createRequest);
 router.get('/', controller.listRequests);
+router.get('/:id/logs', controller.getRequestLogs);
 router.get('/:id', controller.getRequestById);
 router.patch('/:id/pm-confirm', requirePmApproval, controller.pmConfirmRequest);
 router.patch('/:id/warehouse-confirm', requireWarehouseLab, controller.warehouseConfirmRequest);

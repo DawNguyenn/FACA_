@@ -1,4 +1,5 @@
-import { ShieldCheck, Cpu, Code } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ShieldCheck, Cpu, Code, HelpCircle } from 'lucide-react';
 import { useSmartTranslate } from '../../hooks/useSmartTranslate';
 import '../../styles/Footer.css';
 
@@ -20,6 +21,14 @@ const Footer = () => {
                             <Code size={12} className="author-code-icon" />
                             Crafted by <strong className="author-name">Dawn</strong>
                         </span>
+                        <span className="separator">•</span>
+                        <Link
+                            to="/help"
+                            className="inline-flex items-center gap-1 text-slate-500 transition-colors hover:text-[#C8102E] no-underline"
+                        >
+                            <HelpCircle size={12} />
+                            <span>{smartT('Hướng dẫn sử dụng')}</span>
+                        </Link>
                     </div>
                 </div>
 

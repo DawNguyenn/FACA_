@@ -1,4 +1,11 @@
 const { sql, poolPromise } = require('../config/db');
+const { ROLES } = require('../utils/roles');
+const {
+  NOTIFICATION_TYPES,
+  REFERENCE_TYPES,
+  getUserIdsByRoles,
+  createNotificationsSafe,
+} = require('../services/notificationService');
 const {
   getTableColumns,
   toPositiveIntOrNull,
@@ -381,6 +388,17 @@ async function createPickingRequest(req, res) {
 
     await transaction.commit();
 
+    // Trigger thong bao cho nhom Warehouse Staff & Admin khi co phieu nhat mau Lab moi
+    const labWhRecipients = await getUserIdsByRoles(pool, [ROLES.WAREHOUSE, ROLES.ADMIN]);
+    await createNotificationsSafe(pool, labWhRecipients, {
+      senderUserId: actorId,
+      type: NOTIFICATION_TYPES.LAB_PICKING_NEW,
+      referenceType: REFERENCE_TYPES.LAB_PICKING,
+      referenceId: pickingRequestId,
+      title: `Yêu cầu nhặt mẫu Lab mới #${createdHeader.RefNo}`,
+      message: `${requesterName} vừa gửi yêu cầu nhặt mẫu Lab #${createdHeader.RefNo} đang chờ Kho xác nhận tại Quản lý nhặt hàng Lab.`,
+    });
+
     // Theo quy trinh kiem duyet: buoc Tao phieu CHi luu PickingRequests (Status = 'PENDING')
     // va PickingRequestLines. TUYET DOI KHONG day thang vao dbo.issues / InventoryTransactions
     // truoc khi Warehouse Staff xac nhan tai lab-picking-manager.
@@ -734,6 +752,17 @@ async function updatePickingRequest(req, res) {
 
       // Tu choi / Huy: TUYET DOI KHONG day du lieu sang dbo.issues hay lab-view
       await transaction.commit();
+
+      const rejectActorName = req.user?.full_name || req.user?.fullName || req.user?.email || 'Warehouse Staff';
+      await createNotificationsSafe(pool, order.CreatedBy, {
+        senderUserId: actorId,
+        type: NOTIFICATION_TYPES.LAB_WAREHOUSE_REJECTED,
+        referenceType: REFERENCE_TYPES.LAB_PICKING,
+        referenceId: id,
+        title: `Kho từ chối phiếu mẫu Lab #${order.RefNo}`,
+        message: `Kho (${rejectActorName}) đã từ chối phiếu #${order.RefNo}.${rejectReason ? ` Lý do: ${rejectReason}.` : ''}`,
+      });
+
       return res.json({
         success: true,
         message: nextStatus === 'REJECTED' ? 'Đã từ chối phiếu yêu cầu mẫu Lab' : 'Đã hủy phiếu yêu cầu mẫu Lab',
@@ -901,6 +930,16 @@ async function updatePickingRequest(req, res) {
 
     await transaction.commit();
 
+    const confirmActorName = req.user?.full_name || req.user?.fullName || req.user?.email || 'Warehouse Staff';
+    await createNotificationsSafe(pool, order.CreatedBy, {
+      senderUserId: actorId,
+      type: NOTIFICATION_TYPES.LAB_WAREHOUSE_APPROVED,
+      referenceType: REFERENCE_TYPES.LAB_PICKING,
+      referenceId: id,
+      title: `Kho đã xác nhận phiếu mẫu Lab #${order.RefNo}`,
+      message: `Kho (${confirmActorName}) đã duyệt và chuẩn bị xong mẫu Lab cho phiếu #${order.RefNo}. Bạn có thể đến nhận ngay.`,
+    });
+
     return res.json({
       success: true,
       message: `Đã xác nhận phiếu yêu cầu mẫu Lab (${nextStatus}) và đồng bộ lên Lab-View`,
@@ -958,6 +997,46 @@ async function getInventoryTransactions(req, res) {
 
     const whereClauses = ['1 = 1'];
     const baseReq = pool.request();
+
+    // Row-level security: Admin / WareHouse / PM xem toàn bộ; Engineer / User chỉ xem giao dịch của chính mình
+    const actorUserId = toPositiveIntOrNull(req.user?.userId ?? req.user?.id ?? req.user?.user_id);
+    let actorRoleId = Number(req.user?.roleId ?? req.user?.role_id ?? 0);
+    let actorEmpCode = String(req.user?.employeeCode ?? req.user?.employee_code ?? '').trim();
+    if (actorUserId) {
+      try {
+        const uRes = await pool.request()
+          .input('ActorUid', sql.Int, actorUserId)
+          .query('SELECT TOP 1 role_id, ISNULL(employee_code, \'\') AS employee_code FROM dbo.users WHERE user_id = @ActorUid');
+        if (uRes.recordset && uRes.recordset.length > 0) {
+          actorRoleId = Number(uRes.recordset[0].role_id || actorRoleId);
+          actorEmpCode = String(uRes.recordset[0].employee_code || actorEmpCode).trim();
+        }
+      } catch (_) {
+        // Fallback sang roleId từ JWT
+      }
+    }
+
+    const canViewAllTx = [ROLES.ADMIN, ROLES.WAREHOUSE, ROLES.PM].includes(actorRoleId);
+    if (!canViewAllTx) {
+      if (!actorUserId) {
+        return res.status(401).json({ success: false, message: 'Chưa xác thực người dùng.' });
+      }
+      baseReq.input('CurrentUserId', sql.Int, actorUserId);
+      baseReq.input('CurrentEmpCode', sql.NVarChar(50), actorEmpCode || null);
+      whereClauses.push(`(
+        it.CreatedBy = @CurrentUserId
+        OR it.EmployeeID = @CurrentUserId
+        OR (@CurrentEmpCode IS NOT NULL AND UPPER(LTRIM(RTRIM(ISNULL(t.EmployeeCode, '')))) = UPPER(@CurrentEmpCode))
+        OR EXISTS (
+          SELECT 1 FROM dbo.PickingRequests pr
+          WHERE pr.RefNo = t.ReferenceNo AND pr.CreatedBy = @CurrentUserId
+        )
+        OR EXISTS (
+          SELECT 1 FROM dbo.NPI_MaterialRequests nr
+          WHERE nr.DocNo = t.ReferenceNo AND nr.RequesterUserID = @CurrentUserId
+        )
+      )`);
+    }
 
     if (status && status !== 'ALL') {
       if (status === 'IN_PROGRESS' || status === 'CONFIRMED') {
@@ -1030,6 +1109,7 @@ async function getInventoryTransactions(req, res) {
     const countRes = await baseReq.query(`
       SELECT COUNT(*) AS TotalRows
       FROM dbo.vw_Web_TransactionHistory t
+      LEFT JOIN dbo.InventoryTransactions it ON it.TransactionID = t.TransactionID
       WHERE ${whereSql};
     `);
     const totalRows = Number(countRes.recordset?.[0]?.TotalRows || 0);
@@ -1079,6 +1159,7 @@ async function getInventoryTransactions(req, res) {
         t.CreatedByName,
         t.CreatedAt
       FROM dbo.vw_Web_TransactionHistory t
+      LEFT JOIN dbo.InventoryTransactions it ON it.TransactionID = t.TransactionID
       WHERE ${whereSql}
       ORDER BY t.TransactionDate DESC, t.TransactionID DESC
       OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
@@ -1256,6 +1337,16 @@ async function deliverPickingRequest(req, res) {
     }
 
     await transaction.commit();
+
+    const deliverActorName = req.user?.full_name || req.user?.fullName || req.user?.email || 'Warehouse Staff';
+    await createNotificationsSafe(pool, order.CreatedBy, {
+      senderUserId: actorId,
+      type: NOTIFICATION_TYPES.LAB_WAREHOUSE_APPROVED,
+      referenceType: REFERENCE_TYPES.LAB_PICKING,
+      referenceId: id,
+      title: `Đã bàn giao mẫu Lab #${order.RefNo}`,
+      message: `Kho (${deliverActorName}) đã hoàn tất bàn giao mẫu Lab cho phiếu #${order.RefNo}. Bạn có thể nhận mẫu ngay.`,
+    });
 
     return res.json({
       success: true,

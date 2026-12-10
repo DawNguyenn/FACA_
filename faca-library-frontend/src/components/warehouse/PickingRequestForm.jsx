@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Input, Select, Form, AutoComplete, message } from 'antd';
+import { Input, Select, Form, AutoComplete } from 'antd';
 import {
   PlusCircleOutlined,
   CloseCircleOutlined,
@@ -13,6 +13,8 @@ import useLabModelConfigOptions from '../../hooks/useLabModelConfigOptions';
 import { getDefaultUserName } from '../../utils/userHelpers';
 import { filterOptionByText } from '../../utils/filterHelpers';
 import { formatDateOnly, getTodayDateStr } from '../../utils/vnDateTime';
+import { useToast } from '../../hooks/useToast';
+import { emitNotificationsRefresh } from '../../services/notificationService';
 import '../../styles/WarehouseForms.css';
 
 const FormItem = Form.Item;
@@ -41,6 +43,7 @@ const createEmptySampleLine = () => ({
 });
 
 export const LabPickingRequestForm = ({ onRequestCreated }) => {
+  const toast = useToast();
   const [form] = Form.useForm();
   const [lines, setLines] = useState(() => [createEmptySampleLine()]);
   const [loading, setLoading] = useState(false);
@@ -68,7 +71,7 @@ export const LabPickingRequestForm = ({ onRequestCreated }) => {
     try {
       const requesterName = (values.RequesterName || '').trim();
       if (!requesterName) {
-        message.error('Vui lòng nhập tên kỹ sư yêu cầu');
+        toast.error('Vui lòng nhập tên kỹ sư yêu cầu');
         return;
       }
 
@@ -124,9 +127,10 @@ export const LabPickingRequestForm = ({ onRequestCreated }) => {
         Lines: validLines,
       });
 
-      message.success(
+      toast.success(
         `Đã gửi phiếu yêu cầu ${validLines.length} mẫu Lab (${refNo}) — đang chờ nhân viên kho xác nhận tại Quản lý nhặt hàng Lab`
       );
+      emitNotificationsRefresh();
       onRequestCreated?.();
       setLines([createEmptySampleLine()]);
       form.setFieldsValue({ Note: '' });
@@ -136,7 +140,7 @@ export const LabPickingRequestForm = ({ onRequestCreated }) => {
     } catch (error) {
       const msg =
         error.response?.data?.message || error.message || 'Lỗi gửi yêu cầu mẫu Lab';
-      message.error(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
@@ -152,7 +156,7 @@ export const LabPickingRequestForm = ({ onRequestCreated }) => {
                 Phiếu yêu cầu cấp / lấy mẫu Lab
               </h2>
               <p className="warehouse-form-subtitle">
-                Mỗi dòng là 1 mẫu theo Barcode / VCM_ID phục vụ kiểm nghiệm chất lượng — không trừ tồn kho lô.
+                Mỗi dòng là 1 mẫu theo Barcode / VCM_ID.
               </p>
             </div>
             <button
@@ -190,7 +194,7 @@ export const LabPickingRequestForm = ({ onRequestCreated }) => {
                 </FormItem>
 
                 <FormItem label="Ghi chú (Note)" name="Note">
-                  <Input placeholder="Mục đích kiểm nghiệm / ghi chú" />
+                  <Input placeholder="" />
                 </FormItem>
               </div>
             </div>
@@ -229,7 +233,7 @@ export const LabPickingRequestForm = ({ onRequestCreated }) => {
                     </div>
 
                     <div className="warehouse-material-field" style={{ flex: '1.1 1 130px' }}>
-                      <label>Loại mẫu (Sample_Type)</label>
+                      <label>Loại mẫu</label>
                       <Select
                         allowClear
                         value={item.Sample_Type || undefined}

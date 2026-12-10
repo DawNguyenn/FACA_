@@ -9,6 +9,8 @@
  * distinct, thêm/xoá cột). Không cần API riêng cho Lab.
  */
 
+import { formatDateOnly, cleanDisplayText } from '../../utils/formatters';
+
 // 13 sheet Lab mặc định (dùng khi backend chưa kịp phản hồi GET /warehouse/sources).
 // SourceKey khớp với migration sql/create_lab_tables.sql.
 export const LAB_FALLBACK_SOURCES = [
@@ -114,10 +116,17 @@ export const makeLabColumnLabel = (customColumns = []) => (col) => {
     return LAB_COLUMN_LABELS[col] || col;
 };
 
-/** Chuẩn hoá giá trị 1 ô để hiển thị (bỏ dấu " thừa). */
+/** Chuẩn hoá giá trị 1 ô để hiển thị (bỏ dấu " thừa & định dạng ngày DD/MM/YYYY). */
+const LAB_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:T00:00:00(?:\.000)?Z)?$/;
+
 export const labDisplayValue = (col, value) => {
     if (value === null || value === undefined) return '';
-    return String(value).replace(/"/g, '').trim();
+    const cleaned = cleanDisplayText(value);
+    if (!cleaned) return '';
+    if (isDateColumn(col) || LAB_ISO_DATE_RE.test(cleaned)) {
+        return formatDateOnly(cleaned, '');
+    }
+    return cleaned;
 };
 
 // Template dự phòng riêng cho modal "Tạo sheet Lab mới" của trang Quản lý Lab

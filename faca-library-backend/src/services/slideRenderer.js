@@ -234,7 +234,7 @@ try {
         }
         $exported++
     }
-    Write-Output "OK:$total:$exported"
+    Write-Output "OK:$($total):$($exported)"
 } finally {
     if ($pres -ne $null) { try { $pres.Close() } catch {} }
     if ($ppt -ne $null) { try { $ppt.Quit() } catch {} }

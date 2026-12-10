@@ -5,7 +5,6 @@ import {
   Modal,
   Input,
   Tag,
-  message,
   Space,
   Typography,
   Badge,
@@ -30,7 +29,10 @@ import {
 import { canApproveMaterialRequestUser } from '../services/authUtils';
 import { getCurrentUser, stripEmailPrefix } from '../utils/userHelpers';
 import { formatVnDate, formatVnDateTime } from '../utils/vnDateTime';
+import { useToast } from '../hooks/useToast';
+import { emitNotificationsRefresh } from '../services/notificationService';
 import { NPI_LINE_COLUMNS as LINE_COLUMNS, NPI_PM_STATUS_BADGE as STATUS_BADGE } from '../components/npi/npiConfig';
+import NpiQuantitySummaryBar from '../components/npi/NpiQuantitySummaryBar';
 import {
   PageContainer,
   PageHeaderCard,
@@ -40,6 +42,7 @@ import {
 const { Text } = Typography;
 
 export const NpiPmConfirmPage = () => {
+  const toast = useToast();
   const currentUser = getCurrentUser();
   const canApprovePm = canApproveMaterialRequestUser(currentUser);
   const currentUserId = currentUser?.user_id ?? currentUser?.userId ?? currentUser?.id ?? null;
@@ -85,11 +88,11 @@ export const NpiPmConfirmPage = () => {
     try {
       await Promise.all([fetchPendingRequests(), fetchHistoryRequests()]);
     } catch (err) {
-      message.error(`Không tải được dữ liệu phiếu NPI: ${err.response?.data?.message || err.message}`);
+      toast.error(`Không tải được dữ liệu phiếu NPI: ${err.response?.data?.message || err.message}`);
     } finally {
       setLoading(false);
     }
-  }, [fetchPendingRequests, fetchHistoryRequests]);
+  }, [fetchPendingRequests, fetchHistoryRequests, toast]);
 
   useEffect(() => {
     let active = true;
@@ -105,12 +108,12 @@ export const NpiPmConfirmPage = () => {
         setHistoryList(all.filter((r) => ['PENDING_WAREHOUSE', 'COMPLETED', 'REJECTED'].includes(r.Status)));
       } catch (err) {
         if (active) {
-          message.error(`Không tải được dữ liệu phiếu NPI: ${err.response?.data?.message || err.message}`);
+          toast.error(`Không tải được dữ liệu phiếu NPI: ${err.response?.data?.message || err.message}`);
         }
       }
     })();
     return () => { active = false; };
-  }, []);
+  }, [toast]);
 
   const filteredHistory = useMemo(() => {
     if (historyFilter === 'APPROVED') {
@@ -135,7 +138,7 @@ export const NpiPmConfirmPage = () => {
       setSelectedRequest((prev) => ({ ...prev, ...detail }));
       setReviewLines(Array.isArray(detail.lines) ? detail.lines : []);
     } catch (err) {
-      message.error(`Không tải được chi tiết vật tư: ${err.response?.data?.message || err.message}`);
+      toast.error(`Không tải được chi tiết vật tư: ${err.response?.data?.message || err.message}`);
     } finally {
       setReviewLoading(false);
     }
@@ -145,7 +148,7 @@ export const NpiPmConfirmPage = () => {
     if (!selectedRequest?.RequestID) return;
     const cleanSig = stripEmailPrefix(pmSignature);
     if (!cleanSig) {
-      message.error('Vui lòng nhập chữ ký tên bản thân (R&D PM) trước khi duyệt');
+      toast.error('Vui lòng nhập chữ ký tên bản thân (R&D PM) trước khi duyệt');
       return;
     }
 
@@ -155,12 +158,13 @@ export const NpiPmConfirmPage = () => {
         action: 'APPROVE',
         pmSignature: cleanSig,
       });
-      message.success('Đã duyệt phiếu và ký xác nhận. Phiếu chuyển sang Kho xuất kho.');
+      toast.success('Đã duyệt phiếu và ký xác nhận. Phiếu chuyển sang Kho xuất kho.');
+      emitNotificationsRefresh();
       setReviewModal(false);
       setSelectedRequest(null);
       await loadData();
     } catch (err) {
-      message.error(`Duyệt phiếu thất bại: ${err.response?.data?.message || err.message}`);
+      toast.error(`Duyệt phiếu thất bại: ${err.response?.data?.message || err.message}`);
     } finally {
       setSubmitting(false);
     }
@@ -175,7 +179,7 @@ export const NpiPmConfirmPage = () => {
 
   const handleRejectSubmit = async () => {
     if (!rejectReason.trim()) {
-      message.error('Vui lòng nhập lý do từ chối');
+      toast.error('Vui lòng nhập lý do từ chối');
       return;
     }
 
@@ -187,12 +191,13 @@ export const NpiPmConfirmPage = () => {
         rejectReason: rejectReason.trim(),
         pmSignature: cleanSig || null,
       });
-      message.success('Đã từ chối phiếu và lưu lý do.');
+      toast.success('Đã từ chối phiếu và lưu lý do.');
+      emitNotificationsRefresh();
       setRejectModal(false);
       setReviewModal(false);
       await loadData();
     } catch (err) {
-      message.error(`Từ chối phiếu thất bại: ${err.response?.data?.message || err.message}`);
+      toast.error(`Từ chối phiếu thất bại: ${err.response?.data?.message || err.message}`);
     } finally {
       setSubmitting(false);
     }
@@ -434,7 +439,7 @@ export const NpiPmConfirmPage = () => {
             dataSource={requests}
             loading={loading}
             size="middle"
-            scroll={{ x: 'max-content' }}
+            scroll={{ x: 'max-content', y: 'calc(100vh - 300px)' }}
             locale={{ emptyText: 'Không có phiếu nào chờ duyệt PM.' }}
           />
         ) : (
@@ -444,7 +449,7 @@ export const NpiPmConfirmPage = () => {
             dataSource={filteredHistory}
             loading={loading}
             size="middle"
-            scroll={{ x: 'max-content' }}
+            scroll={{ x: 'max-content', y: 'calc(100vh - 300px)' }}
             locale={{ emptyText: 'Chưa có đơn nào được PM duyệt hoặc từ chối.' }}
           />
         )}
@@ -458,7 +463,8 @@ export const NpiPmConfirmPage = () => {
         }
         open={reviewModal}
         onCancel={() => !submitting && setReviewModal(false)}
-        width={860}
+        width={1060}
+        style={{ maxWidth: '96vw' }}
         footer={
           reviewReadOnly
             ? [
@@ -545,9 +551,11 @@ export const NpiPmConfirmPage = () => {
               size="small"
               pagination={false}
               scroll={{ x: 'max-content' }}
-              style={{ marginBottom: 16 }}
+              style={{ marginBottom: 12 }}
               locale={{ emptyText: 'Không có dòng vật tư.' }}
             />
+
+            <NpiQuantitySummaryBar lines={reviewLines} style={{ marginTop: 0 }} />
 
             {!reviewReadOnly && (
               <div>

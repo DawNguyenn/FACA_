@@ -50,13 +50,18 @@ const apiClient = axios.create({
     headers: { 'Content-Type': 'application/json' },
 });
 
-// ===== Request interceptor: tự động gắn token =====
+// ===== Request interceptor: tự động gắn token & chống gửi body "null" =====
 apiClient.interceptors.request.use(
     (config) => {
         const token = getToken();
         if (token) {
             config.headers = config.headers || {};
             config.headers.Authorization = `Bearer ${token}`;
+        }
+        // Tránh Axios serialize `null` thành chuỗi JSON "null" với Content-Type: application/json
+        if (config.data === null) {
+            const method = String(config.method || 'get').toLowerCase();
+            config.data = ['post', 'put', 'patch'].includes(method) ? {} : undefined;
         }
         return config;
     },

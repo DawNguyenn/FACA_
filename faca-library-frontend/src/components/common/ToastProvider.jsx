@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, XCircle, Info, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
 import { ToastContext } from '../../hooks/useToast';
 
 const TOAST_STYLES = {
@@ -12,6 +12,11 @@ const TOAST_STYLES = {
         icon: <XCircle className="h-5 w-5 shrink-0 text-red-500" />,
         bar: 'bg-red-500',
         border: 'border-red-200',
+    },
+    warning: {
+        icon: <AlertTriangle className="h-5 w-5 shrink-0 text-amber-500" />,
+        bar: 'bg-amber-500',
+        border: 'border-amber-200',
     },
     info: {
         icon: <Info className="h-5 w-5 shrink-0 text-sky-500" />,
@@ -37,7 +42,7 @@ export default function ToastProvider({ children }) {
 
     const push = useCallback((type, message, options = {}) => {
         const id = ++toastIdCounter;
-        const duration = options.duration ?? 4000;
+        const duration = options.duration ?? 3000;
         setToasts((list) => [...list, { id, type, message }]);
         if (duration > 0) {
             const timer = setTimeout(() => dismiss(id), duration);
@@ -49,6 +54,7 @@ export default function ToastProvider({ children }) {
     const api = useMemo(() => ({
         success: (msg, opts) => push('success', msg, opts),
         error: (msg, opts) => push('error', msg, opts),
+        warning: (msg, opts) => push('warning', msg, opts),
         info: (msg, opts) => push('info', msg, opts),
         dismiss,
     }), [push, dismiss]);
@@ -67,20 +73,26 @@ export default function ToastProvider({ children }) {
     return (
         <ToastContext.Provider value={api}>
             {children}
-            {/* Vùng hiển thị Toast — góc phải trên, xếp chồng, luôn nổi trên mọi nội dung */}
-            <div className="pointer-events-none fixed right-4 top-20 z-[100] flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2">
+            {/* Vùng hiển thị Toast toàn cục duy nhất — góc phải trên, nằm gọn dưới Header (top: 76px) */}
+            <div
+                style={{ top: 76, right: 16, zIndex: 9999 }}
+                className="pointer-events-none fixed flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2"
+            >
                 {toasts.map((t) => {
                     const style = TOAST_STYLES[t.type] || TOAST_STYLES.info;
                     return (
                         <div
                             key={t.id}
                             role="status"
-                            className="toast-slide-in pointer-events-auto relative flex items-start gap-2.5 overflow-hidden rounded-xl border bg-white pl-4 pr-2 py-3 shadow-lg"
+                            className={`toast-slide-in pointer-events-auto relative flex items-start gap-2.5 overflow-hidden rounded-xl border ${style.border} bg-white py-3 pl-4 pr-2.5 shadow-lg`}
                         >
                             <span className={`absolute left-0 top-0 h-full w-1 ${style.bar}`} />
                             {style.icon}
-                            <p className="flex-1 text-sm leading-5 text-slate-700 break-words">{t.message}</p>
+                            <p className="m-0 flex-1 break-words text-sm leading-5 text-slate-700">
+                                {t.message}
+                            </p>
                             <button
+                                type="button"
                                 onClick={() => dismiss(t.id)}
                                 className="rounded p-0.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
                                 title="Đóng"

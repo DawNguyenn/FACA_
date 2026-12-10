@@ -4,15 +4,16 @@ import {
   Input,
   Select,
   Table,
-  message,
   DatePicker,
   Tag,
   AutoComplete,
   Modal,
   Descriptions,
 } from 'antd';
-import { ReloadOutlined, EyeOutlined } from '@ant-design/icons';
+import { ReloadOutlined, EyeOutlined, FileExcelOutlined } from '@ant-design/icons';
+import { exportToExcel } from '../../utils/exportToExcel';
 import { useNavigate } from 'react-router-dom';
+import { canEditWarehouse, canApproveMaterialRequest } from '../../services/authUtils';
 import { fetchInventoryTransactions } from '../../services/labService';
 import useLabModelConfigOptions from '../../hooks/useLabModelConfigOptions';
 import {
@@ -20,6 +21,7 @@ import {
   formatDateParam,
 } from '../../utils/vnDateTime';
 import '../../styles/InventoryTransactionsPage.css';
+import { useToast } from '../../hooks/useToast';
 
 const { Option } = Select;
 
@@ -82,8 +84,11 @@ const resolvePickedQuantity = (row, normalizedStatus) => {
 };
 
 export const InventoryTransactionsPage = () => {
+  const toast = useToast();
+  const isPrivilegedViewer = canEditWarehouse() || canApproveMaterialRequest();
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
   const [selectedRow, setSelectedRow] = useState(null);
   const [detailOpen, setDetailOpen] = useState(false);
@@ -188,7 +193,7 @@ export const InventoryTransactionsPage = () => {
       } catch (err) {
         if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') return;
         console.error('Lỗi tải lịch sử giao dịch mẫu Lab:', err?.message || err);
-        message.error('Không thể tải lịch sử giao dịch mẫu Lab');
+        toast.error('Không thể tải lịch sử giao dịch mẫu Lab');
       } finally {
         setLoading(false);
       }
@@ -378,6 +383,51 @@ export const InventoryTransactionsPage = () => {
     setPagination((prev) => ({ ...prev, current: 1 }));
   };
 
+  const handleExportExcel = async () => {
+    if (exporting) return;
+    if (!filteredTransactions.length) {
+      toast.warning('Không có dữ liệu phù hợp bộ lọc để xuất Excel.');
+      return;
+    }
+    setExporting(true);
+    try {
+      const cols = [
+        { key: 'refNo', label: 'Mã phiếu' },
+        { key: 'statusLabel', label: 'Trạng thái' },
+        { key: 'sampleType', label: 'Loại mẫu' },
+        { key: 'modelName', label: 'Model' },
+        { key: 'barcode', label: 'Barcode' },
+        { key: 'vcmId', label: 'VCM ID' },
+        { key: 'config', label: 'Config' },
+        { key: 'quantity', label: 'SL yêu cầu' },
+        { key: 'confirmedQty', label: 'SL đã nhặt' },
+        { key: 'requesterName', label: 'Người yêu cầu' },
+        { key: 'receiverName', label: 'Người nhận' },
+        { key: 'transactionDateStr', label: 'Thời gian' },
+        { key: 'note', label: 'Ghi chú' },
+      ];
+      const exportRows = filteredTransactions.map((r) => {
+        const sKey = normalizeLabStatus(r.status || r.Status || r.transactionType, r.refNo);
+        return {
+          ...r,
+          statusLabel: STATUS_META[sKey]?.label || sKey || '',
+          transactionDateStr: formatVietnamDateTime(r.transactionDate, ''),
+        };
+      });
+      const { fileName, count } = await exportToExcel({
+        filenamePrefix: 'Lich_Su_Xuat_Nhap_Lab',
+        sheetName: 'Lab_Transactions',
+        columns: cols,
+        rows: exportRows,
+      });
+      toast.success(`Đã xuất ${count} dòng ra file ${fileName}`);
+    } catch (err) {
+      toast.error(err?.response?.data?.message || err?.message || 'Không thể xuất file Excel.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const handleResetFilters = () => {
     setFilterValues({
       status: 'all',
@@ -404,6 +454,22 @@ export const InventoryTransactionsPage = () => {
 
   return (
     <div className="tx-page">
+      {!isPrivilegedViewer && (
+        <div
+          style={{
+            marginBottom: 12,
+            padding: '10px 14px',
+            borderRadius: 12,
+            border: '1px solid #bae6fd',
+            background: '#f0f9ff',
+            color: '#075985',
+            fontSize: 12.5,
+            fontWeight: 500,
+          }}
+        >
+          Bạn đang xem danh sách phiếu yêu cầu và lịch sử giao dịch của cá nhân bạn.
+        </div>
+      )}
       <div className="tx-card">
         <div className="tx-toolbar">
           <div className="tx-filters">
@@ -498,15 +564,26 @@ export const InventoryTransactionsPage = () => {
 
           <div className="tx-actions">
             <Button
+              icon={<FileExcelOutlined />}
+              loading={exporting}
+              disabled={loading || filteredTransactions.length === 0}
+              onClick={handleExportExcel}
+              style={{ borderColor: '#10b981', color: '#047857', background: '#ecfdf5' }}
+            >
+              Xuất Excel
+            </Button>
+            <Button
               icon={<ReloadOutlined />}
               loading={loading}
               onClick={() => setReloadTick((t) => t + 1)}
             >
               Làm mới
             </Button>
-            <Button onClick={() => navigate('/warehouse/picking-manager')}>
-              Quản lý nhặt mẫu
-            </Button>
+            {isPrivilegedViewer && (
+              <Button onClick={() => navigate('/lab-picking-manager')}>
+                Quản lý nhặt mẫu
+              </Button>
+            )}
             <Button className="tx-btn-back" onClick={() => navigate('/lab-view')}>
               Quay lại Lab-View
             </Button>
@@ -533,7 +610,7 @@ export const InventoryTransactionsPage = () => {
               }))
             }
             loading={loading}
-            scroll={{ x: 'max-content' }}
+            scroll={{ x: 'max-content', y: 'calc(100vh - 280px)' }}
           />
         </div>
       </div>

@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Input, Select, Form, AutoComplete, message } from 'antd';
+import { Input, Select, Form, AutoComplete } from 'antd';
 import {
   PlusCircleOutlined,
   CloseCircleOutlined,
@@ -13,6 +13,7 @@ import { getDefaultUserName } from '../../utils/userHelpers';
 import { filterOptionByText } from '../../utils/filterHelpers';
 import { getCurrentTimeHHmm, getTodayDateStr, toDateOrNull } from '../../utils/vnDateTime';
 import '../../styles/WarehouseForms.css';
+import { useToast } from '../../hooks/useToast';
 
 const FormItem = Form.Item;
 
@@ -59,6 +60,7 @@ const normalizeReturnTime = (val) => {
 };
 
 export const LabInboundReturnForm = ({ onSaved }) => {
+  const toast = useToast();
   const [form] = Form.useForm();
   const [samples, setSamples] = useState(() => [createEmptySampleRow()]);
   const [loading, setLoading] = useState(false);
@@ -106,7 +108,7 @@ export const LabInboundReturnForm = ({ onSaved }) => {
       const headerNote = (values.Note || '').trim() || null;
 
       if (!driFa) {
-        message.error('Vui lòng nhập người bàn giao / kỹ sư phụ trách (DRI_FA)');
+        toast.error('Vui lòng nhập người bàn giao / kỹ sư phụ trách (DRI_FA)');
         return;
       }
 
@@ -167,13 +169,13 @@ export const LabInboundReturnForm = ({ onSaved }) => {
       });
 
       window.dispatchEvent(new Event('lab:updated'));
-      message.success('Đã lưu dữ liệu mẫu Lab và đồng bộ lên Lab-View');
+      toast.success('Đã lưu dữ liệu mẫu Lab và đồng bộ lên Lab-View');
       onSaved?.();
       navigate('/lab-view');
     } catch (error) {
       const msg =
         error.response?.data?.message || error.message || 'Lỗi lưu phiếu mẫu Lab';
-      message.error(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }

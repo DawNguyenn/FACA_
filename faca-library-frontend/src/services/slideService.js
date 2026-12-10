@@ -6,4 +6,7 @@ export const searchSlides = (params = {}, config = {}) =>
 export const reindexSlides = (config = {}) =>
     apiClient.post('/slides/reindex', {}, config);
 
-export default { searchSlides, reindexSlides };
+export const fetchReindexStatus = (config = {}) =>
+    apiClient.get('/slides/reindex/status', config);
+
+export default { searchSlides, reindexSlides, fetchReindexStatus };

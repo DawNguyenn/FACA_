@@ -170,7 +170,7 @@ export default function WarehouseRowsTable({
                                     key={row.StagingID ?? rIdx}
                                     onDoubleClick={() => canEdit && !isEditing && !showAddRow && onStartEdit(row)}
                                     className={`transition ${isEditing ? 'bg-emerald-50' : 'hover:bg-blue-50'}`}
-                                    title={isEditing ? undefined : 'Nhấp đúp để sửa dòng này'}
+                                    title={isEditing ? undefined : ''}
                                 >
                                     <td className="sticky left-0 z-10 border border-slate-300 bg-slate-100 px-2 py-2 text-center text-xs font-medium text-slate-500">
                                         {rowOffset + rIdx + 1}

@@ -474,6 +474,32 @@ BEGIN
         EXEC dbo.sp_ETL_SyncIssues;
         EXEC dbo.sp_ETL_SyncInventory;
 
+        -- Tu dong lam sach chuoi bi dinh dau ',' / '"' hoac ngay lech cot CSV sau khi dong bo
+        IF OBJECT_ID(N'dbo.fn_CleanImportText', N'FN') IS NOT NULL
+        BEGIN
+            UPDATE dbo.issues
+            SET
+                Return_Date = COALESCE(Return_Date, TRY_CONVERT(DATE, LEFT(LTRIM(note), 10), 23)),
+                note        = dbo.fn_CleanImportText(SUBSTRING(LTRIM(note), 12, LEN(note)))
+            WHERE LTRIM(ISNULL(note, N'')) LIKE N'[12][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9],%';
+
+            UPDATE dbo.issues
+            SET
+                note            = dbo.fn_CleanImportText(note),
+                Current_Symptom = dbo.fn_CleanImportText(Current_Symptom),
+                symptom         = dbo.fn_CleanImportText(symptom)
+            WHERE note LIKE N',%' OR note LIKE N'%,' OR note LIKE N'%"%'
+               OR Current_Symptom LIKE N',%' OR Current_Symptom LIKE N'%,' OR Current_Symptom LIKE N'%"%'
+               OR symptom LIKE N',%' OR symptom LIKE N'%,' OR symptom LIKE N'%"%';
+
+            UPDATE dbo.InventoryLots
+            SET
+                Note        = dbo.fn_CleanImportText(Note),
+                SpecialNote = dbo.fn_CleanImportText(SpecialNote)
+            WHERE Note LIKE N',%' OR Note LIKE N'%,' OR Note LIKE N'%"%'
+               OR SpecialNote LIKE N',%' OR SpecialNote LIKE N'%,' OR SpecialNote LIKE N'%"%';
+        END
+
         -- Cap nhat thong ke truy van sau khi dong bo du lieu quy mo 10.000+ dong
         UPDATE STATISTICS dbo.issues WITH FULLSCAN;
         UPDATE STATISTICS dbo.InventoryLots WITH FULLSCAN;

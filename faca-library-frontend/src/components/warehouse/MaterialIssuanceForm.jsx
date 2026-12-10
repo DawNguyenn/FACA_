@@ -1,10 +1,11 @@
-import { useState, useEffect, useCallback } from 'react';
-import { Input, Select, Form, message } from 'antd';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { Input, Select, Form } from 'antd';
 import {
   PlusCircleOutlined,
   CloseCircleOutlined,
   SendOutlined,
   LoadingOutlined,
+  FileExcelOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -12,11 +13,18 @@ import {
   fetchMbomModels,
   fetchMbomItems,
 } from '../../services/mbomService';
-import { fetchNpiPmUsers, createNpiRequest } from '../../services/npiRequestService';
+import {
+  fetchNpiPmUsers,
+  createNpiRequest,
+  exportNpiRequestExcel,
+} from '../../services/npiRequestService';
 import { UNIT_OPTIONS, IQC_RESULT_OPTIONS as IQC_OPTIONS } from '../npi/npiConfig';
+import NpiQuantitySummaryBar from '../npi/NpiQuantitySummaryBar';
 import { getDefaultUserName } from '../../utils/userHelpers';
 import { filterByLabel } from '../../utils/filterHelpers';
 import { getTodayDateStr } from '../../utils/vnDateTime';
+import { useToast } from '../../hooks/useToast';
+import { emitNotificationsRefresh } from '../../services/notificationService';
 import '../../styles/WarehouseForms.css';
 
 const FormItem = Form.Item;
@@ -50,9 +58,6 @@ const distinctMaterialTypes = (items) => {
   return types;
 };
 
-// Suy ra Model từ config record (MBOM config) khi ModelName bị trống.
-// Ví dụ: ConfigCode 'PSM_C2001B' -> 'PSM', 'SC_A_C2001B' -> 'SC_A',
-//        BomRefCode 'MBOM-PSM-...' -> 'PSM', 'MBOM-ATW-C2-001' -> 'ATW'.
 const extractModelFromConfig = (c) => {
   if (!c) return '';
   const dbModel = String(c.ModelName || '').trim();
@@ -68,6 +73,7 @@ const extractModelFromConfig = (c) => {
 };
 
 export const MaterialIssuanceForm = () => {
+  const toast = useToast();
   const [form] = Form.useForm();
   const navigate = useNavigate();
 
@@ -79,8 +85,10 @@ export const MaterialIssuanceForm = () => {
   const [pmLoading, setPmLoading] = useState(false);
   const [pmError, setPmError] = useState('');
   const [mbomLoading, setMbomLoading] = useState(false);
+  const nextLineIdRef = useRef(2);
   const [lines, setLines] = useState(() => [createEmptyLine(1)]);
   const [submitting, setSubmitting] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
 
   useEffect(() => {
     form.setFieldsValue({
@@ -100,19 +108,19 @@ export const MaterialIssuanceForm = () => {
       if (res.data?.success) {
         setItemsByMbomId((prev) => ({ ...prev, [mbomId]: res.data.data || [] }));
         if (res.data.warning) {
-          message.warning(res.data.warning);
+          toast.warning(res.data.warning);
         }
       } else {
-        message.error(res.data?.message || 'Không tải được danh sách vật tư MBOM');
+        toast.error(res.data?.message || 'Không tải được danh sách vật tư MBOM');
         setItemsByMbomId((prev) => ({ ...prev, [mbomId]: [] }));
       }
     } catch (err) {
-      message.error(`Lỗi tải vật tư MBOM: ${err.response?.data?.message || err.message}`);
+      toast.error(`Lỗi tải vật tư MBOM: ${err.response?.data?.message || err.message}`);
       setItemsByMbomId((prev) => ({ ...prev, [mbomId]: [] }));
     } finally {
       setLoadingMbomIds((prev) => ({ ...prev, [mbomId]: false }));
     }
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -137,7 +145,7 @@ export const MaterialIssuanceForm = () => {
         if (configsRes.status === 'fulfilled' && configsRes.value.data?.success) {
           setMbomConfigs(configsRes.value.data.data || []);
         } else if (configsRes.status === 'rejected' && configsRes.reason?.code !== 'ERR_CANCELED') {
-          message.error(
+          toast.error(
             `Lỗi tải cấu hình MBOM: ${configsRes.reason?.response?.data?.message || configsRes.reason?.message}`
           );
         }
@@ -166,7 +174,7 @@ export const MaterialIssuanceForm = () => {
 
           setPmUsers(mappedPms);
           if (mappedPms.length === 0) {
-            setPmError('Không có user ADMIN nào đang hoạt động trong hệ thống.');
+            setPmError('Không có tài khoản PM hoặc Admin nào đang hoạt động trong hệ thống.');
           }
         } else if (pmRes.reason?.code !== 'ERR_CANCELED') {
           setPmError(
@@ -294,10 +302,85 @@ export const MaterialIssuanceForm = () => {
     [lines, itemsByMbomId, updateLine]
   );
 
+  const handleExportExcel = async () => {
+    const hasAnyLineData = lines.some(
+      (l) =>
+        (l.materialDescription || '').trim() ||
+        (l.lgPartNo || '').trim() ||
+        (l.modelConfigName || '').trim() ||
+        (l.lotId || '').trim() ||
+        (l.model || '').trim()
+    );
+    if (!hasAnyLineData) {
+      toast.warning('Vui lòng nhập ít nhất 1 dòng vật tư trước khi xuất Excel.');
+      return;
+    }
+
+    const values = form.getFieldsValue();
+    const requestDate = values.requestDate || getTodayDateStr();
+    const requesterName = (values.rdDriRequester || '').trim();
+    const remark = (values.remark || '').trim();
+
+    // Neu user da chon san PM thi dien ten PM (bo hau to vai tro), con lai de trong de ky tay
+    let pmName = '';
+    if (values.assignedPmUserId) {
+      const matchedPm = pmUsers.find((u) => Number(u.value) === Number(values.assignedPmUserId));
+      if (matchedPm?.label) {
+        pmName = matchedPm.label.replace(/\s*\([^)]*\)\s*$/, '').trim();
+      }
+    }
+
+    const exportLines = lines.map((line, index) => ({
+      STT: index + 1,
+      ModelName: (line.model || '').trim() || '',
+      ModelConfigName: (line.modelConfigName || '').trim() || '',
+      MaterialDescription: (line.materialDescription || '').trim() || '',
+      LG_PartNo: (line.lgPartNo || '').trim() || '',
+      Config: (line.config || '').trim() || '',
+      LotID: (line.lotId || '').trim() || '',
+      Quantity: line.quantity,
+      Unit: (line.unit || 'EA').trim() || 'EA',
+      IQC_Result: (line.iqcResult || '').trim() || '',
+    }));
+
+    setExportingExcel(true);
+    try {
+      const res = await exportNpiRequestExcel({
+        requestDate,
+        requesterName,
+        pmName,
+        remark,
+        lines: exportLines,
+      });
+
+      const ymd = String(requestDate).replace(/-/g, '').slice(0, 8) || getTodayDateStr().replace(/-/g, '');
+      const fileName = `Phieu_Cap_Phat_Vat_Tu_NPI_${ymd}.xlsx`;
+
+      const blob = new Blob([res.data], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+
+      toast.success(`Đã xuất file Excel: ${fileName}`);
+    } catch (error) {
+      const msg = error.response?.data?.message || error.message || 'Lỗi không xác định';
+      toast.error(`Không thể xuất file Excel: ${msg}`);
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
   const onFinish = async (values) => {
     const requester = (values.rdDriRequester || '').trim();
     if (!requester) {
-      message.error('Vui lòng nhập R&D DRI Requester');
+      toast.error('Vui lòng nhập R&D DRI Requester');
       return;
     }
 
@@ -317,6 +400,7 @@ export const MaterialIssuanceForm = () => {
         return {
           STT: index + 1,
           MbomId: line.mbomId ? Number(line.mbomId) : null,
+          ModelName: (line.model || '').trim() || null,
           ModelConfigName: (line.modelConfigName || '').trim() || null,
           MaterialType: (line.materialType || '').trim() || null,
           MaterialDescription: desc || null,
@@ -329,7 +413,7 @@ export const MaterialIssuanceForm = () => {
         };
       });
     } catch (err) {
-      message.error(err.message);
+      toast.error(err.message);
       return;
     }
 
@@ -346,11 +430,12 @@ export const MaterialIssuanceForm = () => {
         remark: (values.remark || '').trim() || null,
         lines: formattedLines,
       });
-      message.success('Đã gửi phiếu cấp phát NPI tới R&D PM để xin xác nhận');
+      toast.success('Đã gửi phiếu cấp phát NPI tới R&D PM để xin xác nhận');
+      emitNotificationsRefresh();
       navigate('/');
     } catch (error) {
       const msg = error.response?.data?.message || error.message || 'Lỗi không xác định';
-      message.error(`Lỗi gửi phiếu cấp phát vật tư: ${msg}`);
+      toast.error(`Lỗi gửi phiếu cấp phát vật tư: ${msg}`);
     } finally {
       setSubmitting(false);
     }
@@ -387,7 +472,7 @@ export const MaterialIssuanceForm = () => {
                 <FormItem
                   label="Request Date"
                   name="requestDate"
-                  rules={[{ required: true, message: 'Vui lòng chọn Request Date' }]}
+                  rules={[{ required: true, message: '' }]}
                 >
                   <Input type="date" />
                 </FormItem>
@@ -395,7 +480,7 @@ export const MaterialIssuanceForm = () => {
                 <FormItem
                   label="R&D DRI Requester"
                   name="rdDriRequester"
-                  rules={[{ required: true, message: 'Vui lòng nhập R&D DRI Requester' }]}
+                  rules={[{ required: true, message: '' }]}
                 >
                   <Input readOnly />
                 </FormItem>
@@ -403,13 +488,13 @@ export const MaterialIssuanceForm = () => {
                 <FormItem
                   label="R&D PM Confirm"
                   name="assignedPmUserId"
-                  rules={[{ required: true, message: 'Vui lòng chọn R&D PM để gửi xác nhận' }]}
+                  rules={[{ required: true, message: '' }]}
                 >
                   <Select
                     showSearch
                     allowClear
                     loading={pmLoading}
-                    placeholder="Chọn R&D PM xác nhận (ADMIN)"
+                    placeholder=""
                     options={pmUsers}
                     filterOption={filterByLabel}
                   />
@@ -452,7 +537,10 @@ export const MaterialIssuanceForm = () => {
                   className="warehouse-add-btn"
                   type="button"
                   disabled={submitting}
-                  onClick={() => setLines((prev) => [...prev, createEmptyLine(Date.now())])}
+                  onClick={() => {
+                    const nextId = nextLineIdRef.current++;
+                    setLines((prev) => [...prev, createEmptyLine(nextId)]);
+                  }}
                 >
                   {submitting ? <LoadingOutlined spin /> : <PlusCircleOutlined />} Thêm dòng vật tư
                 </button>
@@ -462,7 +550,7 @@ export const MaterialIssuanceForm = () => {
                 {lines.map((line, index) => {
                   const configOptions = line.model
                     ? mbomConfigs.filter(
-                        (c) => String(c.ModelName || '').toUpperCase() === String(line.model).toUpperCase()
+                        (c) => extractModelFromConfig(c).toUpperCase() === String(line.model).toUpperCase()
                       )
                     : mbomConfigs;
 
@@ -491,7 +579,7 @@ export const MaterialIssuanceForm = () => {
                         <Select
                           showSearch
                           allowClear
-                          placeholder="Tất cả"
+                          placeholder=""
                           value={line.model || undefined}
                           options={models}
                           filterOption={filterByLabel}
@@ -512,7 +600,7 @@ export const MaterialIssuanceForm = () => {
                             config: c,
                           }))}
                           filterOption={filterByLabel}
-                          placeholder="Chọn Config (vd: C5002 Main)"
+                          placeholder=""
                           onChange={(val) => handleLineConfigChange(line.id, val)}
                         />
                       </div>
@@ -526,7 +614,7 @@ export const MaterialIssuanceForm = () => {
                           value={line.materialType || undefined}
                           options={materialTypeOptions.map((t) => ({ value: t, label: t }))}
                           filterOption={filterByLabel}
-                          placeholder="HTCC, Stiffener..."
+                          placeholder=""
                           onChange={(val) => handleLineMaterialTypeChange(line.id, val)}
                         />
                       </div>
@@ -546,7 +634,7 @@ export const MaterialIssuanceForm = () => {
                             item: it,
                           }))}
                           filterOption={filterByLabel}
-                          placeholder="Chọn LG Part No (LGT-...)"
+                          placeholder=""
                           onChange={(val, option) => handleLineLgPartNoChange(line.id, val, option)}
                         />
                       </div>
@@ -558,7 +646,7 @@ export const MaterialIssuanceForm = () => {
                           onChange={(e) =>
                             updateLine(line.id, { materialDescription: e.target.value })
                           }
-                          placeholder="Tự điền khi chọn LG Part No"
+                          placeholder=""
                         />
                       </div>
 
@@ -567,7 +655,7 @@ export const MaterialIssuanceForm = () => {
                         <Input
                           value={line.config || ''}
                           onChange={(e) => updateLine(line.id, { config: e.target.value })}
-                          placeholder="Tự điền theo Config"
+                          placeholder=""
                         />
                       </div>
 
@@ -637,6 +725,8 @@ export const MaterialIssuanceForm = () => {
                   );
                 })}
               </div>
+
+              <NpiQuantitySummaryBar lines={lines} style={{ marginBottom: 0 }} />
             </div>
 
             <div className="warehouse-form-actions">
@@ -647,7 +737,29 @@ export const MaterialIssuanceForm = () => {
               >
                 Hủy
               </button>
-              <button className="warehouse-save-btn" type="submit" disabled={submitting}>
+              <button
+                type="button"
+                disabled={exportingExcel || submitting}
+                onClick={handleExportExcel}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '10px 18px',
+                  borderRadius: 10,
+                  border: '1px solid #059669',
+                  background: '#ecfdf5',
+                  color: '#047857',
+                  fontWeight: 700,
+                  fontSize: 14,
+                  cursor: exportingExcel || submitting ? 'not-allowed' : 'pointer',
+                  opacity: exportingExcel || submitting ? 0.65 : 1,
+                }}
+                title="Xuất trực tiếp bản cứng Excel để in và ký tay (không bắt buộc chọn PM)"
+              >
+                {exportingExcel ? <LoadingOutlined spin /> : <FileExcelOutlined />} Xuất Excel
+              </button>
+              <button className="warehouse-save-btn" type="submit" disabled={submitting || exportingExcel}>
                 {submitting ? <LoadingOutlined spin /> : <SendOutlined />} Gửi xin xác nhận PM
               </button>
             </div>

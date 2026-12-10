@@ -15,7 +15,9 @@ import {
     Maximize, Clock, Flame, Trash2, MonitorPlay, ChevronRight, ChevronLeft, Layers, ExternalLink,
 } from 'lucide-react';
 import { API_URL } from '../services/apiClient';
-import { searchSlides, reindexSlides } from '../services/slideService';
+import { searchSlides, reindexSlides, fetchReindexStatus } from '../services/slideService';
+import { useAuth } from '../hooks/useAuth';
+import { useToast } from '../hooks/useToast';
 import { PdfViewer, PdfSearchBar } from '../components/slides/PdfViewer';
 import '../styles/Pages.css';
 
@@ -241,6 +243,8 @@ function ViewerBody(props) {
 
 const SlideSearchPage = () => {
     const { t } = useTranslation();
+    const { isAdmin } = useAuth();
+    const toast = useToast();
     const [searchParams, setSearchParams] = useSearchParams();
     const keyword = searchParams.get('q') || '';
 
@@ -371,22 +375,79 @@ const SlideSearchPage = () => {
         if (inputRef.current) inputRef.current.value = kw;
     };
 
+    const reindexPollRef = useRef(null);
+
+    const stopReindexPolling = useCallback(() => {
+        if (reindexPollRef.current) {
+            window.clearInterval(reindexPollRef.current);
+            reindexPollRef.current = null;
+        }
+    }, []);
+
+    const startReindexPolling = useCallback(() => {
+        stopReindexPolling();
+        reindexPollRef.current = window.setInterval(async () => {
+            try {
+                const stRes = await fetchReindexStatus();
+                const st = stRes.data?.data;
+                if (!st) return;
+                if (!st.isRunning) {
+                    stopReindexPolling();
+                    setReindexing(false);
+                    if (st.lastError) {
+                        toast.error(`Quét chỉ mục gặp lỗi: ${st.lastError}`);
+                        setNotice({ type: 'error', text: st.lastError });
+                    } else {
+                        const doneText = t('pages.slideReindexDone', {
+                            total: st.totalFiles || 0,
+                            indexed: st.indexedFiles || 0,
+                            offline: st.offlineFiles || 0,
+                            failed: st.failedFiles || 0,
+                        });
+                        toast.success(doneText);
+                        setNotice({ type: 'ok', text: doneText });
+                        if (keyword.trim()) setSearchParams({ q: keyword.trim() });
+                    }
+                }
+            } catch {
+                // Giữ polling nhẹ nếu lỗi mạng tạm thời
+            }
+        }, 3000);
+    }, [keyword, setSearchParams, stopReindexPolling, t, toast]);
+
+    useEffect(() => () => stopReindexPolling(), [stopReindexPolling]);
+
     const reindex = async () => {
-        setReindexing(true); setNotice(null);
+        setReindexing(true);
+        setNotice(null);
         try {
             const res = await reindexSlides();
-            const s = res.data?.data || {};
-            setNotice({
-                type: 'ok',
-                text: t('pages.slideReindexDone', {
-                    total: s.total || 0, indexed: s.indexed || 0,
-                    offline: s.offline || 0, failed: s.failed || 0,
-                }),
-            });
-            if (keyword.trim()) setSearchParams({ q: keyword.trim() });
+            if (res.status === 202 || res.data?.data?.isRunning) {
+                toast.info('Đang quét lại chỉ mục Slide ở tiến trình nền...');
+                startReindexPolling();
+            } else {
+                const s = res.data?.data || {};
+                const doneText = t('pages.slideReindexDone', {
+                    total: s.total || s.totalFiles || 0,
+                    indexed: s.indexed || s.indexedFiles || 0,
+                    offline: s.offline || s.offlineFiles || 0,
+                    failed: s.failed || s.failedFiles || 0,
+                });
+                toast.success(doneText);
+                setNotice({ type: 'ok', text: doneText });
+                setReindexing(false);
+            }
         } catch (err) {
-            setNotice({ type: 'error', text: err.response?.data?.message || t('pages.slideReindexFail') });
-        } finally { setReindexing(false); }
+            if (err?.response?.status === 409) {
+                toast.warning(err.response?.data?.message || 'Tiến trình quét chỉ mục đang chạy.');
+                startReindexPolling();
+            } else {
+                const errMsg = err.response?.data?.message || t('pages.slideReindexFail');
+                toast.error(errMsg);
+                setNotice({ type: 'error', text: errMsg });
+                setReindexing(false);
+            }
+        }
     };
 
     const slideResults = useMemo(() => results.filter((r) => r.type === 'slide'), [results]);
@@ -430,7 +491,8 @@ const SlideSearchPage = () => {
 
     return (
         <div className="min-h-screen bg-[#F8FAFC]">
-            <div className="mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6">
+            {/* Đồng bộ chuẩn max-w-[1320px] + px-6 (1.5rem) thẳng hàng dọc với .header-container */}
+            <div className="mx-auto w-full max-w-[1320px] px-6 py-6">
                 <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
                     <div className="flex min-w-0 items-start gap-2.5">
                         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#C00000] text-white shadow-sm">
@@ -456,10 +518,10 @@ const SlideSearchPage = () => {
                 </div>
 
                 <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-                    <form onSubmit={submit} className="flex flex-col gap-3 lg:flex-row lg:items-center">
+                    <form onSubmit={submit} className="flex flex-col gap-3 md:flex-row md:items-center">
                         <label
                             htmlFor="slide-search-input"
-                            className="flex w-full max-w-[800px] flex-1 cursor-text items-center gap-2.5 rounded-xl border border-slate-200 bg-[#F8FAFC] px-4 py-3"
+                            className="flex min-w-0 flex-1 cursor-text items-center gap-2.5 rounded-xl border border-slate-200 bg-[#F8FAFC] px-4 py-3 transition focus-within:border-[#C8102E] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#C8102E]/15"
                         >
                             <Search size={17} className="shrink-0 text-slate-400" />
                             <input
@@ -472,24 +534,26 @@ const SlideSearchPage = () => {
                                 className="w-full min-w-0 flex-1 border-0 bg-transparent text-sm text-slate-800 outline-none"
                             />
                         </label>
-                        <div className="flex shrink-0 items-center gap-2.5">
+                        <div className="flex shrink-0 items-center gap-3">
                             <button
                                 type="submit"
                                 disabled={loading}
-                                className="inline-flex items-center gap-2 rounded-xl bg-[#C00000] px-5 py-3 text-sm font-bold text-white shadow-sm hover:bg-[#A00000] disabled:opacity-60"
+                                className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-[#C8102E] px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-[#A60D26] disabled:opacity-60"
                             >
                                 <Search size={15} />
                                 <span>{loading ? t('pages.slideSearching') : t('pages.slideSearchBtn')}</span>
                             </button>
-                            <button
-                                type="button"
-                                onClick={reindex}
-                                disabled={reindexing}
-                                className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-600 shadow-sm hover:border-[#C00000] hover:text-[#C00000] disabled:opacity-60"
-                            >
-                                <RefreshCw size={15} className={reindexing ? 'animate-spin' : ''} />
-                                <span className="hidden sm:inline">{reindexing ? t('pages.slideReindexing') : t('pages.slideReindex')}</span>
-                            </button>
+                            {isAdmin && (
+                                <button
+                                    type="button"
+                                    onClick={reindex}
+                                    disabled={reindexing}
+                                    className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-600 shadow-sm transition hover:border-[#C8102E] hover:text-[#C8102E] disabled:opacity-60"
+                                >
+                                    <RefreshCw size={15} className={reindexing ? 'animate-spin' : ''} />
+                                    <span className="hidden sm:inline">{reindexing ? t('pages.slideReindexing') : t('pages.slideReindex')}</span>
+                                </button>
+                            )}
                         </div>
                     </form>
                     <div className="mt-3.5 flex flex-wrap items-center gap-2">
@@ -510,8 +574,8 @@ const SlideSearchPage = () => {
                 {notice && <div className={`reports-notice ${notice.type} mt-4`}>{notice.text}</div>}
                 {note && !notice && <div className="reports-notice warn mt-4">{note}</div>}
 
-                <main className="mt-5 grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,38%)_minmax(0,1fr)]">
-                    <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                <div className="mt-6 grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+                    <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm lg:col-span-4">
                         <div className="border-b border-slate-100 px-4 py-3.5 sm:px-5">
                             <div className="flex items-center justify-between gap-2">
                                 <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
@@ -678,7 +742,7 @@ const SlideSearchPage = () => {
                         )}
                     </section>
 
-                    <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm xl:sticky xl:top-4">
+                    <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm lg:col-span-8 lg:sticky lg:top-20">
                         <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 bg-white px-4 py-3 sm:px-5">
                             <div className="flex min-w-0 flex-1 items-center gap-2.5">
                                 <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white">
@@ -774,7 +838,7 @@ const SlideSearchPage = () => {
                             )}
                         </div>
                     </section>
-                </main>
+                </div>
             </div>
         </div>
     );

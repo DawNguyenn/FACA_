@@ -3,7 +3,7 @@ import {
     ArrowUpDown, ArrowUp, ArrowDown,
 } from 'lucide-react';
 import {
-    STATUS_COLORS, getInitials, avatarColor, formatDate, roleColor,
+    STATUS_COLORS, getInitials, avatarColor, formatDate, formatDateTimeTooltip, roleColor,
     userIdOf, userNameOf, userRoleOf, userAvatarOf, userCreatedAtOf, nextStatus,
 } from './adminConfig';
 import Skeleton from '../common/Skeleton';
@@ -28,23 +28,23 @@ export default function AdminUsersTable({
 }) {
     return (
         <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200 text-left">
+            <table className="w-full divide-y divide-slate-200 text-left">
                 <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                     <tr>
-                        <th className="px-4 py-3 font-semibold">ID</th>
-                        <th className="px-4 py-3 font-semibold cursor-pointer select-none hover:text-indigo-600" onClick={() => onSort('name')}>
+                        <th className="whitespace-nowrap px-3 py-3 pl-4 font-semibold">ID</th>
+                        <th className="whitespace-nowrap px-3 py-3 font-semibold cursor-pointer select-none hover:text-indigo-600" onClick={() => onSort('name')}>
                             <span className="inline-flex items-center gap-1">Name <SortIcon columnKey="name" sortKey={sortKey} sortDir={sortDir} /></span>
                         </th>
-                        <th className="px-4 py-3 font-semibold cursor-pointer select-none hover:text-indigo-600" onClick={() => onSort('email')}>
+                        <th className="whitespace-nowrap px-3 py-3 font-semibold cursor-pointer select-none hover:text-indigo-600" onClick={() => onSort('email')}>
                             <span className="inline-flex items-center gap-1">Email <SortIcon columnKey="email" sortKey={sortKey} sortDir={sortDir} /></span>
                         </th>
-                        <th className="px-4 py-3 font-semibold">Role</th>
-                        <th className="px-4 py-3 font-semibold">Department / Division</th>
-                        <th className="px-4 py-3 font-semibold">Status</th>
-                        <th className="px-4 py-3 font-semibold cursor-pointer select-none hover:text-indigo-600" onClick={() => onSort('createdAt')}>
+                        <th className="whitespace-nowrap px-3 py-3 font-semibold">Role</th>
+                        <th className="whitespace-nowrap px-3 py-3 font-semibold">Department / Division</th>
+                        <th className="whitespace-nowrap px-3 py-3 font-semibold">Status</th>
+                        <th className="whitespace-nowrap px-3 py-3 font-semibold cursor-pointer select-none hover:text-indigo-600" onClick={() => onSort('createdAt')}>
                             <span className="inline-flex items-center gap-1">Joined Date <SortIcon columnKey="createdAt" sortKey={sortKey} sortDir={sortDir} /></span>
                         </th>
-                        <th className="px-4 py-3 text-right font-semibold">Actions</th>
+                        <th className="whitespace-nowrap px-3 py-3 pr-4 text-right font-semibold">Actions</th>
                     </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
@@ -56,45 +56,59 @@ export default function AdminUsersTable({
                         const fullName = userNameOf(user);
                         const avatarUrl = userAvatarOf(user);
                         const roleName = userRoleOf(user);
-                        const statusInfo = STATUS_COLORS[user.status];
+                        const statusInfo = STATUS_COLORS[user.status] || STATUS_COLORS.active;
                         const roleBadge = roleColor(roleName);
                         const statusAction = nextStatus(user.status);
+                        const rawCreatedAt = userCreatedAtOf(user);
+                        const joinedDate = formatDate(rawCreatedAt);
+                        const joinedTooltip = formatDateTimeTooltip(rawCreatedAt);
                         return (
                             <tr key={userId} className="hover:bg-slate-50">
-                                <td className="px-4 py-3 text-sm text-slate-400">#{String(userId).padStart(3, '0')}</td>
-                                <td className="px-4 py-3">
-                                    <div className="flex items-center gap-3">
+                                <td className="whitespace-nowrap px-3 py-3 pl-4 text-sm text-slate-400">#{String(userId).padStart(3, '0')}</td>
+                                <td className="px-3 py-3">
+                                    <div className="flex items-center gap-2.5">
                                         {avatarUrl ? (
-                                            // shrink-0 + size cố định 36px: flex không bóp méo avatar khi tên dài
-                                            <img src={avatarUrl} alt={fullName} className="h-9 w-9 min-h-[36px] min-w-[36px] shrink-0 rounded-full object-cover" />
+                                            // shrink-0 + size cố định 34px: flex không bóp méo avatar khi tên dài
+                                            <img src={avatarUrl} alt={fullName} className="h-8.5 w-8.5 min-h-[34px] min-w-[34px] shrink-0 rounded-full object-cover" />
                                         ) : (
-                                            <span className={`flex h-9 w-9 min-h-[36px] min-w-[36px] shrink-0 items-center justify-center overflow-hidden rounded-full text-xs font-bold text-white ${avatarColor(fullName)}`}>
+                                            <span className={`flex h-8.5 w-8.5 min-h-[34px] min-w-[34px] shrink-0 items-center justify-center overflow-hidden rounded-full text-xs font-bold text-white ${avatarColor(fullName)}`}>
                                                 {getInitials(fullName)}
                                             </span>
                                         )}
-                                        <span title={fullName} className="min-w-0 max-w-[14rem] truncate text-sm font-medium text-slate-800">{fullName}</span>
+                                        <span title={fullName} className="min-w-0 max-w-[185px] truncate text-sm font-medium text-slate-800">{fullName}</span>
                                     </div>
                                 </td>
-                                <td className="px-4 py-3 text-sm text-slate-500">{user.email}</td>
-                                <td className="px-4 py-3">
+                                <td className="max-w-[210px] truncate px-3 py-3 text-sm text-slate-500" title={user.email || ''}>
+                                    {user.email || '—'}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-3">
                                     <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${roleBadge.badge}`}>
                                         <span className={`h-1.5 w-1.5 rounded-full ${roleBadge.dot}`} />
                                         {roleName}
                                     </span>
                                 </td>
-                                <td className="px-4 py-3 text-sm text-slate-500">
-                                    <span className="inline-flex items-center gap-1.5"><Building className="h-3.5 w-3.5 text-slate-400" />{user.department}</span>
+                                <td className="px-3 py-3 text-sm text-slate-500">
+                                    <span className="inline-flex max-w-[170px] items-center gap-1.5" title={user.department || ''}>
+                                        <Building className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                        <span className="truncate">{user.department || '—'}</span>
+                                    </span>
                                 </td>
-                                <td className="px-4 py-3">
+                                <td className="whitespace-nowrap px-3 py-3">
                                     <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusInfo.badge}`}>
                                         <span className={`h-1.5 w-1.5 rounded-full ${statusInfo.dot}`} />
                                         {statusInfo.label}
                                     </span>
                                 </td>
-                                <td className="px-4 py-3 text-sm text-slate-500">
-                                    <span className="inline-flex items-center gap-1.5"><CalendarDays className="h-3.5 w-3.5 text-slate-400" />{formatDate(userCreatedAtOf(user))}</span>
+                                <td className="whitespace-nowrap px-3 py-3 text-sm text-slate-500">
+                                    <span
+                                        title={joinedTooltip || undefined}
+                                        className="inline-flex items-center gap-1.5 whitespace-nowrap"
+                                    >
+                                        <CalendarDays className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                        <span>{joinedDate}</span>
+                                    </span>
                                 </td>
-                                <td className="px-4 py-3 text-right">
+                                <td className="whitespace-nowrap px-3 py-3 pr-4 text-right">
                                     <div className="flex items-center justify-end gap-1">
                                         <button title="Edit user" aria-label={`Edit ${fullName}`}
                                             onClick={() => onEdit(user)}

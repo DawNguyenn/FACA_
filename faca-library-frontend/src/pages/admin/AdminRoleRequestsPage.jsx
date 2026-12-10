@@ -7,6 +7,8 @@ import {
     deleteRoleRequest,
 } from '../../services/roleRequestService';
 import { useToast } from '../../hooks/useToast';
+import { emitNotificationsRefresh } from '../../services/notificationService';
+import TableSkeleton from '../../components/common/TableSkeleton';
 import '../../styles/Pages.css';
 
 const AdminRoleRequestsPage = () => {
@@ -41,6 +43,7 @@ const AdminRoleRequestsPage = () => {
                 (action === 'approve' ? 'Đã duyệt yêu cầu cấp quyền.' : 'Đã từ chối yêu cầu cấp quyền.')
             );
             window.dispatchEvent(new Event('user:updated'));
+            emitNotificationsRefresh();
         } catch (err) {
             toast.error(err.response?.data?.message || t('pages.loadFail'));
         }
@@ -57,6 +60,7 @@ const AdminRoleRequestsPage = () => {
             toast.success(res.data?.message || t('pages.adminDeleteOk'));
             // Cập nhật badge "yêu cầu chờ duyệt" trên Header
             window.dispatchEvent(new Event('user:updated'));
+            emitNotificationsRefresh();
         } catch (err) {
             toast.error(err.response?.data?.message || t('pages.loadFail'));
         } finally {
@@ -92,10 +96,7 @@ const AdminRoleRequestsPage = () => {
             </div>
 
             {loading ? (
-                <div className="issue-loading">
-                    <Loader size={26} className="spin" />
-                    <span>{t('common.loading')}</span>
-                </div>
+                <TableSkeleton rows={5} cols={4} />
             ) : requests.length === 0 ? (
                 <div className="issues-empty">
                     <AlertCircle size={20} />

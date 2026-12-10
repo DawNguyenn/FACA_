@@ -1,90 +1,49 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Save, Loader, User, Pencil, Link, ShieldCheck, IdCard } from 'lucide-react';
+import EnterpriseProfileView, {
+    EnterpriseProfileSkeleton,
+} from '../components/profile/EnterpriseProfileView';
 import { updateMyProfile } from '../services/profileService';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
-import { LANGUAGES } from '../i18n';
-import i18n from '../i18n';
-import { ROLE_NAME } from '../services/authUtils';
-import '../styles/Profile.css';
 
-const EMPLOYEE_CODE_REGEX = /^[A-Z]{2}\d{4,6}$/;
+const EMPLOYEE_CODE_REGEX = /^[A-Z]{2,4}\d{4,10}$/;
+
 const EMPTY_FORM = {
     full_name: '',
     employee_code: '',
     department: '',
     avatar_url: '',
-    language: 'vi',
+    cover_url: '',
 };
 
-const applyLanguage = (code) => {
-    if (!code) return;
-    if (code !== i18n.language && LANGUAGES.some((l) => l.code === code)) {
-        i18n.changeLanguage(code);
-    }
-    localStorage.setItem('app_language', code);
-    localStorage.setItem('language', code);
-};
+const isValidEmployeeCode = (code) =>
+    !code || EMPLOYEE_CODE_REGEX.test(code.trim().toUpperCase());
 
-const isValidUrl = (str) => {
-    try {
-        new URL(str);
-        return true;
-    } catch {
-        return false;
-    }
-};
-
-const isValidEmployeeCode = (code) => !code || EMPLOYEE_CODE_REGEX.test(code.trim().toUpperCase());
-
-const pickRole = (u = {}) => {
-    const rawId = u.role_id ?? null;
-    const id = rawId === null || rawId === undefined || rawId === '' ? null : Number(rawId);
-    const roleId = Number.isNaN(id) ? null : id;
-    const name = u.role_name || ROLE_NAME[roleId] || '';
-    return { id: roleId, name, description: '' };
-};
-
-const extractProfileData = (u = {}) => ({
+const extractEditableFields = (u = {}) => ({
     full_name: u.full_name || '',
     employee_code: u.employee_code || '',
     department: u.department || '',
     avatar_url: u.avatar_url || '',
-    language: u.language || 'vi',
+    cover_url: u.cover_url || '',
 });
 
 const ProfilePage = () => {
     const { t } = useTranslation();
     const toast = useToast();
     const { user: authUser, loading: authLoading, setAuthUser } = useAuth();
-    const [isEditing, setIsEditing] = useState(false);
-    const [formData, setFormData] = useState(() => (authUser ? extractProfileData(authUser) : EMPTY_FORM));
-    const [original, setOriginal] = useState(() => (authUser ? extractProfileData(authUser) : EMPTY_FORM));
-    const [userRole, setUserRole] = useState(() => (authUser ? pickRole(authUser) : { id: null, name: '', description: '' }));
-    const loading = authLoading && !authUser;
-    const [saving, setSaving] = useState(false);
 
-    const previewUrl = useMemo(
-        () => (formData.avatar_url && isValidUrl(formData.avatar_url) ? formData.avatar_url : null),
-        [formData.avatar_url],
+    const [isEditing, setIsEditing] = useState(false);
+    const [formData, setFormData] = useState(() =>
+        authUser ? extractEditableFields(authUser) : EMPTY_FORM,
     );
+    const [saving, setSaving] = useState(false);
 
     useEffect(() => {
         if (!authUser || isEditing) return;
-        const data = extractProfileData(authUser);
         // eslint-disable-next-line react-hooks/set-state-in-effect
-        setFormData(data);
-        setOriginal(data);
-        setUserRole(pickRole(authUser));
-        applyLanguage(data.language);
+        setFormData(extractEditableFields(authUser));
     }, [authUser, isEditing]);
-
-    const handleCancel = () => {
-        setFormData({ ...original });
-        applyLanguage(original.language);
-        setIsEditing(false);
-    };
 
     const handleChange = (e) => {
         const { name, value } = e.target;
@@ -94,10 +53,9 @@ const ProfilePage = () => {
         }));
     };
 
-    const handleLanguageChange = (e) => {
-        const value = e.target.value;
-        setFormData((prev) => ({ ...prev, language: value }));
-        applyLanguage(value);
+    const handleCancel = () => {
+        setFormData(authUser ? extractEditableFields(authUser) : EMPTY_FORM);
+        setIsEditing(false);
     };
 
     const handleSubmit = async (e) => {
@@ -110,18 +68,22 @@ const ProfilePage = () => {
             return;
         }
         if (!isValidEmployeeCode(trimmedEmpCode)) {
-            toast.error(t('register.employeeCodeInvalid') || 'Mã nhân viên không hợp lệ (ví dụ: VH50534, KR50534)');
+            toast.error(
+                t('register.employeeCodeInvalid') ||
+                    'Mã nhân viên không hợp lệ (ví dụ: VH50534, KR50534).',
+            );
             return;
         }
 
         setSaving(true);
         try {
+            // Không gửi trường `language` (ngôn ngữ được quản lý tập trung trên thanh Header)
             const payload = {
                 full_name: trimmedName,
                 employee_code: trimmedEmpCode || null,
                 department: formData.department.trim(),
                 avatar_url: formData.avatar_url.trim() || null,
-                language: formData.language,
+                cover_url: formData.cover_url.trim() || null,
             };
             const updated = await updateMyProfile(payload);
             const merged = {
@@ -129,216 +91,40 @@ const ProfilePage = () => {
                 employee_code: updated.employee_code ?? (trimmedEmpCode || ''),
                 department: updated.department ?? payload.department,
                 avatar_url: updated.avatar_url ?? (payload.avatar_url || ''),
-                language: updated.language ?? payload.language,
+                cover_url: updated.cover_url ?? (payload.cover_url || ''),
             };
 
             setFormData(merged);
-            setOriginal(merged);
-            // Cập nhật trực tiếp vào AuthContext + localStorage (không cần gọi lại /auth/me)
             setAuthUser({ ...(authUser || {}), ...merged });
-
-            const nextRole = pickRole(updated);
-            if (nextRole.name) setUserRole(nextRole);
-
             setIsEditing(false);
             toast.success(t('profile.savedSuccess') || 'Đã lưu thay đổi thành công!');
         } catch (err) {
-            toast.error(err?.response?.data?.message || t('profile.saveFailed') || 'Lỗi khi lưu.');
+            toast.error(
+                err?.response?.data?.message || t('profile.saveFailed') || 'Lỗi khi lưu.',
+            );
         } finally {
             setSaving(false);
         }
     };
 
-    if (loading) {
-        return (
-            <div className="profile-loading">
-                <Loader size={32} className="profile-spinner" />
-                <p>{t('profile.loadingProfile') || t('common.loading') || 'Đang tải...'}</p>
-            </div>
-        );
+    if (authLoading && !authUser) {
+        return <EnterpriseProfileSkeleton />;
     }
 
-    const noData = t('profile.noData') || '—';
-    const isUnchanged = Object.keys(EMPTY_FORM).every((k) => formData[k] === original[k]);
-
     return (
-        <div className="profile-container">
-            <div className="profile-card">
-                <h2 className="profile-title">{t('profile.title') || 'Hồ sơ cá nhân'}</h2>
-
-                {isEditing ? (
-                    <form onSubmit={handleSubmit} className="profile-form">
-                        <div className="profile-avatar-section">
-                            <div className="profile-avatar-input-group">
-                                <label htmlFor="avatar_url" className="profile-avatar-label">
-                                    <Link size={14} />
-                                    {t('profile.avatarUrl') || 'URL ảnh đại diện'}
-                                </label>
-                                <input
-                                    type="url"
-                                    id="avatar_url"
-                                    name="avatar_url"
-                                    value={formData.avatar_url}
-                                    onChange={handleChange}
-                                    placeholder="https://example.com/avatar.jpg"
-                                    className="profile-input profile-avatar-input"
-                                    disabled={saving}
-                                />
-                                <small className="profile-input-hint">
-                                    {t('profile.avatarUrlHint') || 'Nhập URL ảnh trực tiếp'}
-                                </small>
-                            </div>
-                        </div>
-
-                        <div className="profile-form-fields">
-                            <div className="profile-form-group">
-                                <label htmlFor="full_name" className="profile-label">{t('profile.fullName')}</label>
-                                <input
-                                    type="text"
-                                    id="full_name"
-                                    name="full_name"
-                                    value={formData.full_name}
-                                    onChange={handleChange}
-                                    className="profile-input"
-                                    placeholder={t('profile.fullNamePlaceholder') || 'Nhập họ và tên hiển thị'}
-                                    disabled={saving}
-                                    required
-                                />
-                            </div>
-
-                            <div className="profile-form-group">
-                                <label htmlFor="employee_code" className="profile-label">
-                                    {t('profile.employeeCode') || 'Mã nhân viên'}
-                                </label>
-                                <input
-                                    type="text"
-                                    id="employee_code"
-                                    name="employee_code"
-                                    value={formData.employee_code}
-                                    onChange={handleChange}
-                                    className="profile-input"
-                                    placeholder={t('profile.employeeCodePlaceholder') || 'Nhập mã nhân viên (VD: VH50534, KR50534)'}
-                                    maxLength={20}
-                                    disabled={saving}
-                                />
-                            </div>
-
-                            <div className="profile-form-group">
-                                <label htmlFor="department" className="profile-label">{t('profile.department')}</label>
-                                <input
-                                    type="text"
-                                    id="department"
-                                    name="department"
-                                    value={formData.department}
-                                    onChange={handleChange}
-                                    className="profile-input"
-                                    placeholder={t('profile.departmentPlaceholder') || 'Nhập bộ phận (VD: Camera PE, IT...)'}
-                                    disabled={saving}
-                                />
-                            </div>
-
-                            <div className="profile-form-group">
-                                <span className="profile-label">{t('profile.role') || 'Vai trò'}</span>
-                                <div className="profile-role-readonly">
-                                    <span className="profile-role-badge">
-                                        <ShieldCheck size={14} />
-                                        {userRole.name || noData}
-                                    </span>
-                                    {userRole.description && (
-                                        <span className="profile-role-desc">{userRole.description}</span>
-                                    )}
-                                </div>
-                                <small className="profile-input-hint">
-                                    {t('profile.roleHint') || 'Vai trò do Admin cấp. Gửi yêu cầu cấp quyền nếu cần thay đổi.'}
-                                </small>
-                            </div>
-
-                            <div className="profile-form-group">
-                                <label htmlFor="language" className="profile-label">{t('profile.language')}</label>
-                                <div className="profile-language-select">
-                                    <select
-                                        id="language"
-                                        name="language"
-                                        value={formData.language}
-                                        onChange={handleLanguageChange}
-                                        className="profile-select"
-                                        disabled={saving}
-                                    >
-                                        {LANGUAGES.map((lang) => (
-                                            <option key={lang.code} value={lang.code}>
-                                                {lang.flag} {lang.label}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div className="profile-actions">
-                            <button type="button" className="profile-cancel-btn" onClick={handleCancel} disabled={saving}>
-                                {t('common.cancel') || 'Hủy'}
-                            </button>
-                            <button type="submit" className="profile-save-btn" disabled={saving || isUnchanged}>
-                                {saving ? <Loader size={16} className="profile-spinner" /> : <Save size={16} />}
-                                <span>{saving ? t('common.saving') : t('common.save')}</span>
-                            </button>
-                        </div>
-                    </form>
-                ) : (
-                    <div className="profile-view">
-                        <div className="profile-view-avatar">
-                            {previewUrl ? (
-                                <img src={previewUrl} alt="Ảnh đại diện" className="profile-avatar-img" />
-                            ) : (
-                                <div className="profile-avatar-placeholder">
-                                    <User size={48} color="#c00000" />
-                                </div>
-                            )}
-                        </div>
-
-                        <div className="profile-view-fields">
-                            <div className="profile-view-row">
-                                <span className="profile-view-label">{t('profile.fullName')}</span>
-                                <p className="profile-view-value">{formData.full_name || noData}</p>
-                            </div>
-                            <div className="profile-view-row">
-                                <span className="profile-view-label">{t('profile.employeeCode') || 'Mã nhân viên'}</span>
-                                <p className="profile-view-value">
-                                    {formData.employee_code ? (
-                                        <span className="profile-emp-code">
-                                            <IdCard size={14} style={{ verticalAlign: 'middle', marginRight: 6 }} />
-                                            {formData.employee_code}
-                                        </span>
-                                    ) : (
-                                        noData
-                                    )}
-                                </p>
-                            </div>
-                            <div className="profile-view-row">
-                                <span className="profile-view-label">{t('profile.role') || 'Vai trò'}</span>
-                                <p className="profile-view-value">
-                                    <span className="profile-role-badge">
-                                        <ShieldCheck size={14} />
-                                        {userRole.name || noData}
-                                    </span>
-                                </p>
-                            </div>
-                            <div className="profile-view-row">
-                                <span className="profile-view-label">{t('profile.department')}</span>
-                                <p className="profile-view-value">{formData.department || noData}</p>
-                            </div>
-                        </div>
-
-                        <div className="profile-actions profile-actions-center">
-                            <button type="button" className="profile-edit-btn" onClick={() => setIsEditing(true)}>
-                                <Pencil size={16} />
-                                <span>{t('common.edit')}</span>
-                            </button>
-                        </div>
-                    </div>
-                )}
-            </div>
-        </div>
+        <EnterpriseProfileView
+            profile={authUser}
+            isSelf
+            canEdit
+            allowInlineEdit
+            isEditing={isEditing}
+            saving={saving}
+            formData={formData}
+            onFormChange={handleChange}
+            onStartEdit={() => setIsEditing(true)}
+            onCancelEdit={handleCancel}
+            onSaveEdit={handleSubmit}
+        />
     );
 };
 

@@ -1,5 +1,6 @@
 const { sql, poolPromise } = require('../config/db');
 const { parsePagination, normalizeSortDir, buildPaginatedResponse } = require('../utils/pagination');
+const { normalizeRowDatesForApi } = require('../utils/dataFormatters');
 const masterData = require('../services/masterData.service');
 
 async function getPool() {
@@ -263,7 +264,8 @@ const getInventoryLotsPaginated = async (req, res) => {
 
     const totalItems = (countResult.recordset[0] && countResult.recordset[0].TotalCount) || 0;
 
-    const lots = (dataResult.recordset || []).map((row) => {
+    const lots = (dataResult.recordset || []).map((rawRow) => {
+      const row = normalizeRowDatesForApi(rawRow);
       const materialDescription = formatMaterialDescription(
         row.MaterialName,
         row.VendorName,
@@ -272,7 +274,7 @@ const getInventoryLotsPaginated = async (req, res) => {
 
       const qtyBefore = Number(row.QtyBefore) || 0;
       const qtyAfter = Number(row.QtyAfter) || 0;
-      const receivedIso = row.ReceivedDate ? new Date(row.ReceivedDate).toISOString().split('T')[0] : '';
+      const receivedIso = row.ReceivedDate || '';
       const createdIso = row.CreatedAt ? new Date(row.CreatedAt).toISOString() : '';
 
       return {

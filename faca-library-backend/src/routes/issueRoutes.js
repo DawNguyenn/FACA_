@@ -10,13 +10,13 @@ const {
     deleteIssue
 } = require('../controllers/issueController');
 
-// Tra cứu danh sách & Tìm kiếm Lỗi (Staff & Admin dùng chung)
+// Tra cứu danh sách & Tìm kiếm Lỗi (yêu cầu đăng nhập JWT)
 // GET /api/issues?search=MIPI&category_id=1&config_name=AA_V2
-router.get('/', getIssues);
+router.get('/', authMiddleware, getIssues);
 
-// Xem chi tiết 1 bài lỗi theo ID
+// Xem chi tiết 1 bài lỗi theo ID (yêu cầu đăng nhập JWT)
 // GET /api/issues/1
-router.get('/:id', getIssueById);
+router.get('/:id', authMiddleware, getIssueById);
 
 // Thêm mới Lỗi (Chỉ Admin & WareHouse/Lab)
 // POST /api/issues

@@ -8,6 +8,7 @@
 //     deleted: [id, ...],    // mode 'sync' (StagingID mảng xoá)
 //     mode?: 'replace'|'append'|'sync' }
 const { sql } = require('../config/db');
+const { toSqlDateOrNull } = require('../utils/dataFormatters');
 const { resolveCoreViewConfig, mapColumnToView } = require('./eltSyncService');
 
 // ============================================================================
@@ -274,9 +275,9 @@ function coerceValue(rawValue, meta) {
         return cleaned;
     }
     if (isDateType(typeName)) {
-        const d = new Date(s);
-        if (Number.isNaN(d.getTime())) return null;
-        return d;
+        const ymd = toSqlDateOrNull(s);
+        if (!ymd) return null;
+        return new Date(`${ymd}T00:00:00.000Z`);
     }
     if (typeName === 'bit') {
         const low = s.toLowerCase();

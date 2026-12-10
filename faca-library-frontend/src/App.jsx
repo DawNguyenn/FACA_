@@ -4,6 +4,9 @@ import Header from './components/layout/Header';
 import Footer from './components/layout/Footer';
 import ToastProvider from './components/common/ToastProvider';
 import ErrorBoundary from './components/common/ErrorBoundary';
+import ScrollToTop from './components/common/ScrollToTop';
+import BackToTopButton from './components/common/BackToTopButton';
+import CommandPalette from './components/common/CommandPalette';
 import AuthProvider from './context/AuthContext';
 import { isAdmin, canApproveMaterialRequest, canEditWarehouse } from './services/authUtils';
 
@@ -15,7 +18,9 @@ const ResetPassword = lazy(() => import('./pages/auth/ResetPassword'));
 const Home = lazy(() => import('./pages/Home'));
 const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard'));
 const AdminRoleRequests = lazy(() => import('./pages/admin/AdminRoleRequestsPage'));
+const AdminBannerManagement = lazy(() => import('./pages/admin/AdminBannerManagement'));
 const ProfilePage = lazy(() => import('./pages/Profile'));
+const UserProfilePage = lazy(() => import('./pages/UserProfilePage'));
 const ErrorReportsPage = lazy(() => import('./pages/ErrorReportsPage'));
 const RoleRequestPage = lazy(() => import('./pages/RoleRequestPage'));
 const WarehouseExcelViewer = lazy(() => import('./pages/WarehouseExcelViewer'));
@@ -37,6 +42,7 @@ const InventoryTransactionsPage = lazy(() => import('./components/warehouse/Inve
 const NpiPmConfirmPage = lazy(() => import('./pages/NpiPmConfirmPage'));
 const NpiWarehouseConfirmPage = lazy(() => import('./pages/NpiWarehouseConfirmPage'));
 const MbomManagement = lazy(() => import('./pages/MbomManagement'));
+const HelpCenterPage = lazy(() => import('./pages/HelpCenterPage'));
 
 // Fallback loading gon nhe khi chuyen trang lazy
 const PageLoader = () => (
@@ -112,6 +118,9 @@ function App() {
         <ToastProvider>
         <AuthProvider>
         <Router>
+            <ScrollToTop />
+            <BackToTopButton />
+            <CommandPalette />
             <Suspense fallback={<PageLoader />}>
             <Routes>
                 {/* Route Đăng nhập & Đăng ký (Không chứa Header / Footer) */}
@@ -170,6 +179,18 @@ function App() {
                     }
                 />
 
+                {/* Admin: Quản lý Hero Banner Trang chủ */}
+                <Route
+                    path="/admin/banners"
+                    element={
+                        <AdminRoute>
+                            <MainLayout>
+                                <AdminBannerManagement />
+                            </MainLayout>
+                        </AdminRoute>
+                    }
+                />
+
                 {/* Trang cá nhân (Profile) */}
                 <Route
                     path="/profile"
@@ -177,6 +198,28 @@ function App() {
                         <ProtectedRoute>
                             <MainLayout>
                                 <ProfilePage />
+                            </MainLayout>
+                        </ProtectedRoute>
+                    }
+                />
+
+                {/* Trang Hồ sơ người dùng theo userId (từ Tìm kiếm Người dùng) */}
+                <Route
+                    path="/users/:userId"
+                    element={
+                        <ProtectedRoute>
+                            <MainLayout>
+                                <UserProfilePage />
+                            </MainLayout>
+                        </ProtectedRoute>
+                    }
+                />
+                <Route
+                    path="/profile/:userId"
+                    element={
+                        <ProtectedRoute>
+                            <MainLayout>
+                                <UserProfilePage />
                             </MainLayout>
                         </ProtectedRoute>
                     }
@@ -277,15 +320,15 @@ function App() {
                     }
                 />
 
-                {/* PHIẾU KIỂM KÊ (chỉ Admin & Warehouse) */}
+                {/* LỊCH SỬ CẤP LIỆU NPI (mọi user đã đăng nhập; Backend tự lọc theo chính chủ với Engineer/User) */}
                 <Route
                     path="/warehouse/stocktake"
                     element={
-                        <WarehouseEditRoute>
+                        <ProtectedRoute>
                             <MainLayout>
                                 <NpiRequestHistoryPage />
                             </MainLayout>
-                        </WarehouseEditRoute>
+                        </ProtectedRoute>
                     }
                 />
 
@@ -436,6 +479,18 @@ function App() {
                         <ProtectedRoute>
                             <MainLayout>
                                 <SlideSearchPage />
+                            </MainLayout>
+                        </ProtectedRoute>
+                    }
+                />
+
+                {/* Trung tâm Trợ giúp / Hướng dẫn sử dụng FACTS */}
+                <Route
+                    path="/help"
+                    element={
+                        <ProtectedRoute>
+                            <MainLayout>
+                                <HelpCenterPage />
                             </MainLayout>
                         </ProtectedRoute>
                     }

@@ -5,6 +5,7 @@
  */
 
 import { ROLE_NAME } from '../../services/authUtils';
+import { formatVnDate, formatVnDateTime, parseVnDate } from '../../utils/vnDateTime';
 
 // ------------------------------------------------------------------
 //  PRESENTATION CONFIG — colour maps for badges & avatars
@@ -56,9 +57,17 @@ export const avatarColor = (name) => {
 };
 
 export const formatDate = (iso) => {
-    const d = new Date(iso + 'T00:00:00');
-    if (isNaN(d.getTime())) return iso;
-    return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    if (!iso) return '—';
+    const d = parseVnDate(iso);
+    if (!d) return '—';
+    return formatVnDate(d, '—');
+};
+
+export const formatDateTimeTooltip = (iso) => {
+    if (!iso) return '';
+    const d = parseVnDate(iso);
+    if (!d) return '';
+    return formatVnDateTime(d, '');
 };
 
 // 'active' -> 'blocked', 'blocked' -> 'active', 'inactive' -> 'active'

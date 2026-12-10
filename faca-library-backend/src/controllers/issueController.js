@@ -1,5 +1,6 @@
 const { poolPromise, sql } = require('../config/db');
 const { toSqlDateOrNull, toDecimalOrNull } = require('../services/labSyncService');
+const { normalizeRowDatesForApi } = require('../utils/dataFormatters');
 const { parsePagination, normalizeSortDir, buildPaginatedResponse } = require('../utils/pagination');
 
 const ISSUE_SORT_MAP = {
@@ -232,7 +233,7 @@ const getIssues = async (req, res) => {
         ]);
 
         const totalItems = (countResult.recordset[0] && countResult.recordset[0].TotalCount) || 0;
-        const rows = dataResult.recordset || [];
+        const rows = (dataResult.recordset || []).map(normalizeRowDatesForApi);
 
         res.status(200).json(
             buildPaginatedResponse(rows, { page, pageSize, totalItems, isAll }, { count: rows.length })

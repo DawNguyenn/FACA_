@@ -6,7 +6,6 @@ import {
   Tag,
   Modal,
   InputNumber,
-  message,
   Space,
   Descriptions,
   AutoComplete,
@@ -28,6 +27,8 @@ import {
 import { canEditWarehouse } from '../services/authUtils';
 import useLabModelConfigOptions from '../hooks/useLabModelConfigOptions';
 import { filterOptionByText } from '../utils/filterHelpers';
+import { useToast } from '../hooks/useToast';
+import { emitNotificationsRefresh } from '../services/notificationService';
 import { FlaskConical } from 'lucide-react';
 import {
   PageContainer,
@@ -53,6 +54,7 @@ const SAMPLE_TYPE_OPTIONS = [
 ];
 
 export const LabPickingManager = () => {
+  const toast = useToast();
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -117,12 +119,12 @@ export const LabPickingManager = () => {
         }
       } catch (err) {
         console.error('Lỗi tải danh sách yêu cầu nhặt mẫu:', err.message);
-        message.error('Không thể tải danh sách yêu cầu nhặt mẫu Lab');
+        toast.error('Không thể tải danh sách yêu cầu nhặt mẫu Lab');
       } finally {
         setLoading(false);
       }
     },
-    [queryRequests]
+    [queryRequests, toast]
   );
 
   useEffect(() => {
@@ -137,12 +139,12 @@ export const LabPickingManager = () => {
       } catch (err) {
         if (active) {
           console.error('Lỗi tải danh sách yêu cầu nhặt mẫu:', err.message);
-          message.error('Không thể tải danh sách yêu cầu nhặt mẫu Lab');
+          toast.error('Không thể tải danh sách yêu cầu nhặt mẫu Lab');
         }
       }
     })();
     return () => { active = false; };
-  }, [statusFilter, queryRequests, pagination.pageSize]);
+  }, [statusFilter, queryRequests, pagination.pageSize, toast]);
 
   const openPickModal = async (record) => {
     const reqId = record.id ?? record.PickingRequestID;
@@ -196,7 +198,7 @@ export const LabPickingManager = () => {
     const qtyToConfirm = Number(totalConfirmQty);
 
     if (Number.isNaN(qtyToConfirm) || qtyToConfirm <= 0) {
-      message.warning('Vui lòng nhập số lượng xác nhận lớn hơn 0');
+      toast.warning('Vui lòng nhập số lượng xác nhận lớn hơn 0');
       return;
     }
 
@@ -232,19 +234,20 @@ export const LabPickingManager = () => {
       });
 
       if (res.data?.success) {
-        message.success(
+        toast.success(
           `Đã xác nhận phiếu ${selectedRequest.refNo || selectedRequest.RefNo || reqId} và đồng bộ lên Lab-View`
         );
+        emitNotificationsRefresh();
         window.dispatchEvent(new CustomEvent('lab:updated'));
         setModalOpen(false);
         setSelectedRequest(null);
         fetchRequests(pagination.current, pagination.pageSize, statusFilter);
       } else {
-        message.error(res.data?.message || 'Xác nhận nhặt hàng thất bại');
+        toast.error(res.data?.message || 'Xác nhận nhặt hàng thất bại');
       }
     } catch (err) {
       const msg = err.response?.data?.message || err.message || 'Lỗi xác nhận nhặt hàng';
-      message.error(msg);
+      toast.error(msg);
     } finally {
       setSubmitting(false);
     }
@@ -256,18 +259,19 @@ export const LabPickingManager = () => {
     try {
       const res = await deliverLabPickingRequest(reqId);
       if (res.data?.success) {
-        message.success(
+        toast.success(
           `Đã bàn giao mẫu phiếu ${record.refNo || record.RefNo || reqId} sang Lab-View`
         );
+        emitNotificationsRefresh();
         window.dispatchEvent(new CustomEvent('lab:updated'));
         setModalOpen(false);
         setSelectedRequest(null);
         fetchRequests(pagination.current, pagination.pageSize, statusFilter);
       } else {
-        message.error(res.data?.message || 'Bàn giao mẫu sang Lab thất bại');
+        toast.error(res.data?.message || 'Bàn giao mẫu sang Lab thất bại');
       }
     } catch (err) {
-      message.error(
+      toast.error(
         err.response?.data?.message || err.message || 'Lỗi bàn giao mẫu sang Lab'
       );
     } finally {
@@ -280,10 +284,11 @@ export const LabPickingManager = () => {
     setSubmitting(true);
     try {
       await updateLabPickingRequest(reqId, { status: 'REJECTED', confirmedQty: 0 });
-      message.success(`Đã từ chối phiếu ${record.refNo || record.RefNo || reqId}`);
+      toast.success(`Đã từ chối phiếu ${record.refNo || record.RefNo || reqId}`);
+      emitNotificationsRefresh();
       fetchRequests(pagination.current, pagination.pageSize, statusFilter);
     } catch (err) {
-      message.error(err.response?.data?.message || 'Không thể từ chối phiếu');
+      toast.error(err.response?.data?.message || 'Không thể từ chối phiếu');
     } finally {
       setSubmitting(false);
     }

@@ -1,5 +1,7 @@
 import { FileText, X } from 'lucide-react';
 import ModalShell from '../admin/ModalShell';
+import { formatDateOnly, cleanDisplayText } from '../../utils/formatters';
+import { isDateColumn } from './warehouseConfig';
 
 /**
  * RecordDetailModal — Hiển thị danh sách CHI TIẾT bản ghi dữ liệu (Record Detail View).
@@ -47,11 +49,22 @@ export default function RecordDetailModal({
     colList.forEach(pushKey);
     const entries = orderedKeys.map((k) => [k, record[k]]);
 
-    const formatValue = (value) => {
+    const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:T00:00:00(?:\.000)?Z)?$/;
+
+    const formatValue = (key, value) => {
         if (value === null || value === undefined || value === '') {
             return <span className="italic text-slate-400">(trống)</span>;
         }
-        return <span className="whitespace-pre-wrap break-all">{String(value)}</span>;
+        const raw = cleanDisplayText(value);
+        if (!raw) {
+            return <span className="italic text-slate-400">(trống)</span>;
+        }
+        if (isDateColumn(key) || ISO_DATE_RE.test(raw)) {
+            const formatted = formatDateOnly(raw, '');
+            if (!formatted) return <span className="italic text-slate-400">(trống)</span>;
+            return <span className="whitespace-pre-wrap break-all">{formatted}</span>;
+        }
+        return <span className="whitespace-pre-wrap break-all">{raw}</span>;
     };
 
     return (
@@ -102,7 +115,7 @@ export default function RecordDetailModal({
                                     )}
                                 </td>
                                 <td className="px-3 py-2 align-top font-mono text-slate-800">
-                                    {formatValue(value)}
+                                    {formatValue(key, value)}
                                 </td>
                             </tr>
                         ))}

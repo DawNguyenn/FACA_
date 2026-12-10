@@ -23,6 +23,12 @@ export const confirmNpiRequestPm = (requestId, payload, config = {}) =>
 export const confirmNpiRequestWarehouse = (requestId, payload, config = {}) =>
     apiClient.patch(`${BASE}/${requestId}/warehouse-confirm`, payload, config);
 
+export const exportNpiRequestExcel = (payload, config = {}) =>
+    apiClient.post(`${BASE}/export-excel`, payload, {
+        responseType: 'blob',
+        ...config,
+    });
+
 export default {
     fetchNpiRequests,
     fetchNpiRequestDetail,
@@ -31,4 +37,5 @@ export default {
     createNpiRequest,
     confirmNpiRequestPm,
     confirmNpiRequestWarehouse,
+    exportNpiRequestExcel,
 };

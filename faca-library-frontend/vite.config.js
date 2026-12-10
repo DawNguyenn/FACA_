@@ -1,10 +1,42 @@
-import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
-import tailwindcss from '@tailwindcss/vite'
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+import tailwindcss from '@tailwindcss/vite';
 
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (
+            id.includes('/react/') ||
+            id.includes('/react-dom/') ||
+            id.includes('/react-router') ||
+            id.includes('/scheduler/')
+          ) {
+            return 'vendor-react';
+          }
+          if (
+            id.includes('/antd/') ||
+            id.includes('/@ant-design/') ||
+            id.includes('/rc-') ||
+            id.includes('/@rc-component/')
+          ) {
+            return 'vendor-antd';
+          }
+          if (id.includes('/pdfjs-dist/')) {
+            return 'vendor-pdf';
+          }
+          if (id.includes('/xlsx/') || id.includes('/exceljs/')) {
+            return 'vendor-excel';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     proxy: {
       // Chuyển tiếp mọi request /api/* từ Vite (vd :5173) sang Backend Node.js
@@ -15,4 +47,4 @@ export default defineConfig({
       },
     },
   },
-})
+});

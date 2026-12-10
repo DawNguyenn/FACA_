@@ -1,4 +1,4 @@
-﻿/* Tailwind CSS (v4) Ã¢â‚¬â€ utility framework */
+/* Tailwind CSS (v4) Ã¢â‚¬â€ utility framework */
 @import "tailwindcss";
 
 /* ==========================================================
@@ -15,6 +15,9 @@
   --bg: #fff;
   --border: #e5e4e7;
   --accent: #aa3bff;
+  --brand-primary: #C8102E;
+  --brand-primary-hover: #A60D26;
+  --brand-soft: #FDECEC;
 }
 
 /* ÃƒÂp dÃ¡Â»Â¥ng font chÃƒÂ­nh + box-sizing cho MÃ¡Â»Å’I phÃ¡ÂºÂ§n tÃ¡Â»Â­ */
@@ -92,4 +95,90 @@ code {
 }
 .toast-slide-in {
     animation: toast-slide-in 0.25s ease-out both;
+}
+
+/* ===== Scroll Management: Highlight viền sáng 2 giây khi cuộn tới mục (#hash / ?id=...) ===== */
+@keyframes facts-highlight-pulse {
+    0% {
+        box-shadow: 0 0 0 0 rgba(200, 16, 46, 0.55);
+        background-color: rgba(253, 236, 236, 0.9);
+    }
+    40% {
+        box-shadow: 0 0 0 4px rgba(200, 16, 46, 0.25);
+        background-color: rgba(253, 236, 236, 0.65);
+    }
+    100% {
+        box-shadow: 0 0 0 0 rgba(200, 16, 46, 0);
+    }
+}
+.facts-scroll-highlight {
+    outline: 2px solid rgba(200, 16, 46, 0.65);
+    outline-offset: -1px;
+    animation: facts-highlight-pulse 2s ease-out forwards;
+}
+
+/* ===== Custom Scrollbar mỏng gọn hiện đại (Chrome / Edge / Firefox) ===== */
+* {
+    scrollbar-width: thin;
+    scrollbar-color: #cbd5e1 transparent;
+}
+
+*::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+    background-color: #cbd5e1;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+    background-color: #94a3b8;
+}
+
+/* ===== Bảng dữ liệu lớn: vùng cuộn mượt + tiêu đề cột cố định (sticky thead) ===== */
+.facts-table-scroll {
+    overflow: auto;
+    max-height: calc(100vh - 260px);
+    overscroll-behavior: contain;
+}
+
+.facts-table-scroll thead th {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+}
+
+.ant-table-body {
+    overscroll-behavior: contain;
+}
+
+/* ===== Print Styles cho Trang Hướng dẫn sử dụng (/help) ===== */
+@media print {
+    .main-header,
+    .main-footer,
+    .help-sidebar-toc,
+    .help-no-print,
+    button[aria-label="Lên đầu trang"] {
+        display: none !important;
+    }
+
+    body,
+    main {
+        background: #ffffff !important;
+        color: #111827 !important;
+    }
+
+    section {
+        break-inside: avoid;
+        page-break-inside: avoid;
+        box-shadow: none !important;
+    }
 }

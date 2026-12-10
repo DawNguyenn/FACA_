@@ -10,6 +10,7 @@ import {
 import { ROLE_NAME } from '../services/authUtils';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
+import { emitNotificationsRefresh } from '../services/notificationService';
 import '../styles/Pages.css';
 
 const ROLE_NAMES = ROLE_NAME;
@@ -59,6 +60,7 @@ const RoleRequestPage = () => {
         try {
             await submitRoleRequest({ requested_role_id: selectedRole, reason });
             toast.success(t('pages.sentOk'));
+            emitNotificationsRefresh();
             setSelectedRole('');
             setReason('');
             const res = await fetchMyRoleRequests();

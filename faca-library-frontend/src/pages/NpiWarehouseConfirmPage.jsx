@@ -7,7 +7,6 @@ import {
   InputNumber,
   Select,
   Tag,
-  message,
   Typography,
   Badge,
   Spin,
@@ -29,10 +28,14 @@ import {
 import { canEditWarehouseUser } from '../services/authUtils';
 import { getCurrentUser, stripEmailPrefix } from '../utils/userHelpers';
 import { formatVnDate, formatVnDateTime } from '../utils/vnDateTime';
+import { useToast } from '../hooks/useToast';
+import { emitNotificationsRefresh } from '../services/notificationService';
 import {
   IQC_RESULT_OPTIONS,
   NPI_WH_STATUS_BADGE as STATUS_BADGE,
+  resolveLineModel,
 } from '../components/npi/npiConfig';
+import NpiQuantitySummaryBar from '../components/npi/NpiQuantitySummaryBar';
 import {
   PageContainer,
   PageHeaderCard,
@@ -43,6 +46,7 @@ const { Text } = Typography;
 const { Option } = Select;
 
 export const NpiWarehouseConfirmPage = () => {
+  const toast = useToast();
   const currentUser = getCurrentUser();
   const canConfirmWarehouse = canEditWarehouseUser(currentUser);
   const defaultWarehouseSignature = stripEmailPrefix(
@@ -80,13 +84,13 @@ export const NpiWarehouseConfirmPage = () => {
     try {
       await Promise.all([fetchPendingRequests(), fetchHistoryRequests()]);
     } catch (err) {
-      message.error(
+      toast.error(
         `Không tải được dữ liệu kho NPI: ${err.response?.data?.message || err.message}`
       );
     } finally {
       setLoading(false);
     }
-  }, [fetchPendingRequests, fetchHistoryRequests]);
+  }, [fetchPendingRequests, fetchHistoryRequests, toast]);
 
   useEffect(() => {
     let active = true;
@@ -102,14 +106,14 @@ export const NpiWarehouseConfirmPage = () => {
         setHistoryList(all.filter((r) => r.Status === 'COMPLETED'));
       } catch (err) {
         if (active) {
-          message.error(
+          toast.error(
             `Không tải được dữ liệu kho NPI: ${err.response?.data?.message || err.message}`
           );
         }
       }
     })();
     return () => { active = false; };
-  }, []);
+  }, [toast]);
 
   const openRequestModal = async (record, isReadOnly = false) => {
     setSelectedRequest(record);
@@ -133,7 +137,7 @@ export const NpiWarehouseConfirmPage = () => {
         setWarehouseSignature(stripEmailPrefix(detail.WarehouseStaffName) || '');
       }
     } catch (err) {
-      message.error(`Không tải chi tiết phiếu: ${err.response?.data?.message || err.message}`);
+      toast.error(`Không tải chi tiết phiếu: ${err.response?.data?.message || err.message}`);
     } finally {
       setDetailLoading(false);
     }
@@ -151,7 +155,7 @@ export const NpiWarehouseConfirmPage = () => {
 
     const cleanSig = stripEmailPrefix(warehouseSignature);
     if (!cleanSig) {
-      message.error('Vui lòng nhập chữ ký xác nhận xuất kho trước khi thực hiện');
+      toast.error('Vui lòng nhập chữ ký xác nhận xuất kho trước khi thực hiện');
       return;
     }
 
@@ -170,7 +174,8 @@ export const NpiWarehouseConfirmPage = () => {
         warehouseSignature: cleanSig,
         lines,
       });
-      message.success('Đã xác nhận xuất kho và cập nhật tồn kho.');
+      toast.success('Đã xác nhận xuất kho và cập nhật tồn kho.');
+      emitNotificationsRefresh();
       setConfirmModal(false);
       setSelectedRequest(null);
       await loadData();
@@ -188,7 +193,7 @@ export const NpiWarehouseConfirmPage = () => {
         console.warn('[NpiWarehouseConfirm] Gửi sự kiện đồng bộ kho thất bại:', ev.message);
       }
     } catch (err) {
-      message.error(
+      toast.error(
         `Xác nhận xuất kho thất bại: ${err.response?.data?.message || err.message}`
       );
     } finally {
@@ -365,7 +370,17 @@ export const NpiWarehouseConfirmPage = () => {
   ];
 
   const editableLineColumns = [
-    { title: 'STT', dataIndex: 'STT', key: 'STT', width: 55 },
+    { title: 'STT', dataIndex: 'STT', key: 'STT', width: 55, align: 'center' },
+    {
+      title: 'Model',
+      dataIndex: 'ModelName',
+      key: 'ModelName',
+      width: 95,
+      render: (_, r) => {
+        const m = resolveLineModel(r);
+        return m !== '-' ? <Tag color="blue">{m}</Tag> : '-';
+      },
+    },
     {
       title: 'Model-Config',
       dataIndex: 'ModelConfigName',
@@ -450,7 +465,17 @@ export const NpiWarehouseConfirmPage = () => {
   ];
 
   const readOnlyLineColumns = [
-    { title: 'STT', dataIndex: 'STT', key: 'STT', width: 55 },
+    { title: 'STT', dataIndex: 'STT', key: 'STT', width: 55, align: 'center' },
+    {
+      title: 'Model',
+      dataIndex: 'ModelName',
+      key: 'ModelName',
+      width: 95,
+      render: (_, r) => {
+        const m = resolveLineModel(r);
+        return m !== '-' ? <Tag color="blue">{m}</Tag> : '-';
+      },
+    },
     {
       title: 'Model-Config',
       dataIndex: 'ModelConfigName',
@@ -542,7 +567,7 @@ export const NpiWarehouseConfirmPage = () => {
             dataSource={requests}
             loading={loading}
             size="middle"
-            scroll={{ x: 'max-content' }}
+            scroll={{ x: 'max-content', y: 'calc(100vh - 300px)' }}
             locale={{ emptyText: 'Không có phiếu nào chờ kho xác nhận xuất.' }}
           />
         ) : (
@@ -552,7 +577,7 @@ export const NpiWarehouseConfirmPage = () => {
             dataSource={historyList}
             loading={loading}
             size="middle"
-            scroll={{ x: 'max-content' }}
+            scroll={{ x: 'max-content', y: 'calc(100vh - 300px)' }}
             locale={{ emptyText: 'Chưa có phiếu nào được xác nhận xuất kho.' }}
           />
         )}
@@ -571,7 +596,8 @@ export const NpiWarehouseConfirmPage = () => {
         okText={readOnlyModal ? 'Đóng' : 'Xác nhận xuất kho'}
         cancelText="Hủy"
         cancelButtonProps={{ style: readOnlyModal ? { display: 'none' } : undefined }}
-        width={920}
+        width={1120}
+        style={{ maxWidth: '96vw' }}
       >
         {detailLoading ? (
           <div style={{ display: 'flex', justifyContent: 'center', padding: 32 }}>
@@ -624,9 +650,11 @@ export const NpiWarehouseConfirmPage = () => {
               size="small"
               pagination={false}
               scroll={{ x: 'max-content' }}
-              style={{ marginBottom: 16 }}
+              style={{ marginBottom: 12 }}
               locale={{ emptyText: 'Không có dòng vật tư.' }}
             />
+
+            <NpiQuantitySummaryBar lines={confirmLines} style={{ marginTop: 0 }} />
 
             {!readOnlyModal && (
               <>

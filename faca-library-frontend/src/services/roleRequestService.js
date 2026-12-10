@@ -17,8 +17,8 @@ export const submitRoleRequest = (payload, config = {}) =>
 export const fetchPendingRoleRequestCount = (config = {}) =>
     apiClient.get('/role-requests/pending-count', config);
 
-export const reviewRoleRequest = (id, action, config = {}) =>
-    apiClient.put(`/role-requests/${id}/${action}`, null, config);
+export const reviewRoleRequest = (id, action, payload = {}, config = {}) =>
+    apiClient.put(`/role-requests/${id}/${action}`, payload && typeof payload === 'object' ? payload : {}, config);
 
 export const deleteRoleRequest = (id, config = {}) =>
     apiClient.delete(`/role-requests/${id}`, config);

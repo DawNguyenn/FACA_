@@ -1,6 +1,7 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { sql, poolPromise } = require('../config/db');
+const { ensureUserProfileColumns } = require('../utils/ensureUserProfileColumns');
 const { ROLES } = require('../utils/roles');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_key_faca_library';
@@ -20,9 +21,12 @@ const serializeAuthUser = (row) => ({
     employee_code: row.employee_code || '',
     department: row.department || '',
     avatar_url: row.avatar_url || '',
+    cover_url: row.cover_url || '',
     language: row.language || 'vi',
     role_id: row.role_id,
     role_name: row.role_name || '',
+    created_at: row.created_at || null,
+    last_login_at: row.last_login_at || null,
 });
 
 // 1. Đăng ký tài khoản
@@ -168,7 +172,8 @@ exports.login = async (req, res) => {
 
     try {
         const pool = await poolPromise;
-        
+        await ensureUserProfileColumns(pool);
+
         // Lấy explicit các cột cần thiết + role_name (tuyệt đối không SELECT *)
         const result = await pool.request()
             .input('email', sql.VarChar, email)
@@ -180,10 +185,13 @@ exports.login = async (req, res) => {
                        u.employee_code,
                        u.department,
                        u.avatar_url,
+                       ISNULL(u.cover_url, '') AS cover_url,
                        ISNULL(u.language, 'vi') AS language,
                        u.role_id,
                        r.role_name,
-                       u.is_active
+                       u.is_active,
+                       u.created_at,
+                       u.last_login_at
                 FROM dbo.users u
                 LEFT JOIN dbo.roles r ON u.role_id = r.role_id
                 WHERE u.email = @email
@@ -223,10 +231,16 @@ exports.login = async (req, res) => {
             });
         }
 
-        // Cập nhật last_login_at
-        await pool.request()
+        // Cập nhật last_login_at và lấy lại giá trị mới nhất để trả về client
+        const loginTsRes = await pool.request()
             .input('user_id', sql.Int, user.user_id)
-            .query('UPDATE dbo.users SET last_login_at = GETDATE() WHERE user_id = @user_id');
+            .query(`
+                UPDATE dbo.users
+                SET last_login_at = CURRENT_TIMESTAMP
+                OUTPUT INSERTED.last_login_at
+                WHERE user_id = @user_id
+            `);
+        user.last_login_at = loginTsRes.recordset?.[0]?.last_login_at || new Date();
 
         // Đồng bộ ngôn ngữ người dùng chọn trên trang Login (nếu hợp lệ)
         const VALID_LANGUAGES = ['vi', 'en', 'ko'];
@@ -282,6 +296,7 @@ exports.getMe = async (req, res) => {
 
     try {
         const pool = await poolPromise;
+        await ensureUserProfileColumns(pool);
 
         // Explicit SELECT các cột tối thiểu cần thiết (Data Minimization)
         const result = await pool.request()
@@ -293,10 +308,13 @@ exports.getMe = async (req, res) => {
                        u.employee_code,
                        u.department,
                        u.avatar_url,
+                       ISNULL(u.cover_url, '') AS cover_url,
                        ISNULL(u.language, 'vi') AS language,
                        u.role_id,
                        r.role_name,
-                       u.is_active
+                       u.is_active,
+                       u.created_at,
+                       u.last_login_at
                 FROM dbo.users u
                 LEFT JOIN dbo.roles r ON u.role_id = r.role_id
                 WHERE u.user_id = @user_id

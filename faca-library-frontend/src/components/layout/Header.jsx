@@ -5,11 +5,13 @@ import {
     Cpu, FileText, Package, LayoutDashboard, LogOut, LogIn, UserCircle, User,
     Menu, X, ShieldCheck, Search, Loader, ChevronDown, Languages,
     KeyRound, Pencil, History, Layers, ArrowDownToLine, ArrowUpFromLine, ClipboardCheck,
-    ClipboardList, CheckSquare, ArrowLeftRight, FlaskConical
+    ClipboardList, CheckSquare, ArrowLeftRight, FlaskConical, Image, HelpCircle
 } from 'lucide-react';
 import { fetchPendingRoleRequestCount } from '../../services/roleRequestService';
 import { useAuth } from '../../hooks/useAuth';
 import { LANGUAGES } from '../../i18n';
+import HeaderUserSearch from './HeaderUserSearch';
+import NotificationBell from './NotificationBell';
 import '../../styles/Header.css';
 
 const Header = () => {
@@ -20,8 +22,31 @@ const Header = () => {
     const [isProfileOpen, setIsProfileOpen] = useState(false);
     const [openDropdown, setOpenDropdown] = useState(null);
     const [activeWarehouseSubgroup, setActiveWarehouseSubgroup] = useState(null);
-    const [searchQuery, setSearchQuery] = useState('');
     const [pendingRequests, setPendingRequests] = useState(0);
+    const [isScrolled, setIsScrolled] = useState(false);
+
+    // Sticky Header blur & đổ bóng nhẹ khi cuộn trang
+    useEffect(() => {
+        let ticking = false;
+        const updateScroll = () => {
+            const scrollTop = window.scrollY || document.documentElement.scrollTop || 0;
+            setIsScrolled(scrollTop > 10);
+            ticking = false;
+        };
+
+        const onScroll = () => {
+            if (!ticking) {
+                ticking = true;
+                window.requestAnimationFrame(updateScroll);
+            }
+        };
+
+        updateScroll();
+        window.addEventListener('scroll', onScroll, { passive: true });
+        return () => {
+            window.removeEventListener('scroll', onScroll);
+        };
+    }, []);
 
     const handleQuickLanguage = (code) => {
         if (code && code !== i18n.language) i18n.changeLanguage(code);
@@ -66,13 +91,6 @@ const Header = () => {
         navigate('/login');
     };
 
-    const handleSearch = (e) => {
-        e.preventDefault();
-        if (searchQuery.trim()) {
-            navigate(`/search?q=${encodeURIComponent(searchQuery)}`);
-        }
-    };
-
     // Cấu trúc nhóm cho "Kho & Vật tư" theo sơ đồ: Kho / Lab / LeftOver
     const warehouseGroups = [
         {
@@ -89,12 +107,10 @@ const Header = () => {
                 ...(canConfirmPm
                     ? [{ label: 'Duyệt phiếu NPI', to: '/npi/pm-confirm', icon: ClipboardCheck }]
                     : []),
-                      ...(canEditWh
+                ...(canEditWh
                     ? [{ label: 'Xuất kho NPI ', to: '/npi/warehouse-confirm', icon: Package }]
                     : []),
-                ...(canEditWh
-                    ? [{ label: 'Lịch sử cấp liệu', to: '/warehouse/stocktake', icon: ClipboardCheck }]
-                    : []),
+                { label: 'Lịch sử cấp liệu', to: '/warehouse/stocktake', icon: ClipboardCheck },
                 { label: 'Tồn kho', to: '/warehouse/inventory-lots', icon: Layers },
             ],
         },
@@ -143,6 +159,7 @@ const Header = () => {
                 icon: KeyRound,
                 badge: pendingRequests > 0 ? pendingRequests : null,
             },
+            { label: t('header.adminBanners', { defaultValue: 'Quản lý Banner' }), to: '/admin/banners', icon: Image },
             { label: t('header.auditLog'), to: '/warehouse/audit', icon: History },
         ],
     };
@@ -179,7 +196,7 @@ const Header = () => {
         location.pathname !== '/warehouse/audit';
 
     return (
-        <header className="main-header">
+        <header className={`main-header${isScrolled ? ' main-header--scrolled' : ''}`}>
             <div className="header-container">
                 {/* Brand Logo */}
                 <Link to="/" className="header-brand">
@@ -314,17 +331,11 @@ const Header = () => {
                     )}
                 </nav>
 
-                {/* Search Bar */}
-                <form className="header-search-form" onSubmit={handleSearch}>
-                    <Search size={16} className="search-icon" />
-                    <input
-                        type="text"
-                        className="search-input"
-                        placeholder={t('header.searchPlaceholder')}
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                    />
-                </form>
+                {/* User Search Bar */}
+                <HeaderUserSearch placeholder={t('header.searchPlaceholder')} />
+
+                {/* Notification Bell */}
+                <NotificationBell />
 
                 {/* User Profile Area */}
                 <div className="header-user-area">
@@ -400,6 +411,17 @@ const Header = () => {
                                             ))}
                                         </div>
                                     </div>
+                                    <hr />
+                                    <button
+                                        className="popover-logout-btn popover-profile-btn"
+                                        onClick={() => {
+                                            setIsProfileOpen(false);
+                                            navigate('/help');
+                                        }}
+                                    >
+                                        <HelpCircle size={16} />
+                                        <span>Hướng dẫn sử dụng</span>
+                                    </button>
                                     <hr />
                                     <button className="popover-logout-btn" onClick={handleLogout}>
                                         <LogOut size={16} />

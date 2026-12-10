@@ -1,6 +1,34 @@
 const { sql, poolPromise } = require('../config/db');
-const { isAdmin: isAdminRole } = require('../utils/roles');
+const { ROLES, isAdmin: isAdminRole } = require('../utils/roles');
 const { getRoles: getCachedRoles } = require('../services/masterData.service');
+const {
+    NOTIFICATION_TYPES,
+    REFERENCE_TYPES,
+    getUserIdsByRoles,
+    createNotificationsSafe,
+} = require('../services/notificationService');
+
+async function getUserDisplayInfo(pool, userId) {
+    if (!userId) return { fullName: '', employeeCode: '' };
+    try {
+        const rs = await pool.request()
+            .input('uid', sql.Int, Number(userId))
+            .query(`
+                SELECT TOP 1
+                    ISNULL(NULLIF(LTRIM(RTRIM(full_name)), ''), email) AS full_name,
+                    ISNULL(employee_code, '') AS employee_code
+                FROM dbo.users
+                WHERE user_id = @uid
+            `);
+        const row = rs.recordset[0];
+        return {
+            fullName: String(row?.full_name || '').trim(),
+            employeeCode: String(row?.employee_code || '').trim(),
+        };
+    } catch {
+        return { fullName: '', employeeCode: '' };
+    }
+}
 
 // 1. GET /api/role-requests/roles — danh sách vai trò (từ MasterData cache)
 const getRoles = async (req, res) => {
@@ -32,10 +60,11 @@ const createRoleRequest = async (req, res) => {
         // Vai trò phải tồn tại
         const roleExists = await pool.request()
             .input('role_id', sql.Int, roleId)
-            .query('SELECT role_id FROM dbo.roles WHERE role_id = @role_id');
+            .query('SELECT role_id, role_name FROM dbo.roles WHERE role_id = @role_id');
         if (roleExists.recordset.length === 0) {
             return res.status(400).json({ success: false, message: 'Vai trò không tồn tại.' });
         }
+        const requestedRoleName = roleExists.recordset[0].role_name || `Role #${roleId}`;
 
         // Không gửi trùng yêu cầu đang chờ duyệt cho cùng vai trò
         // (bỏ qua các yêu cầu người dùng đã tự xóa khỏi danh sách của họ → hidden_by_user = 1,
@@ -52,16 +81,38 @@ const createRoleRequest = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Bạn đã có yêu cầu đang chờ duyệt cho vai trò này.' });
         }
 
-        await pool.request()
+        const inserted = await pool.request()
             .input('user_id', sql.Int, userId)
             .input('role_id', sql.Int, roleId)
             .input('reason', sql.NVarChar, (reason || '').trim().slice(0, 500))
             .query(`
                 INSERT INTO dbo.role_requests (user_id, requested_role_id, reason, status, created_at)
+                OUTPUT INSERTED.request_id
                 VALUES (@user_id, @role_id, @reason, 'pending', GETDATE())
             `);
+        const createdRequestId = inserted.recordset[0]?.request_id ?? null;
 
-        res.status(201).json({ success: true, message: 'Đã gửi yêu cầu thay đổi vai trò. Vui lòng chờ quản trị viên duyệt.' });
+        // Gửi thông báo tới toàn bộ Admin khi có yêu cầu cấp/đổi quyền mới
+        const [adminIds, requesterInfo] = await Promise.all([
+            getUserIdsByRoles(pool, [ROLES.ADMIN]),
+            getUserDisplayInfo(pool, userId),
+        ]);
+        const requesterLabel = requesterInfo.fullName || req.user?.fullName || req.user?.email || `User #${userId}`;
+        const empSuffix = requesterInfo.employeeCode ? ` (${requesterInfo.employeeCode})` : '';
+        await createNotificationsSafe(pool, adminIds, {
+            senderUserId: userId,
+            type: NOTIFICATION_TYPES.PERMISSION_REQUEST_NEW,
+            referenceType: REFERENCE_TYPES.PERMISSION_REQUEST,
+            referenceId: createdRequestId,
+            title: 'Yêu cầu cấp quyền mới',
+            message: `${requesterLabel}${empSuffix} vừa gửi yêu cầu xin cấp/đổi quyền: ${requestedRoleName}.`,
+        });
+
+        res.status(201).json({
+            success: true,
+            requestId: createdRequestId,
+            message: 'Đã gửi yêu cầu thay đổi vai trò. Vui lòng chờ quản trị viên duyệt.',
+        });
     } catch (error) {
         console.error('Lỗi khi gửi yêu cầu đổi vai trò:', error);
         res.status(500).json({ success: false, message: 'Lỗi hệ thống khi gửi yêu cầu.', error: error.message });
@@ -170,14 +221,20 @@ const approveRequest = async (req, res) => {
 
         const pool = await poolPromise;
 
-        // 1. Lấy yêu cầu đang chờ duyệt để biết user_id và requested_role_id
+        // 1. Lấy yêu cầu đang chờ duyệt để biết user_id và requested_role_id + tên vai trò
         const row = await pool.request()
             .input('id', sql.Int, requestId)
-            .query(`SELECT user_id, requested_role_id FROM dbo.role_requests WHERE request_id = @id AND status = 'pending'`);
+            .query(`
+                SELECT rr.user_id, rr.requested_role_id, ISNULL(r.role_name, '') AS role_name
+                FROM dbo.role_requests rr
+                LEFT JOIN dbo.roles r ON rr.requested_role_id = r.role_id
+                WHERE rr.request_id = @id AND rr.status = 'pending'
+            `);
         if (row.recordset.length === 0) {
             return res.status(404).json({ success: false, message: 'Không tìm thấy yêu cầu chờ duyệt.' });
         }
-        const { user_id, requested_role_id } = row.recordset[0];
+        const { user_id, requested_role_id, role_name } = row.recordset[0];
+        const requestedRoleName = role_name || `Role #${requested_role_id}`;
 
         // 2. Cập nhật role_id trong bảng Users
         await pool.request()
@@ -195,7 +252,19 @@ const approveRequest = async (req, res) => {
                 WHERE request_id = @id
             `);
 
-        res.status(200).json({ success: true, message: 'Yêu cau abă crescută și rôle_id câșă tive!' });
+        // 4. Gửi thông báo cho user đã gửi yêu cầu
+        const adminInfo = await getUserDisplayInfo(pool, adminId);
+        const adminName = adminInfo.fullName || req.user?.fullName || req.user?.email || 'Quản trị viên';
+        await createNotificationsSafe(pool, user_id, {
+            senderUserId: adminId,
+            type: NOTIFICATION_TYPES.PERMISSION_REQUEST_APPROVED,
+            referenceType: REFERENCE_TYPES.PERMISSION_REQUEST,
+            referenceId: requestId,
+            title: 'Yêu cầu cấp quyền đã được duyệt',
+            message: `Admin ${adminName} đã phê duyệt yêu cầu cấp quyền (${requestedRoleName}) của bạn.`,
+        });
+
+        res.status(200).json({ success: true, message: 'Đã phê duyệt yêu cầu cấp quyền thành công.' });
     } catch (error) {
         console.error('Lỗi khi duyệt yêu cau vai trò:', error);
         res.status(500).json({ success: false, message: 'Lỗi hệ thống khi duyệt yêu cau.', error: error.message });
@@ -212,6 +281,19 @@ const rejectRequest = async (req, res) => {
         }
 
         const pool = await poolPromise;
+        const pendingRow = await pool.request()
+            .input('id', sql.Int, requestId)
+            .query(`
+                SELECT rr.user_id, rr.requested_role_id, ISNULL(r.role_name, '') AS role_name
+                FROM dbo.role_requests rr
+                LEFT JOIN dbo.roles r ON rr.requested_role_id = r.role_id
+                WHERE rr.request_id = @id AND rr.status = 'pending'
+            `);
+        if (pendingRow.recordset.length === 0) {
+            return res.status(404).json({ success: false, message: 'Không tìm thấy yêu cầu chờ duyệt.' });
+        }
+        const { user_id } = pendingRow.recordset[0];
+
         const upd = await pool.request()
             .input('id', sql.Int, requestId)
             .input('admin_id', sql.Int, adminId)
@@ -224,7 +306,21 @@ const rejectRequest = async (req, res) => {
         if (upd.rowsAffected[0] === 0) {
             return res.status(404).json({ success: false, message: 'Không tìm thấy yêu cầu chờ duyệt.' });
         }
-        res.status(200).json({ success: true, message: 'Yêu cầu đã được respingere.' });
+
+        // Gửi thông báo từ chối cho user đã gửi yêu cầu
+        const adminInfo = await getUserDisplayInfo(pool, adminId);
+        const adminName = adminInfo.fullName || req.user?.fullName || req.user?.email || 'Quản trị viên';
+        const rejectReason = String(req.body?.reason || req.body?.note || '').trim();
+        await createNotificationsSafe(pool, user_id, {
+            senderUserId: adminId,
+            type: NOTIFICATION_TYPES.PERMISSION_REQUEST_REJECTED,
+            referenceType: REFERENCE_TYPES.PERMISSION_REQUEST,
+            referenceId: requestId,
+            title: 'Yêu cầu cấp quyền bị từ chối',
+            message: `Admin ${adminName} đã từ chối yêu cầu cấp quyền của bạn.${rejectReason ? ` Lý do: ${rejectReason}.` : ''}`,
+        });
+
+        res.status(200).json({ success: true, message: 'Đã từ chối yêu cầu cấp quyền.' });
     } catch (error) {
         console.error('Lỗi khi respinge yêu cau vai trò:', error);
         res.status(500).json({ success: false, message: 'Lỗi hệ thống khi respinge yêu cầu.', error: error.message });

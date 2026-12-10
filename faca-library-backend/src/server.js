@@ -1,5 +1,6 @@
 const express = require('express');
 const cors = require('cors');
+const compression = require('compression');
 const path = require('path');
 require('dotenv').config();
 
@@ -13,6 +14,8 @@ const {
 const { ensureSheetMetaSchema } = require('./services/sheetMetaService');
 const { ensureAuditLogsSchema } = require('./services/auditLogService');
 const { ensureMbomSchema } = require('./services/mbomSchemaService');
+const { ensureNotificationsSchema } = require('./services/notificationService');
+const { ensureHomeBannersSchema } = require('./services/bannerService');
 
 const issueRoutes = require('./routes/issueRoutes');
 const authRoutes = require('./routes/authRoutes');
@@ -29,6 +32,9 @@ const dashboardRoutes = require('./routes/dashboardRoutes');
 const slideRoutes = require('./routes/slideRoutes');
 const npiRequestRoutes = require('./routes/npiRequestRoutes');
 const mbomRoutes = require('./routes/mbomRoutes');
+const notificationRoutes = require('./routes/notificationRoutes');
+const bannerRoutes = require('./routes/bannerRoutes');
+const exportRoutes = require('./routes/exportRoutes');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -37,8 +43,20 @@ const PORT = process.env.PORT || 5000;
 // 1. MIDDLEWARES
 // ==========================================
 app.use(cors());
-app.use(express.json({ limit: '64mb' }));
+app.use(compression());
+app.use(express.json({ limit: '64mb', strict: false }));
 app.use(express.urlencoded({ extended: true, limit: '64mb' }));
+
+// Bắt lỗi cú pháp JSON gọn gàng, tránh in stack trace ra terminal
+app.use((err, _req, res, next) => {
+  if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+    return res.status(400).json({
+      success: false,
+      message: 'Dữ liệu JSON gửi lên không hợp lệ.',
+    });
+  }
+  return next(err);
+});
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 app.use(
   '/cache/slides',
@@ -63,6 +81,9 @@ app.use('/api/warehouse', pickingRequestRoutes);
 app.use('/api/warehouse', inventoryDataRoutes);
 app.use('/api/npi-requests', npiRequestRoutes);
 app.use('/api/mbom', mbomRoutes);
+app.use('/api/notifications', notificationRoutes);
+app.use('/api/banners', bannerRoutes);
+app.use('/api/export', exportRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/slides', slideRoutes);
 app.use('/api/inventory', inventoryImportRoutes);
@@ -92,9 +113,36 @@ app.get('/api/test-db', async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Không thể kết nối hoặc truy vấn CSDL.',
-      error: error.message,
     });
   }
+});
+
+// ==========================================
+// 2B. GLOBAL ERROR HANDLER (chuẩn hóa JSON, không lộ stack trace SQL ra client)
+// ==========================================
+app.use((err, _req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+    return res.status(400).json({
+      success: false,
+      message: 'Dữ liệu JSON gửi lên không hợp lệ.',
+    });
+  }
+
+  const statusCode = Number(err?.statusCode || err?.status) || 500;
+  console.error('[Global Error]', {
+    statusCode,
+    message: err?.message,
+    code: err?.code,
+  });
+
+  return res.status(statusCode >= 400 && statusCode < 600 ? statusCode : 500).json({
+    success: false,
+    message:
+      statusCode >= 500
+        ? 'Đã xảy ra lỗi hệ thống. Vui lòng thử lại sau.'
+        : err?.message || 'Yêu cầu không hợp lệ.',
+  });
 });
 
 // ==========================================
@@ -117,6 +165,8 @@ async function initDatabaseSchemas() {
     await ensureSheetMetaSchema(pool);
     await ensureAuditLogsSchema(pool);
     await ensureMbomSchema(pool);
+    await ensureNotificationsSchema(pool);
+    await ensureHomeBannersSchema(pool);
     await ensureInventoryLotsSchema();
     await ensureInventoryTransactionsSchema();
     await ensureNPISchema();
@@ -134,6 +184,15 @@ if (process.env.DISABLE_SLIDE_CRON !== '1') {
     startSlideCron();
   } catch (error) {
     console.error('[Slide Cron] Startup error:', error.message);
+  }
+}
+
+if (process.env.DISABLE_ALERT_SCHEDULER !== '1') {
+  try {
+    const { startAlertScheduler } = require('./services/schedulerService');
+    startAlertScheduler();
+  } catch (error) {
+    console.error('[Alert Scheduler] Startup error:', error.message);
   }
 }
 

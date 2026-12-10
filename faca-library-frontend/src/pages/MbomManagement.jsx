@@ -3,7 +3,6 @@ import {
   Table,
   Input,
   Button,
-  message,
   Typography,
   Spin,
   Tabs,
@@ -27,6 +26,7 @@ import {
   PageHeaderCard,
   PageContentCard,
 } from '../components/common/PageContainer';
+import { useToast } from '../hooks/useToast';
 
 const { Text } = Typography;
 
@@ -193,6 +193,7 @@ const buildProcessColumns = () => [
 ];
 
 export const MbomManagement = () => {
+  const toast = useToast();
   const [configs, setConfigs] = useState([]);
   const [items, setItems] = useState([]);
   const [processes, setProcesses] = useState([]);
@@ -220,14 +221,14 @@ export const MbomManagement = () => {
           setProcesses([]);
         }
       } else {
-        message.error(res.data?.message || 'Không tải được danh sách cấu hình MBOM');
+        toast.error(res.data?.message || 'Không tải được danh sách cấu hình MBOM');
       }
     } catch (err) {
-      message.error(`Lỗi tải cấu hình MBOM: ${err.response?.data?.message || err.message}`);
+      toast.error(`Lỗi tải cấu hình MBOM: ${err.response?.data?.message || err.message}`);
     } finally {
       setConfigsLoading(false);
     }
-  }, []);
+  }, [toast]);
 
   const loadConfigDetails = useCallback(async (mbomId) => {
     if (!mbomId) {
@@ -247,7 +248,7 @@ export const MbomManagement = () => {
       if (itemsRes.status === 'fulfilled' && itemsRes.value.data?.success) {
         setItems(itemsRes.value.data.data || []);
         if (itemsRes.value.data.warning) {
-          message.warning(itemsRes.value.data.warning);
+          toast.warning(itemsRes.value.data.warning);
         }
       } else {
         setItems([]);
@@ -259,11 +260,11 @@ export const MbomManagement = () => {
         setProcesses([]);
       }
     } catch (err) {
-      message.error(`Lỗi tải chi tiết MBOM: ${err.message}`);
+      toast.error(`Lỗi tải chi tiết MBOM: ${err.message}`);
     } finally {
       setDetailLoading(false);
     }
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
     let active = true;
@@ -285,16 +286,16 @@ export const MbomManagement = () => {
             setProcesses([]);
           }
         } else {
-          message.error(res.data?.message || 'Không tải được danh sách cấu hình MBOM');
+          toast.error(res.data?.message || 'Không tải được danh sách cấu hình MBOM');
         }
       } catch (err) {
         if (active) {
-          message.error(`Lỗi tải cấu hình MBOM: ${err.response?.data?.message || err.message}`);
+          toast.error(`Lỗi tải cấu hình MBOM: ${err.response?.data?.message || err.message}`);
         }
       }
     })();
     return () => { active = false; };
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
     const mbomId = selectedConfig?.MbomId;
@@ -312,7 +313,7 @@ export const MbomManagement = () => {
         if (itemsRes.status === 'fulfilled' && itemsRes.value.data?.success) {
           setItems(itemsRes.value.data.data || []);
           if (itemsRes.value.data.warning) {
-            message.warning(itemsRes.value.data.warning);
+            toast.warning(itemsRes.value.data.warning);
           }
         } else {
           setItems([]);
@@ -323,11 +324,11 @@ export const MbomManagement = () => {
           setProcesses([]);
         }
       } catch (err) {
-        if (active) message.error(`Lỗi tải chi tiết MBOM: ${err.message}`);
+        if (active) toast.error(`Lỗi tải chi tiết MBOM: ${err.message}`);
       }
     })();
     return () => { active = false; };
-  }, [selectedConfig?.MbomId]);
+  }, [selectedConfig?.MbomId, toast]);
 
   const filteredConfigs = useMemo(() => {
     const kw = search.trim().toLowerCase();
