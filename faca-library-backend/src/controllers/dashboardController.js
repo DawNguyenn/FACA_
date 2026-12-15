@@ -1,3 +1,4 @@
+const { LOW_STOCK_FILTER } = require('../services/inventoryPolicy');
 /**
  * dashboardController.js — số liệu thật cho Trang chủ (Home).
  *  - facaReports  : COUNT dbo.PresentationReports (thư viện báo cáo FACA quét từ OneDrive)
@@ -69,3 +70,18 @@ const getStats = async (req, res) => {
 };
 
 module.exports = { getStats };
+
+module.exports.getSummary = async (_req, res) => {
+    try {
+        const pool = await poolPromise;
+        const result = await pool.request().query(`
+            SELECT COUNT(*) AS lowStock
+            FROM dbo.vw_Web_Inventory_WithOutbounds v
+            WHERE ${LOW_STOCK_FILTER}
+        `);
+        return res.json({ success: true, data: result.recordset[0] });
+    } catch (error) {
+        console.error('Inventory summary failed', error);
+        return res.status(500).json({ success: false, message: 'Không thể thống kê tồn kho.' });
+    }
+};

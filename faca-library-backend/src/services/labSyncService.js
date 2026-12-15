@@ -537,17 +537,19 @@ async function resolveLabProjectAndSourceKey(transaction, payload, meta = {}) {
     resolvedSourceKey = (rawKey.startsWith('lab_') || rawKey.startsWith('leftover_'))
       ? rawKey
       : (meta.sheetKind === 'LEFTOVER' ? `leftover_${rawKey}` : `lab_${rawKey}`);
-  } else if (modelText && meta.sheetKind !== 'LEFTOVER') {
+  } else if (modelText) {
     const modelNorm = modelText.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const prefix = meta.sheetKind === 'LEFTOVER' ? 'leftover_' : 'lab_';
+    const likePattern = meta.sheetKind === 'LEFTOVER' ? 'leftover[_]%' : 'lab[_]%';
     try {
       const srcRes = await makeRequest(transaction).query(`
-        SELECT SourceKey FROM dbo.Staging_Sources WHERE LOWER(SourceKey) LIKE 'lab[_]%' ORDER BY SourceKey DESC;
+        SELECT SourceKey FROM dbo.Staging_Sources WHERE LOWER(SourceKey) LIKE '${likePattern}' ORDER BY SourceKey DESC;
       `);
       const keys = (srcRes.recordset || []).map((r) => String(r.SourceKey).toLowerCase());
       resolvedSourceKey =
-        keys.find((k) => k.slice(4).replace(/[^a-z0-9]/g, '') === modelNorm) ||
-        keys.find((k) => k.slice(4).replace(/[^a-z0-9]/g, '').startsWith(modelNorm)) ||
-        null;
+        keys.find((k) => k.slice(prefix.length).replace(/[^a-z0-9]/g, '') === modelNorm) ||
+        keys.find((k) => k.slice(prefix.length).replace(/[^a-z0-9]/g, '').startsWith(modelNorm)) ||
+        (meta.sheetKind === 'LEFTOVER' ? keys[0] || null : null);
     } catch (_) {}
   }
 
@@ -575,6 +577,10 @@ async function upsertLabSampleRecord(transaction, payload, createdBy = 1, meta =
       whereMatch = 'VCM_ID = @VCM_ID';
     }
 
+    const groupFilterSql = meta.sheetKind === 'LEFTOVER'
+      ? "AND LOWER(ISNULL(SourceKey, '')) LIKE 'leftover%'"
+      : "AND LOWER(ISNULL(SourceKey, '')) NOT LIKE 'leftover%'";
+
     const existing = await findReq.query(`
       SELECT TOP 1
         issue_id,
@@ -587,6 +593,7 @@ async function upsertLabSampleRecord(transaction, payload, createdBy = 1, meta =
         note
       FROM dbo.issues
       WHERE ${whereMatch}
+        ${groupFilterSql}
       ORDER BY issue_id DESC;
     `);
 

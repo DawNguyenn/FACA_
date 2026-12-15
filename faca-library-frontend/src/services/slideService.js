@@ -9,4 +9,7 @@ export const reindexSlides = (config = {}) =>
 export const fetchReindexStatus = (config = {}) =>
     apiClient.get('/slides/reindex/status', config);
 
-export default { searchSlides, reindexSlides, fetchReindexStatus };
+export const fetchDefectSummary = (config = {}) =>
+    apiClient.get('/slides/defect-summary', config);
+
+export default { searchSlides, reindexSlides, fetchReindexStatus, fetchDefectSummary };

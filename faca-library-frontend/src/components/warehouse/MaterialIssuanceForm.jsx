@@ -191,7 +191,7 @@ export const MaterialIssuanceForm = () => {
 
     initData();
     return () => controller.abort();
-  }, []);
+  }, [toast]);
 
   const updateLine = useCallback((id, patch) => {
     setLines((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));

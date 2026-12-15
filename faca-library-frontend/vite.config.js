@@ -44,6 +44,8 @@ export default defineConfig({
         target: 'http://localhost:5000', // Cổng của Node.js Express Backend
         changeOrigin: true,
         secure: false,
+        timeout: 60000,
+        proxyTimeout: 60000,
       },
     },
   },

@@ -13,9 +13,15 @@
  *   SMTP_FROM               (định dạng "Tên <email>")
  */
 
+const fs = require('fs');
+const path = require('path');
 const nodemailer = require('nodemailer');
 // Nạp .env ngay tại đây để mailer dùng được ở mọi entry point.
 require('dotenv').config({ quiet: true });
+
+const ASSETS_DIR = path.resolve(__dirname, '..', 'assets', 'images');
+const SIGNATURE_LOGO_PATH = path.join(ASSETS_DIR, 'LG_Innotek_logo.png');
+const HEADER_ICON_PATH = path.join(ASSETS_DIR, 'lg.png');
 
 // Bỏ qua giá trị mẫu/placeholder trong .env
 const isPlaceholder = (value) => !value || /your_|placeholder|example\.com/i.test(value);
@@ -74,28 +80,164 @@ const describeError = (error) => ({
  * @returns {Promise<{success: boolean, message?: string, messageId?: string}>}
  */
 const sendOtpEmail = async (toEmail, otpCode, ttlMinutes = 3) => {
-    const html = `
-    <div style="font-family: Arial, Helvetica, sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #e0e0e0; border-radius: 10px; overflow: hidden;">
-        <div style="background: #c00000; color: #ffffff; padding: 20px 28px;">
-            <h2 style="margin: 0; font-size: 20px;">FACA Library — Đặt lại mật khẩu</h2>
-        </div>
-        <div style="padding: 28px;">
-            <p>Xin chào,</p>
-            <p>Chúng tôi nhận được yêu cầu đặt lại mật khẩu cho tài khoản của bạn. Mã xác thực (OTP) của bạn là:</p>
-            <p style="text-align: center; margin: 24px 0;">
-                <span style="display: inline-block; font-family: Consolas, Menlo, monospace; font-size: 34px; font-weight: 700; letter-spacing: 10px; color: #c00000;">${otpCode}</span>
-            </p>
-            <p style="font-size: 13px; color: #555;">Mã này có hiệu lực trong <strong>${ttlMinutes} phút</strong>. Vui lòng <strong>không chia sẻ</strong> mã này cho bất kỳ ai.</p>
-            <hr style="border: none; border-top: 1px solid #eee; margin: 24px 0;">
-            <p style="font-size: 12px; color: #999;">Nếu bạn không yêu cầu đặt lại mật khẩu, vui lòng bỏ qua email này — mật khẩu hiện tại của bạn vẫn không thay đổi.</p>
-        </div>
-    </div>`;
+    const attachments = [];
+    const hasHeaderIcon = fs.existsSync(HEADER_ICON_PATH);
+    const hasSignatureLogo = fs.existsSync(SIGNATURE_LOGO_PATH);
+
+    if (hasHeaderIcon) {
+        attachments.push({
+            filename: 'lg.png',
+            path: HEADER_ICON_PATH,
+            contentType: 'image/png',
+            cid: 'lg-icon',
+            contentDisposition: 'inline',
+        });
+    }
+
+    if (hasSignatureLogo) {
+        attachments.push({
+            filename: 'LG_Innotek_logo.png',
+            path: SIGNATURE_LOGO_PATH,
+            contentType: 'image/png',
+            cid: 'lg-innotek-logo',
+            contentDisposition: 'inline',
+        });
+    }
+
+    const headerIconCell = hasHeaderIcon
+        ? `<td width="64" valign="middle" style="padding-right: 14px;">
+               <img src="cid:lg-icon" alt="LG" width="50" height="50" style="width: 50px; height: 50px; object-fit: contain; display: block; border: 0; outline: none; text-decoration: none; background: transparent;" />
+           </td>`
+        : '';
+
+    const signatureLogoRow = hasSignatureLogo
+        ? `<td valign="middle" style="padding-right: 16px;">
+               <img src="cid:lg-innotek-logo" alt="LG Innotek" style="height: 32px; width: auto; display: block; border: 0; outline: none; text-decoration: none; background: transparent; box-shadow: none;" />
+           </td>`
+        : '';
+
+    const html = `<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <meta name="supported-color-schemes" content="light" />
+    <title>Mã xác thực khôi phục mật khẩu (OTP) — FACA Library</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #F3F4F6; font-family: Arial, Helvetica, sans-serif; color: #1F2937; -webkit-font-smoothing: antialiased;">
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color: #F3F4F6; padding: 28px 12px;">
+        <tr>
+            <td align="center">
+                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width: 520px; background-color: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 12px; overflow: hidden; border-collapse: separate;">
+                    <!-- Header -->
+                    <tr>
+                        <td style="background-color: #C8102E; padding: 20px 24px;">
+                            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+                                <tr>
+                                    ${headerIconCell}
+                                    <td valign="middle">
+                                        <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #FDECEC; margin-bottom: 2px;">
+                                            FACTS · LG Innotek Vietnam
+                                        </div>
+                                        <div style="font-size: 18px; font-weight: 700; color: #FFFFFF; line-height: 1.3;">
+                                            FACA Library — Khôi phục mật khẩu
+                                        </div>
+                                    </td>
+                                </tr>
+                            </table>
+                        </td>
+                    </tr>
+
+                    <!-- Body -->
+                    <tr>
+                        <td style="padding: 28px 24px 20px 24px; background-color: #FFFFFF;">
+                            <p style="margin: 0 0 12px 0; font-size: 15px; line-height: 1.6; color: #111827;">
+                                Xin chào,
+                            </p>
+                            <p style="margin: 0 0 22px 0; font-size: 14px; line-height: 1.65; color: #374151;">
+                                Chúng tôi đã nhận được yêu cầu đặt lại mật khẩu cho tài khoản <strong>FACA Library</strong> của bạn. Vui lòng sử dụng mã xác thực (OTP) dưới đây để tiếp tục:
+                            </p>
+
+                            <!-- OTP Box -->
+                            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin: 0 0 22px 0;">
+                                <tr>
+                                    <td align="center" style="background-color: #FFF5F6; border: 1.5px dashed #F5C2C7; border-radius: 8px; padding: 20px 16px;">
+                                        <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: #9F1239; margin-bottom: 8px;">
+                                            Mã xác thực OTP
+                                        </div>
+                                        <div style="font-family: Consolas, 'Courier New', Menlo, monospace; font-size: 32px; font-weight: 700; letter-spacing: 8px; color: #C8102E; line-height: 1.2; padding-left: 8px;">
+                                            ${otpCode}
+                                        </div>
+                                    </td>
+                                </tr>
+                            </table>
+
+                            <!-- Security Warning -->
+                            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin: 0 0 22px 0;">
+                                <tr>
+                                    <td style="background-color: #FEFCE8; border: 1px solid #FDE68A; border-radius: 8px; padding: 12px 14px; font-size: 13px; line-height: 1.55; color: #854D0E;">
+                                        <strong>Lưu ý bảo mật:</strong> Mã OTP này chỉ có hiệu lực trong vòng <strong>${ttlMinutes} phút</strong>. Tuyệt đối <strong>không chia sẻ</strong> mã xác thực này cho bất kỳ ai, kể cả nhân viên hỗ trợ.
+                                    </td>
+                                </tr>
+                            </table>
+
+                            <!-- Divider -->
+                            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin: 0 0 18px 0;">
+                                <tr>
+                                    <td style="border-top: 1px solid #E5E7EB; font-size: 0; line-height: 0;">&nbsp;</td>
+                                </tr>
+                            </table>
+
+                            <!-- Signature -->
+                            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+                                <tr>
+                                    ${signatureLogoRow}
+                                    <td valign="middle">
+                                        <div style="font-size: 13px; font-weight: 700; color: #111827; line-height: 1.4;">
+                                            FACA Library &amp; Inventory Management System
+                                        </div>
+                                        <div style="font-size: 12px; color: #6B7280; line-height: 1.4;">
+                                            LG Innotek Vietnam · Internal Engineering Support
+                                        </div>
+                                    </td>
+                                </tr>
+                            </table>
+                        </td>
+                    </tr>
+
+                    <!-- Footer -->
+                    <tr>
+                        <td style="background-color: #F9FAFB; border-top: 1px solid #E5E7EB; padding: 14px 24px;">
+                            <p style="margin: 0; font-size: 12px; line-height: 1.55; color: #6B7280;">
+                                Nếu bạn không yêu cầu đặt lại mật khẩu, vui lòng bỏ qua email này — mật khẩu hiện tại của bạn vẫn an toàn và không thay đổi. Đây là email tự động, vui lòng không phản hồi.
+                            </p>
+                        </td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+    </table>
+</body>
+</html>`;
+
+    const text = [
+        'FACA Library — Khôi phục mật khẩu',
+        '',
+        `Mã xác thực OTP của bạn là: ${otpCode}`,
+        `Mã có hiệu lực trong ${ttlMinutes} phút. Tuyệt đối không chia sẻ mã này cho bất kỳ ai.`,
+        '',
+        'FACA Library & Inventory Management System — LG Innotek Vietnam',
+        'Nếu bạn không yêu cầu đặt lại mật khẩu, vui lòng bỏ qua email này.',
+    ].join('\n');
 
     const mailOptions = {
         from: SMTP_FROM,
         to: toEmail,
         subject: 'Mã xác thực khôi phục mật khẩu (OTP) — FACA Library',
+        text,
         html,
+        attachments,
     };
 
     try {

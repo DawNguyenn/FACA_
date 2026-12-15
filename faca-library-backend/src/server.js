@@ -1,3 +1,4 @@
+require('node:dns').setDefaultResultOrder('ipv4first');
 const express = require('express');
 const cors = require('cors');
 const compression = require('compression');
@@ -34,7 +35,9 @@ const npiRequestRoutes = require('./routes/npiRequestRoutes');
 const mbomRoutes = require('./routes/mbomRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
 const bannerRoutes = require('./routes/bannerRoutes');
+const announcementRoutes = require('./routes/announcementRoutes');
 const exportRoutes = require('./routes/exportRoutes');
+const assistantRoutes = require('./routes/assistantRoutes');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -43,7 +46,19 @@ const PORT = process.env.PORT || 5000;
 // 1. MIDDLEWARES
 // ==========================================
 app.use(cors());
-app.use(compression());
+app.use(
+  compression({
+    filter: (req, res) => {
+      if (req.headers['x-no-compression']) return false;
+      if (req.path.includes('/assistant/chat') || req.originalUrl.includes('/assistant/chat')) {
+        return false;
+      }
+      const contentType = String(res.getHeader('Content-Type') || '');
+      if (contentType.includes('text/event-stream')) return false;
+      return compression.filter(req, res);
+    },
+  })
+);
 app.use(express.json({ limit: '64mb', strict: false }));
 app.use(express.urlencoded({ extended: true, limit: '64mb' }));
 
@@ -83,12 +98,16 @@ app.use('/api/npi-requests', npiRequestRoutes);
 app.use('/api/mbom', mbomRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/banners', bannerRoutes);
+app.use('/api/announcements', announcementRoutes);
 app.use('/api/export', exportRoutes);
+app.use('/api/assistant', assistantRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/slides', slideRoutes);
+app.use('/api/inventory/workbook', require('./routes/lotWorkbookRoutes'));
 app.use('/api/inventory', inventoryImportRoutes);
 app.use('/api/inventory', inventoryListRoutes);
 app.use('/api/dashboard', dashboardRoutes);
+app.use('/api/operations', require('./routes/operationsRoutes'));
 
 app.get('/', (req, res) => {
   res.json({

@@ -174,7 +174,6 @@ export default function AdminBannerManagement() {
 
     useEffect(() => {
         let active = true;
-        setLoading(true);
         fetchHeroSlides({ includeInactive: true })
             .then(({ slides: list }) => {
                 if (!active) return;

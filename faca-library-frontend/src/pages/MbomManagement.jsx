@@ -1,34 +1,20 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import { Table, Spin, Tabs } from 'antd';
+import { useTranslation } from 'react-i18next';
 import {
-  Table,
-  Input,
-  Button,
-  Typography,
-  Spin,
-  Tabs,
-} from 'antd';
-import {
-  SearchOutlined,
-  ReloadOutlined,
-  TabletOutlined,
   AppstoreOutlined,
   BarcodeOutlined,
   NodeIndexOutlined,
   ToolOutlined,
 } from '@ant-design/icons';
+import { Copy, Layers, RefreshCw, Search, X } from 'lucide-react';
 import {
   fetchMbomConfigs,
   fetchMbomItems,
   fetchMbomProcesses,
 } from '../services/mbomService';
-import {
-  PageContainer,
-  PageHeaderCard,
-  PageContentCard,
-} from '../components/common/PageContainer';
 import { useToast } from '../hooks/useToast';
-
-const { Text } = Typography;
+import '../styles/InventoryTransactionsPage.css';
 
 const MATERIAL_COLS = [
   'HTCC',
@@ -54,145 +40,244 @@ const PROCESS_COLS = [
 
 const normalizeKey = (val) => String(val || '').trim().toLowerCase();
 
-const TAB1_GENERAL_COLUMNS = [
-  {
-    title: 'Model',
-    dataIndex: 'ModelName',
-    key: 'ModelName',
-    width: 100,
-    render: (v) => <Text code>{v || '-'}</Text>,
-  },
+const renderFlowSteps = (flowText) => {
+  const raw = String(flowText || '').trim();
+  if (!raw) return <span className="text-slate-400">—</span>;
+  const parts = raw
+    .split(/\s*(?:→|->|=>|>)\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length <= 1) {
+    return <span className="whitespace-nowrap font-medium text-slate-700">{raw}</span>;
+  }
+  return (
+    <span className="mbom-flow-wrap" title={raw}>
+      {parts.map((step, idx) => (
+        <span key={`${step}-${idx}`} className="inline-flex items-center gap-1">
+          <span className="mbom-flow-step">{step}</span>
+          {idx < parts.length - 1 && <span className="mbom-flow-arrow">→</span>}
+        </span>
+      ))}
+    </span>
+  );
+};
+
+const renderCopyPill = (value, label, onCopy) => {
+  if (!value) return <span className="text-slate-400">—</span>;
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onCopy(value, label);
+      }}
+      title={`Bấm để sao chép ${label}: ${value}`}
+      className="tx-barcode-pill"
+    >
+      <span className="tx-barcode-text">{value}</span>
+      <Copy size={11} className="tx-barcode-copy-icon" />
+    </button>
+  );
+};
+
+const renderConfigBadge = (value, label, onCopy) => {
+  if (!value) return <span className="text-slate-400">—</span>;
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onCopy(value, label);
+      }}
+      title={`Bấm để sao chép ${label}: ${value}`}
+      className="tx-config-badge cursor-pointer"
+    >
+      {value}
+    </button>
+  );
+};
+
+const buildTab1Columns = (onCopy) => [
   {
     title: 'Config',
     dataIndex: 'ConfigName',
     key: 'ConfigName',
-    width: 140,
+    width: 145,
     fixed: 'left',
+    render: (v) => renderConfigBadge(v, 'Config', onCopy),
+  },
+  {
+    title: 'Model',
+    dataIndex: 'ModelName',
+    key: 'ModelName',
+    width: 110,
+    render: (v) =>
+      v ? (
+        <span className="whitespace-nowrap font-semibold text-slate-800">{v}</span>
+      ) : (
+        <span className="text-slate-400">—</span>
+      ),
   },
   {
     title: 'Flow',
     dataIndex: 'Flow',
     key: 'Flow',
-    width: 190,
+    width: 230,
+    render: (v) => renderFlowSteps(v),
   },
   {
     title: 'ID',
     dataIndex: 'BomRefCode',
     key: 'BomRefCode',
-    width: 160,
-    render: (v) => <Text code>{v || '-'}</Text>,
+    width: 200,
+    render: (v) => renderCopyPill(v, 'ID', onCopy),
   },
   {
     title: 'ZE Code',
     dataIndex: 'ZeCode',
     key: 'ZeCode',
-    width: 130,
+    width: 140,
+    render: (v) =>
+      v ? (
+        <span className="tx-num whitespace-nowrap font-medium text-slate-800">{v}</span>
+      ) : (
+        <span className="text-slate-400">—</span>
+      ),
   },
   {
-    title: 'Packking',
+    title: 'Packaging',
     dataIndex: 'Packaging',
     key: 'Packaging',
-    width: 160,
+    width: 165,
+    ellipsis: true,
+    render: (v) => v || <span className="text-slate-400">—</span>,
   },
   {
     title: 'Config Code',
     dataIndex: 'ConfigCode',
     key: 'ConfigCode',
-    width: 150,
-    render: (v) => <Text code>{v || '-'}</Text>,
+    width: 165,
+    render: (v) => renderConfigBadge(v, 'Config Code', onCopy),
   },
   {
     title: 'APN',
     dataIndex: 'Apn',
     key: 'Apn',
-    width: 140,
+    width: 150,
+    render: (v) =>
+      v ? (
+        <span className="tx-num whitespace-nowrap font-medium text-slate-800">{v}</span>
+      ) : (
+        <span className="text-slate-400">—</span>
+      ),
   },
   {
     title: 'Main Input Quantity',
     dataIndex: 'MainInputQty',
     key: 'MainInputQty',
-    width: 150,
+    width: 170,
     align: 'right',
-    render: (v) => (v == null ? '-' : Number(v).toLocaleString('en-US')),
+    render: (v) => (
+      <span className="tx-num whitespace-nowrap font-semibold text-slate-800">
+        {v == null ? '—' : Number(v).toLocaleString('vi-VN')}
+      </span>
+    ),
   },
 ];
 
-const buildPartNoColumns = () => [
+const buildPartNoColumns = (onCopy) => [
   {
     title: 'Config',
     dataIndex: 'ConfigName',
     key: 'ConfigName',
-    width: 140,
+    width: 145,
     fixed: 'left',
+    render: (v) => renderConfigBadge(v, 'Config', onCopy),
   },
   ...MATERIAL_COLS.map((mat) => ({
     title: mat,
     dataIndex: ['partNoMap', mat],
     key: `part_${mat}`,
-    width: 185,
-    ellipsis: true,
-    render: (v) => (v ? <Text code>{v}</Text> : <Text type="secondary">-</Text>),
+    width: 215,
+    render: (v) => renderCopyPill(v, `${mat} Part No`, onCopy),
   })),
 ];
 
-const buildMaterialCombColumns = () => [
-  {
-    title: 'config',
-    dataIndex: 'ConfigName',
-    key: 'ConfigName',
-    width: 130,
-    fixed: 'left',
-  },
-  {
-    title: 'id',
-    dataIndex: 'BomRefCode',
-    key: 'BomRefCode',
-    width: 150,
-    render: (v) => <Text code>{v || '-'}</Text>,
-  },
-  {
-    title: 'config code',
-    dataIndex: 'ConfigCode',
-    key: 'ConfigCode',
-    width: 150,
-    render: (v) => <Text code>{v || '-'}</Text>,
-  },
-  ...MATERIAL_COLS.map((mat) => ({
-    title: mat,
-    dataIndex: ['descMap', mat],
-    key: `desc_${mat}`,
-    width: 220,
-    ellipsis: true,
-    render: (v) => v || <Text type="secondary">-</Text>,
-  })),
-];
-
-const buildProcessColumns = () => [
+const buildMaterialCombColumns = (onCopy) => [
   {
     title: 'Config',
     dataIndex: 'ConfigName',
     key: 'ConfigName',
-    width: 140,
+    width: 145,
     fixed: 'left',
+    render: (v) => renderConfigBadge(v, 'Config', onCopy),
   },
   {
     title: 'ID',
     dataIndex: 'BomRefCode',
     key: 'BomRefCode',
-    width: 160,
-    render: (v) => <Text code>{v || '-'}</Text>,
+    width: 200,
+    render: (v) => renderCopyPill(v, 'ID', onCopy),
+  },
+  {
+    title: 'Config Code',
+    dataIndex: 'ConfigCode',
+    key: 'ConfigCode',
+    width: 165,
+    render: (v) => renderConfigBadge(v, 'Config Code', onCopy),
+  },
+  ...MATERIAL_COLS.map((mat) => ({
+    title: mat,
+    dataIndex: ['descMap', mat],
+    key: `desc_${mat}`,
+    width: 225,
+    ellipsis: true,
+    render: (v) =>
+      v ? (
+        <span title={v} className="text-slate-700">
+          {v}
+        </span>
+      ) : (
+        <span className="text-slate-400">—</span>
+      ),
+  })),
+];
+
+const buildProcessColumns = (onCopy) => [
+  {
+    title: 'Config',
+    dataIndex: 'ConfigName',
+    key: 'ConfigName',
+    width: 145,
+    fixed: 'left',
+    render: (v) => renderConfigBadge(v, 'Config', onCopy),
+  },
+  {
+    title: 'ID',
+    dataIndex: 'BomRefCode',
+    key: 'BomRefCode',
+    width: 200,
+    render: (v) => renderCopyPill(v, 'ID', onCopy),
   },
   ...PROCESS_COLS.map((proc) => ({
     title: proc,
     dataIndex: ['processMap', proc],
     key: `proc_${proc}`,
-    width: 190,
+    width: 200,
     ellipsis: true,
-    render: (v) => v || <Text type="secondary">-</Text>,
+    render: (v) =>
+      v ? (
+        <span title={v} className="text-slate-700">
+          {v}
+        </span>
+      ) : (
+        <span className="text-slate-400">—</span>
+      ),
   })),
 ];
 
 export const MbomManagement = () => {
+  const { t } = useTranslation();
   const toast = useToast();
   const [configs, setConfigs] = useState([]);
   const [items, setItems] = useState([]);
@@ -202,6 +287,19 @@ export const MbomManagement = () => {
   const [detailLoading, setDetailLoading] = useState(false);
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState('general');
+
+  const handleCopyText = useCallback(
+    async (value, label) => {
+      if (!value) return;
+      try {
+        await navigator.clipboard.writeText(String(value));
+        toast.success(`Đã sao chép ${label}: ${value}`);
+      } catch {
+        toast.info(`${label}: ${value}`);
+      }
+    },
+    [toast],
+  );
 
   const loadConfigs = useCallback(async () => {
     setConfigsLoading(true);
@@ -230,41 +328,44 @@ export const MbomManagement = () => {
     }
   }, [toast]);
 
-  const loadConfigDetails = useCallback(async (mbomId) => {
-    if (!mbomId) {
-      setItems([]);
-      setProcesses([]);
-      return;
-    }
-    setDetailLoading(true);
-    try {
-      const [itemsRes, procsRes] = await Promise.allSettled([
-        fetchMbomItems({ mbomId }),
-        typeof fetchMbomProcesses === 'function'
-          ? fetchMbomProcesses(mbomId)
-          : Promise.resolve({ data: { success: true, data: [] } }),
-      ]);
-
-      if (itemsRes.status === 'fulfilled' && itemsRes.value.data?.success) {
-        setItems(itemsRes.value.data.data || []);
-        if (itemsRes.value.data.warning) {
-          toast.warning(itemsRes.value.data.warning);
-        }
-      } else {
+  const loadConfigDetails = useCallback(
+    async (mbomId) => {
+      if (!mbomId) {
         setItems([]);
-      }
-
-      if (procsRes.status === 'fulfilled' && procsRes.value.data?.success) {
-        setProcesses(procsRes.value.data.data || []);
-      } else {
         setProcesses([]);
+        return;
       }
-    } catch (err) {
-      toast.error(`Lỗi tải chi tiết MBOM: ${err.message}`);
-    } finally {
-      setDetailLoading(false);
-    }
-  }, [toast]);
+      setDetailLoading(true);
+      try {
+        const [itemsRes, procsRes] = await Promise.allSettled([
+          fetchMbomItems({ mbomId }),
+          typeof fetchMbomProcesses === 'function'
+            ? fetchMbomProcesses(mbomId)
+            : Promise.resolve({ data: { success: true, data: [] } }),
+        ]);
+
+        if (itemsRes.status === 'fulfilled' && itemsRes.value.data?.success) {
+          setItems(itemsRes.value.data.data || []);
+          if (itemsRes.value.data.warning) {
+            toast.warning(itemsRes.value.data.warning);
+          }
+        } else {
+          setItems([]);
+        }
+
+        if (procsRes.status === 'fulfilled' && procsRes.value.data?.success) {
+          setProcesses(procsRes.value.data.data || []);
+        } else {
+          setProcesses([]);
+        }
+      } catch (err) {
+        toast.error(`Lỗi tải chi tiết MBOM: ${err.message}`);
+      } finally {
+        setDetailLoading(false);
+      }
+    },
+    [toast],
+  );
 
   useEffect(() => {
     let active = true;
@@ -294,7 +395,9 @@ export const MbomManagement = () => {
         }
       }
     })();
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [toast]);
 
   useEffect(() => {
@@ -327,7 +430,9 @@ export const MbomManagement = () => {
         if (active) toast.error(`Lỗi tải chi tiết MBOM: ${err.message}`);
       }
     })();
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [selectedConfig?.MbomId, toast]);
 
   const filteredConfigs = useMemo(() => {
@@ -341,19 +446,19 @@ export const MbomManagement = () => {
         String(c.ZeCode || '').toLowerCase().includes(kw) ||
         String(c.Apn || '').toLowerCase().includes(kw) ||
         String(c.Flow || '').toLowerCase().includes(kw) ||
-        String(c.MbomId || '').includes(kw)
+        String(c.MbomId || '').includes(kw),
     );
   }, [configs, search]);
 
-  // Dựng dữ liệu ngang cho Tab 2, Tab 3, Tab 4 từ cấu hình đang chọn (hoặc toàn bộ cấu hình)
-  const pivotedRows = useMemo(() => {
+  // Dựng dữ liệu ngang cho Tab 2, Tab 3, Tab 4 từ cấu hình đang chọn
+  const { pivotedRows, partCount, matCount, procCount } = useMemo(() => {
     const partNoMap = {};
     const descMap = {};
     const processMap = {};
 
     items.forEach((it) => {
       const matKey = MATERIAL_COLS.find(
-        (m) => normalizeKey(m) === normalizeKey(it.MaterialType)
+        (m) => normalizeKey(m) === normalizeKey(it.MaterialType),
       );
       if (matKey) {
         if (it.LgPartNo) partNoMap[matKey] = it.LgPartNo;
@@ -363,51 +468,57 @@ export const MbomManagement = () => {
 
     processes.forEach((pr) => {
       const procKey = PROCESS_COLS.find(
-        (p) => normalizeKey(p) === normalizeKey(pr.ProcessName)
+        (p) => normalizeKey(p) === normalizeKey(pr.ProcessName),
       );
       if (procKey && pr.MaterialSpec) {
         processMap[procKey] = pr.MaterialSpec;
       }
     });
 
-    if (!selectedConfig) return [];
-    return [
-      {
-        ...selectedConfig,
-        partNoMap,
-        descMap,
-        processMap,
-      },
-    ];
+    if (!selectedConfig) {
+      return { pivotedRows: [], partCount: 0, matCount: 0, procCount: 0 };
+    }
+    return {
+      pivotedRows: [{ ...selectedConfig, partNoMap, descMap, processMap }],
+      partCount: Object.keys(partNoMap).length,
+      matCount: Object.keys(descMap).length,
+      procCount: Object.keys(processMap).length,
+    };
   }, [selectedConfig, items, processes]);
 
-  const partNoColumns = useMemo(() => buildPartNoColumns(), []);
-  const materialCombColumns = useMemo(() => buildMaterialCombColumns(), []);
-  const processColumns = useMemo(() => buildProcessColumns(), []);
+  const tab1Columns = useMemo(() => buildTab1Columns(handleCopyText), [handleCopyText]);
+  const partNoColumns = useMemo(() => buildPartNoColumns(handleCopyText), [handleCopyText]);
+  const materialCombColumns = useMemo(
+    () => buildMaterialCombColumns(handleCopyText),
+    [handleCopyText],
+  );
+  const processColumns = useMemo(() => buildProcessColumns(handleCopyText), [handleCopyText]);
 
   const tabItems = [
     {
       key: 'general',
       label: (
-        <span>
-          <AppstoreOutlined /> 1. Thông tin chung
+        <span className="mbom-tab-label">
+          <AppstoreOutlined />
+          <span>1. Thông tin chung</span>
+          <span className="mbom-tab-count">{filteredConfigs.length}</span>
         </span>
       ),
       children: (
         <Table
           rowKey="MbomId"
-          columns={TAB1_GENERAL_COLUMNS}
+          columns={tab1Columns}
           dataSource={filteredConfigs}
           loading={configsLoading}
           size="middle"
-          scroll={{ x: 'max-content' }}
+          sticky
+          scroll={{ x: 'max-content', y: 'calc(100vh - 360px)' }}
+          pagination={{ pageSize: 20, showSizeChanger: true }}
+          rowClassName={(record) =>
+            selectedConfig?.MbomId === record.MbomId ? 'mbom-row-selected' : 'mbom-row'
+          }
           onRow={(record) => ({
             onClick: () => setSelectedConfig(record),
-            style: {
-              cursor: 'pointer',
-              backgroundColor:
-                selectedConfig?.MbomId === record.MbomId ? '#e6f4ff' : undefined,
-            },
           })}
           locale={{ emptyText: 'Không có dữ liệu cấu hình MBOM.' }}
         />
@@ -416,8 +527,10 @@ export const MbomManagement = () => {
     {
       key: 'part_no',
       label: (
-        <span>
-          <BarcodeOutlined /> 2. Combination IBOM LGIT Part No
+        <span className="mbom-tab-label">
+          <BarcodeOutlined />
+          <span>2. Combination IBOM LGIT Part No</span>
+          <span className="mbom-tab-count">{partCount}</span>
         </span>
       ),
       children: (
@@ -427,6 +540,7 @@ export const MbomManagement = () => {
           dataSource={pivotedRows}
           loading={detailLoading}
           size="middle"
+          sticky
           scroll={{ x: 'max-content' }}
           pagination={false}
           locale={{
@@ -438,8 +552,10 @@ export const MbomManagement = () => {
     {
       key: 'material_comb',
       label: (
-        <span>
-          <NodeIndexOutlined /> 3. Material Combination
+        <span className="mbom-tab-label">
+          <NodeIndexOutlined />
+          <span>3. Material Combination</span>
+          <span className="mbom-tab-count">{matCount}</span>
         </span>
       ),
       children: (
@@ -449,6 +565,7 @@ export const MbomManagement = () => {
           dataSource={pivotedRows}
           loading={detailLoading}
           size="middle"
+          sticky
           scroll={{ x: 'max-content' }}
           pagination={false}
           locale={{
@@ -460,8 +577,10 @@ export const MbomManagement = () => {
     {
       key: 'process',
       label: (
-        <span>
-          <ToolOutlined /> 4. Process
+        <span className="mbom-tab-label">
+          <ToolOutlined />
+          <span>4. Process</span>
+          <span className="mbom-tab-count">{procCount}</span>
         </span>
       ),
       children: (
@@ -471,6 +590,7 @@ export const MbomManagement = () => {
           dataSource={pivotedRows}
           loading={detailLoading}
           size="middle"
+          sticky
           scroll={{ x: 'max-content' }}
           pagination={false}
           locale={{
@@ -481,66 +601,122 @@ export const MbomManagement = () => {
     },
   ];
 
+  const isRefreshing = configsLoading || detailLoading;
+
   return (
-    <PageContainer>
-      <PageHeaderCard
-        accent="blue"
-        icon={<TabletOutlined />}
-        title="Quản lý MBOM"
-        subtitle="Chia 4 tab theo cấu trúc file MBOM: Thông tin chung, Combination IBOM LGIT Part No, Material Combination và Process."
-        actions={
-          <Button
-            icon={<ReloadOutlined />}
+    <div className="tx-page">
+      {/* ====== 1. PAGE HEADER CHUẨN ENTERPRISE ====== */}
+      <header className="tx-page-header">
+        <div className="tx-header-left">
+          <div className="tx-title-group">
+            <span className="tx-title-icon">
+              <Layers size={18} />
+            </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="tx-title">Quản lý MBOM</h1>
+                <span className="tx-count-badge tx-num">
+                  {configs.length.toLocaleString('vi-VN')} cấu hình
+                </span>
+              </div>
+              <p className="mt-0.5 mb-0 text-xs text-slate-500">
+                Tra cứu cấu trúc định mức MBOM theo 4 nhóm: Thông tin chung, IBOM LGIT Part No,
+                Material Combination và Process.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="tx-header-actions">
+          <button
+            type="button"
+            disabled={isRefreshing}
             onClick={() => {
               loadConfigs();
               if (selectedConfig?.MbomId) loadConfigDetails(selectedConfig.MbomId);
             }}
-            loading={configsLoading || detailLoading}
+            className="tx-action-btn tx-action-btn--neutral"
           >
-            Làm mới
-          </Button>
-        }
-        filters={
-          <div className="flex flex-wrap items-center justify-between gap-3 w-full">
-            <Input
-              allowClear
-              prefix={<SearchOutlined />}
-              placeholder="Tìm Config / Config Code / ID / ZE Code / APN..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              style={{ width: 340, maxWidth: '100%' }}
-            />
-            {selectedConfig && (
-              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-xs">
-                <Text strong>Đang chọn:</Text>
-                <Text code>{selectedConfig.ConfigName}</Text>
-                {selectedConfig.ConfigCode && (
-                  <Text type="secondary">
-                    Code: <Text strong>{selectedConfig.ConfigCode}</Text>
-                  </Text>
-                )}
-                {selectedConfig.BomRefCode && (
-                  <Text type="secondary">
-                    ID: <Text strong>{selectedConfig.BomRefCode}</Text>
-                  </Text>
-                )}
-              </div>
-            )}
-          </div>
-        }
-      />
+            <RefreshCw size={14} className={isRefreshing ? 'animate-spin' : ''} />
+            <span>Làm mới</span>
+          </button>
+        </div>
+      </header>
 
-      <PageContentCard padded>
-        <Spin spinning={configsLoading}>
-          <Tabs
-            activeKey={activeTab}
-            onChange={setActiveTab}
-            items={tabItems}
-            type="card"
-          />
-        </Spin>
-      </PageContentCard>
-    </PageContainer>
+      {/* ====== 2. THANH TÌM KIẾM & NGỮ CẢNH MBOM ĐANG CHỌN ====== */}
+      <section className="tx-filter-card" aria-label="Tìm kiếm và cấu hình MBOM đang chọn">
+        <div className="mbom-toolbar-bar">
+          <div className="mbom-search-wrap">
+            <div className="mbom-search-box">
+              <span className="mbom-search-icon" aria-hidden="true">
+                <Search size={16} />
+              </span>
+              <input
+                type="text"
+                className="mbom-search-input"
+                placeholder={t('mbom.searchPlaceholder', {
+                  defaultValue: 'Tìm theo Config, Model, ID, ZE Code, APN...',
+                })}
+                aria-label={t('mbom.searchPlaceholder', {
+                  defaultValue: 'Tìm theo Config, Model, ID, ZE Code, APN...',
+                })}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              {search && (
+                <button
+                  type="button"
+                  className="mbom-search-clear"
+                  aria-label={t('workspace.clearSearch', { defaultValue: 'Xóa tìm kiếm' })}
+                  onClick={() => setSearch('')}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {selectedConfig && (
+            <div className="mbom-selected-banner">
+              <span className="mbom-selected-label">Đang chọn:</span>
+
+              <span className="mbom-selected-meta">
+                <span className="mbom-selected-key">Config</span>
+                {renderConfigBadge(selectedConfig.ConfigName, 'Config', handleCopyText)}
+              </span>
+
+              {selectedConfig.ConfigCode && (
+                <span className="mbom-selected-meta">
+                  <span className="mbom-selected-key">Code</span>
+                  {renderConfigBadge(selectedConfig.ConfigCode, 'Config Code', handleCopyText)}
+                </span>
+              )}
+
+              {selectedConfig.BomRefCode && (
+                <span className="mbom-selected-meta">
+                  <span className="mbom-selected-key">ID</span>
+                  {renderCopyPill(selectedConfig.BomRefCode, 'ID', handleCopyText)}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* ====== 3. BẢNG 4 TAB MBOM ====== */}
+      <div className="tx-card">
+        <div className="tx-table-container">
+          <Spin spinning={configsLoading}>
+            <Tabs
+              className="mbom-tabs"
+              activeKey={activeTab}
+              onChange={setActiveTab}
+              items={tabItems}
+            />
+          </Spin>
+        </div>
+      </div>
+    </div>
   );
 };
 

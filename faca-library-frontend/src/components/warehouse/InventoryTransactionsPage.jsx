@@ -1,16 +1,29 @@
-import { useState, useEffect, useMemo } from 'react';
+import DataTable from '../common/DataTable';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Button,
   Input,
   Select,
-  Table,
   DatePicker,
   Tag,
   AutoComplete,
   Modal,
   Descriptions,
 } from 'antd';
-import { ReloadOutlined, EyeOutlined, FileExcelOutlined } from '@ant-design/icons';
+import { EyeOutlined } from '@ant-design/icons';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  ClipboardList,
+  Clock,
+  Copy,
+  FileSpreadsheet,
+  Filter,
+  History,
+  PackageSearch,
+  RefreshCw,
+  RotateCcw,
+} from 'lucide-react';
 import { exportToExcel } from '../../utils/exportToExcel';
 import { useNavigate } from 'react-router-dom';
 import { canEditWarehouse, canApproveMaterialRequest } from '../../services/authUtils';
@@ -52,8 +65,15 @@ const normalizeLabStatus = (rawStatus, referenceNo = '') => {
   if (upper === 'LAB_PICKING') return 'PENDING';
   if (upper === 'CONFIRMED' || upper === 'LAB_PICKING_CONFIRMED') return 'IN_PROGRESS';
   if (upper === 'LAB_DELIVERED') return 'DELIVERED';
-  if (upper === 'LAB_RETURN' || refUpper.startsWith('LAB-RET')) return 'LAB_RETURN';
-  if (upper === 'LAB_INBOUND' || refUpper.startsWith('LAB-NEW')) return 'LAB_INBOUND';
+  if (upper === 'LAB_RETURN' || refUpper.startsWith('LAB-RET') || refUpper.startsWith('LO-RET'))
+    return 'LAB_RETURN';
+  if (
+    upper === 'LAB_INBOUND' ||
+    refUpper.startsWith('LAB-NEW') ||
+    refUpper.startsWith('LAB-IN') ||
+    refUpper.startsWith('LO-IN')
+  )
+    return 'LAB_INBOUND';
   if (STATUS_META[upper]) return upper;
   return upper || 'PENDING';
 };
@@ -83,7 +103,14 @@ const resolvePickedQuantity = (row, normalizedStatus) => {
   return 0;
 };
 
-export const InventoryTransactionsPage = () => {
+export const InventoryTransactionsPage = ({ moduleType = 'LAB' }) => {
+  const isLeftover = String(moduleType || 'LAB').toUpperCase() === 'LEFTOVER';
+  const areaLabel = isLeftover ? 'LeftOver' : 'Lab';
+  const pageTitle = isLeftover ? 'Lịch sử giao dịch LeftOver' : 'Lịch sử giao dịch Kho';
+  const backLabel = isLeftover ? 'Quay lại LeftOver-View' : 'Quay lại Lab-View';
+  const viewPath = isLeftover ? '/leftover-view' : '/lab-view';
+  const managerPath = isLeftover ? '/leftover-picking-manager' : '/lab-picking-manager';
+
   const toast = useToast();
   const isPrivilegedViewer = canEditWarehouse() || canApproveMaterialRequest();
   const [transactions, setTransactions] = useState([]);
@@ -92,6 +119,7 @@ export const InventoryTransactionsPage = () => {
   const [reloadTick, setReloadTick] = useState(0);
   const [selectedRow, setSelectedRow] = useState(null);
   const [detailOpen, setDetailOpen] = useState(false);
+  const [serverSummary, setServerSummary] = useState(null);
 
   const [pagination, setPagination] = useState({
     current: 1,
@@ -115,6 +143,19 @@ export const InventoryTransactionsPage = () => {
   const navigate = useNavigate();
   const { current: pageCurrent, pageSize } = pagination;
 
+  const handleCopyBarcode = useCallback(
+    async (code) => {
+      if (!code) return;
+      try {
+        await navigator.clipboard.writeText(String(code));
+        toast.success(`Đã sao chép Barcode: ${code}`);
+      } catch {
+        toast.info(`Barcode: ${code}`);
+      }
+    },
+    [toast],
+  );
+
   useEffect(() => {
     const controller = new AbortController();
 
@@ -123,8 +164,9 @@ export const InventoryTransactionsPage = () => {
       try {
         const res = await fetchInventoryTransactions(
           {
-            scope: 'LAB',
-            targetLocation: 'LAB',
+            moduleType: isLeftover ? 'LEFTOVER' : 'LAB',
+            scope: isLeftover ? 'LEFTOVER' : 'LAB',
+            targetLocation: isLeftover ? 'LEFTOVER' : 'LAB',
             status:
               filterValues.status && filterValues.status !== 'all'
                 ? filterValues.status
@@ -140,7 +182,7 @@ export const InventoryTransactionsPage = () => {
             page: pageCurrent,
             limit: pageSize,
           },
-          { signal: controller.signal }
+          { signal: controller.signal },
         );
 
         if (res.data?.success) {
@@ -178,22 +220,21 @@ export const InventoryTransactionsPage = () => {
                 note: r.note || r.Note || r.remark || r.Remark || '',
                 createdByName: r.createdByName || r.CreatedByName || '',
               };
-            })
+            }),
           );
 
           setPagination((prev) => ({
             ...prev,
-            current:
-              res.data.pagination?.currentPage || res.data.pageNum || prev.current,
-            pageSize:
-              res.data.pagination?.limit || res.data.pageSize || prev.pageSize,
+            current: res.data.pagination?.currentPage || res.data.pageNum || prev.current,
+            pageSize: res.data.pagination?.limit || res.data.pageSize || prev.pageSize,
             total: res.data.pagination?.totalRows ?? res.data.total ?? rows.length,
           }));
+          setServerSummary(res.data.summary || null);
         }
       } catch (err) {
         if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') return;
-        console.error('Lỗi tải lịch sử giao dịch mẫu Lab:', err?.message || err);
-        toast.error('Không thể tải lịch sử giao dịch mẫu Lab');
+        console.error(`Lỗi tải lịch sử giao dịch mẫu ${areaLabel}:`, err?.message || err);
+        toast.error(`Không thể tải lịch sử giao dịch mẫu ${areaLabel}`);
       } finally {
         setLoading(false);
       }
@@ -201,7 +242,9 @@ export const InventoryTransactionsPage = () => {
 
     fetchLabHistory();
     return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    isLeftover,
     reloadTick,
     pageCurrent,
     pageSize,
@@ -265,7 +308,75 @@ export const InventoryTransactionsPage = () => {
       filterValues.analysisStatus ||
       filterValues.modelName.trim() ||
       filterValues.config.trim() ||
-      filterValues.keyword.trim()
+      filterValues.keyword.trim() ||
+      filterValues.startDate ||
+      filterValues.endDate,
+  );
+
+  const totalDisplayCount = hasActiveClientFilter
+    ? filteredTransactions.length
+    : pagination.total;
+
+  // Số liệu 4 thẻ KPI: ưu tiên summary toàn bộ tập dữ liệu từ server (không bị giới hạn theo trang),
+  // fallback an toàn từ transactions nếu server cũ chưa trả field summary.
+  const kpiCounts = useMemo(() => {
+    if (serverSummary) {
+      return {
+        total: Number(serverSummary.total ?? 0),
+        pending: Number(serverSummary.pending ?? 0),
+        inProgress: Number(serverSummary.inProgress ?? 0),
+        delivered: Number(serverSummary.delivered ?? 0),
+      };
+    }
+    let pending = 0;
+    let inProgress = 0;
+    let delivered = 0;
+    transactions.forEach((row) => {
+      const st = normalizeLabStatus(row.status, row.refNo);
+      if (st === 'PENDING') pending += 1;
+      else if (st === 'IN_PROGRESS') inProgress += 1;
+      else if (st === 'DELIVERED') delivered += 1;
+    });
+    return {
+      total: pagination.total || transactions.length,
+      pending,
+      inProgress,
+      delivered,
+    };
+  }, [serverSummary, transactions, pagination.total]);
+
+  const kpiCards = useMemo(
+    () => [
+      {
+        statusKey: 'all',
+        label: 'Tổng yêu cầu',
+        value: kpiCounts.total,
+        icon: ClipboardList,
+        toneClass: 'tx-kpi-icon--slate',
+      },
+      {
+        statusKey: 'PENDING',
+        label: 'Chờ nhặt',
+        value: kpiCounts.pending,
+        icon: Clock,
+        toneClass: 'tx-kpi-icon--amber',
+      },
+      {
+        statusKey: 'IN_PROGRESS',
+        label: 'Đang nhặt',
+        value: kpiCounts.inProgress,
+        icon: PackageSearch,
+        toneClass: 'tx-kpi-icon--blue',
+      },
+      {
+        statusKey: 'DELIVERED',
+        label: `Đã bàn giao ${areaLabel}`,
+        value: kpiCounts.delivered,
+        icon: CheckCircle2,
+        toneClass: 'tx-kpi-icon--emerald',
+      },
+    ],
+    [kpiCounts, areaLabel],
   );
 
   const columns = useMemo(
@@ -274,7 +385,7 @@ export const InventoryTransactionsPage = () => {
         title: 'Trạng thái',
         dataIndex: 'status',
         key: 'status',
-        width: 165,
+        width: 155,
         render: (val, row) => {
           const st = normalizeLabStatus(val || row.Status || row.transactionType, row.refNo);
           const cfg = STATUS_META[st];
@@ -286,52 +397,70 @@ export const InventoryTransactionsPage = () => {
         dataIndex: 'requesterName',
         key: 'requesterName',
         width: 170,
-        render: (val, row) => val || row.RequesterName || row.createdByName || '-',
+        render: (val, row) => val || row.RequesterName || row.createdByName || '—',
       },
       {
         title: 'Loại mẫu',
         dataIndex: 'sampleType',
         key: 'sampleType',
-        width: 115,
+        width: 110,
         render: (val, row) => {
           const st = val || row.SampleType || row.Sample_Type;
-          return st ? <Tag>{st}</Tag> : '-';
+          return st ? <Tag>{st}</Tag> : '—';
         },
       },
       {
         title: 'Model',
         dataIndex: 'modelName',
         key: 'modelName',
-        width: 130,
-        render: (val, row) => val || row.ModelName || row.Model || row.modelName || '-',
+        width: 125,
+        render: (val, row) => val || row.ModelName || row.Model || row.modelName || '—',
       },
       {
         title: 'Barcode',
         dataIndex: 'barcode',
         key: 'barcode',
-        width: 155,
+        width: 190,
         render: (val, row) => {
           const code = val || row.Barcode;
-          return code ? <span className="tx-mono">{code}</span> : '-';
+          if (!code) return <span className="text-slate-400">—</span>;
+          return (
+            <button
+              type="button"
+              onClick={() => handleCopyBarcode(code)}
+              title={`Bấm để sao chép: ${code}`}
+              className="tx-barcode-pill"
+            >
+              <span className="tx-barcode-text">{code}</span>
+              <Copy size={12} className="tx-barcode-copy-icon" />
+            </button>
+          );
         },
       },
       {
         title: 'Config',
         dataIndex: 'config',
         key: 'config',
-        width: 125,
+        width: 145,
         render: (val, row) => {
           const cfgVal = val ?? row.Config;
-          return cfgVal ? <span className="tx-mono">{cfgVal}</span> : '-';
+          if (!cfgVal) return <span className="text-slate-400">—</span>;
+          return (
+            <span className="tx-config-badge" title={String(cfgVal)}>
+              {cfgVal}
+            </span>
+          );
         },
       },
       {
         title: 'SL yêu cầu',
         dataIndex: 'quantity',
         key: 'quantity',
-        width: 105,
+        width: 110,
         align: 'right',
-        render: (val, row) => <span className="tx-num">{Number(val ?? row.Quantity ?? 0)}</span>,
+        render: (val, row) => (
+          <span className="tx-num">{Number(val ?? row.Quantity ?? 0).toLocaleString('vi-VN')}</span>
+        ),
       },
       {
         title: 'SL đã nhặt',
@@ -340,17 +469,21 @@ export const InventoryTransactionsPage = () => {
         width: 110,
         align: 'right',
         render: (val, row) => (
-          <span className="tx-num">{Number(val ?? row.ConfirmedQty ?? 0)}</span>
+          <span className="tx-num">
+            {Number(val ?? row.ConfirmedQty ?? 0).toLocaleString('vi-VN')}
+          </span>
         ),
       },
       {
         title: 'Thao tác',
         key: 'actions',
-        width: 130,
+        width: 132,
         fixed: 'right',
+        align: 'center',
         render: (_, row) => (
           <Button
             size="small"
+            className="tx-detail-btn"
             icon={<EyeOutlined />}
             onClick={() => {
               setSelectedRow(row);
@@ -362,7 +495,7 @@ export const InventoryTransactionsPage = () => {
         ),
       },
     ],
-    []
+    [handleCopyBarcode],
   );
 
   const onFilterChange = (value, name) => {
@@ -415,8 +548,8 @@ export const InventoryTransactionsPage = () => {
         };
       });
       const { fileName, count } = await exportToExcel({
-        filenamePrefix: 'Lich_Su_Xuat_Nhap_Lab',
-        sheetName: 'Lab_Transactions',
+        filenamePrefix: isLeftover ? 'Lich_Su_Xuat_Nhap_LeftOver' : 'Lich_Su_Xuat_Nhap_Lab',
+        sheetName: isLeftover ? 'LeftOver_Transactions' : 'Lab_Transactions',
         columns: cols,
         rows: exportRows,
       });
@@ -445,7 +578,7 @@ export const InventoryTransactionsPage = () => {
   const selectedStatusKey = selectedRow
     ? normalizeLabStatus(
         selectedRow.status || selectedRow.Status || selectedRow.transactionType,
-        selectedRow.refNo
+        selectedRow.refNo,
       )
     : '';
   const selectedAnalysisMeta = selectedRow?.analysisStatus
@@ -455,43 +588,99 @@ export const InventoryTransactionsPage = () => {
   return (
     <div className="tx-page">
       {!isPrivilegedViewer && (
-        <div
-          style={{
-            marginBottom: 12,
-            padding: '10px 14px',
-            borderRadius: 12,
-            border: '1px solid #bae6fd',
-            background: '#f0f9ff',
-            color: '#075985',
-            fontSize: 12.5,
-            fontWeight: 500,
-          }}
-        >
+        <div className="tx-personal-banner">
           Bạn đang xem danh sách phiếu yêu cầu và lịch sử giao dịch của cá nhân bạn.
         </div>
       )}
-      <div className="tx-card">
-        <div className="tx-toolbar">
-          <div className="tx-filters">
+
+      {/* ====== 1. PAGE HEADER RIÊNG ====== */}
+      <header className="tx-page-header">
+        <div className="tx-header-left">
+          <button
+            type="button"
+            onClick={() => navigate(viewPath)}
+            className="tx-back-btn"
+          >
+            <ArrowLeft size={14} />
+            <span>{backLabel}</span>
+          </button>
+
+          <div className="tx-title-group">
+            <span className="tx-title-icon">
+              <History size={18} />
+            </span>
+            <h1 className="tx-title">{pageTitle}</h1>
+            <span className="tx-count-badge tx-num">
+              {Number(totalDisplayCount || 0).toLocaleString('vi-VN')} bản ghi
+            </span>
+          </div>
+        </div>
+
+        <div className="tx-header-actions">
+          {isPrivilegedViewer && (
+            <button
+              type="button"
+              onClick={() => navigate(managerPath)}
+              className="tx-action-btn tx-action-btn--primary"
+            >
+              <ClipboardList size={15} />
+              <span>Quản lý nhặt mẫu</span>
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={exporting || loading || filteredTransactions.length === 0}
+            onClick={handleExportExcel}
+            className="tx-action-btn tx-action-btn--excel"
+          >
+            <FileSpreadsheet size={15} />
+            <span>{exporting ? 'Đang xuất...' : 'Xuất Excel'}</span>
+          </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => setReloadTick((t) => t + 1)}
+            className="tx-action-btn tx-action-btn--neutral"
+          >
+            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+            <span>Làm mới</span>
+          </button>
+        </div>
+      </header>
+
+      {/* ====== 2. KHUNG BỘ LỌC (2 HÀNG CÂN ĐỐI) ====== */}
+      <section className="tx-filter-card" aria-label="Bộ lọc giao dịch">
+        <div className="tx-filter-header">
+          <Filter size={13} />
+          <span>Bộ lọc</span>
+        </div>
+
+        {/* Hàng 1: Trạng thái | Loại mẫu | Trạng thái phân tích | Model */}
+        <div className="tx-filter-row-1">
+          <div className="tx-field">
+            <label className="tx-label">Trạng thái</label>
             <Select
-              style={{ width: 200 }}
+              className="tx-control"
               value={filterValues.status}
               onChange={(value) => onFilterChange(value || 'all', 'status')}
             >
               <Option value="all">Tất cả trạng thái</Option>
               <Option value="PENDING">Chờ nhặt</Option>
               <Option value="IN_PROGRESS">Đang nhặt</Option>
-              <Option value="DELIVERED">Đã bàn giao Lab</Option>
+              <Option value="DELIVERED">Đã bàn giao {areaLabel}</Option>
               <Option value="COMPLETED">Hoàn tất</Option>
               <Option value="CANCELLED">Đã hủy</Option>
               <Option value="LAB_INBOUND">Nhập mẫu mới</Option>
-              <Option value="LAB_RETURN">Trả mẫu về Lab</Option>
+              <Option value="LAB_RETURN">Trả mẫu về {areaLabel}</Option>
             </Select>
+          </div>
 
+          <div className="tx-field">
+            <label className="tx-label">Loại mẫu</label>
             <Select
               allowClear
-              placeholder="Loại mẫu"
-              className="tx-select-type"
+              placeholder=""
+              className="tx-control"
               value={filterValues.sampleType || undefined}
               onChange={(value) => onFilterChange(value, 'sampleType')}
             >
@@ -501,11 +690,14 @@ export const InventoryTransactionsPage = () => {
                 </Option>
               ))}
             </Select>
+          </div>
 
+          <div className="tx-field">
+            <label className="tx-label">Trạng thái phân tích</label>
             <Select
               allowClear
-              placeholder="Trạng thái phân tích"
-              className="tx-select-type"
+              placeholder=""
+              className="tx-control"
               value={filterValues.analysisStatus || undefined}
               onChange={(value) => onFilterChange(value, 'analysisStatus')}
             >
@@ -514,11 +706,14 @@ export const InventoryTransactionsPage = () => {
               <Option value="DONE">Hoàn tất</Option>
               <Option value="HOLD">Tạm giữ</Option>
             </Select>
+          </div>
 
+          <div className="tx-field">
+            <label className="tx-label">Model</label>
             <AutoComplete
               allowClear
-              style={{ width: 165 }}
-              placeholder="Model"
+              className="tx-control"
+              placeholder=""
               value={filterValues.modelName || undefined}
               onChange={(value) => onFilterChange(value || '', 'modelName')}
               options={modelOptions.map((m) => ({ value: m, label: m }))}
@@ -526,11 +721,17 @@ export const InventoryTransactionsPage = () => {
                 String(option?.value || '').toLowerCase().includes(input.toLowerCase())
               }
             />
+          </div>
+        </div>
 
+        {/* Hàng 2: Config | Barcode / VCM_ID | Khoảng ngày | Xóa bộ lọc */}
+        <div className="tx-filter-row-2">
+          <div className="tx-field">
+            <label className="tx-label">Config</label>
             <AutoComplete
               allowClear
-              style={{ width: 150 }}
-              placeholder="Config"
+              className="tx-control"
+              placeholder=""
               value={filterValues.config || undefined}
               onChange={(value) => onFilterChange(value || '', 'config')}
               options={configOptions.map((c) => ({ value: c, label: c }))}
@@ -538,68 +739,95 @@ export const InventoryTransactionsPage = () => {
                 String(option?.value || '').toLowerCase().includes(input.toLowerCase())
               }
             />
+          </div>
 
+          <div className="tx-field">
+            <label className="tx-label">Barcode / VCM_ID</label>
             <Input
               allowClear
-              placeholder="Barcode / VCM_ID / Mã phiếu"
-              className="tx-select-lot"
+              placeholder=""
+              className="tx-control"
               value={filterValues.keyword}
               onChange={(e) => onFilterChange(e.target.value, 'keyword')}
             />
+          </div>
 
+          <div className="tx-field">
+            <label className="tx-label">Khoảng thời gian</label>
             <DatePicker.RangePicker
-              className="tx-date-range"
+              className="tx-control tx-range-picker"
               value={
                 filterValues.startDate && filterValues.endDate
                   ? [filterValues.startDate, filterValues.endDate]
                   : null
               }
               onChange={onDateChange}
-              placeholder={['Ngày bắt đầu', 'Ngày kết thúc']}
+              placeholder={['Từ ngày', 'Đến ngày']}
               disabledDate={(current) => current && current.valueOf() > Date.now()}
             />
-
-            <Button onClick={handleResetFilters}>Xóa bộ lọc</Button>
           </div>
 
-          <div className="tx-actions">
-            <Button
-              icon={<FileExcelOutlined />}
-              loading={exporting}
-              disabled={loading || filteredTransactions.length === 0}
-              onClick={handleExportExcel}
-              style={{ borderColor: '#10b981', color: '#047857', background: '#ecfdf5' }}
+          <div className="tx-field tx-field--reset">
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              disabled={!hasActiveClientFilter}
+              className="tx-reset-btn"
             >
-              Xuất Excel
-            </Button>
-            <Button
-              icon={<ReloadOutlined />}
-              loading={loading}
-              onClick={() => setReloadTick((t) => t + 1)}
-            >
-              Làm mới
-            </Button>
-            {isPrivilegedViewer && (
-              <Button onClick={() => navigate('/lab-picking-manager')}>
-                Quản lý nhặt mẫu
-              </Button>
-            )}
-            <Button className="tx-btn-back" onClick={() => navigate('/lab-view')}>
-              Quay lại Lab-View
-            </Button>
+              <RotateCcw size={13} />
+              <span>Xóa bộ lọc</span>
+            </button>
           </div>
         </div>
+      </section>
 
+      {/* ====== 3. DẢI 4 THẺ KPI GỌN (INTERACTIVE FILTER) ====== */}
+      <section className="tx-kpi-strip" aria-label="Thống kê tiến độ nhặt mẫu">
+        {kpiCards.map((card) => {
+          const Icon = card.icon;
+          const isActive = filterValues.status === card.statusKey;
+          return (
+            <button
+              key={card.statusKey}
+              type="button"
+              onClick={() => onFilterChange(card.statusKey, 'status')}
+              aria-pressed={isActive}
+              className={`tx-kpi-card ${isActive ? 'is-active' : ''}`}
+            >
+              <div className="tx-kpi-copy">
+                <span className="tx-kpi-label" title={card.label}>
+                  {card.label}
+                </span>
+                {loading && !serverSummary && transactions.length === 0 ? (
+                  <span className="tx-kpi-skeleton" />
+                ) : (
+                  <span className="tx-kpi-value tx-num">
+                    {card.value.toLocaleString('vi-VN')}
+                  </span>
+                )}
+              </div>
+              <span className={`tx-kpi-icon ${card.toneClass}`}>
+                <Icon size={18} strokeWidth={1.9} />
+              </span>
+            </button>
+          );
+        })}
+      </section>
+
+      {/* ====== 4. BẢNG DỮ LIỆU (STICKY HEADER) ====== */}
+      <div className="tx-card">
         <div className="tx-table-container">
-          <Table
+          <DataTable
+            name={"transactions." + moduleType}
             rowKey="id"
             dataSource={filteredTransactions}
             columns={columns}
             size="middle"
+            sticky
             pagination={{
               current: pagination.current,
               pageSize: pagination.pageSize,
-              total: hasActiveClientFilter ? filteredTransactions.length : pagination.total,
+              total: totalDisplayCount,
               showSizeChanger: true,
             }}
             onChange={(pag) =>
@@ -610,13 +838,14 @@ export const InventoryTransactionsPage = () => {
               }))
             }
             loading={loading}
-            scroll={{ x: 'max-content', y: 'calc(100vh - 280px)' }}
+            scroll={{ x: 'max-content', y: 'calc(100vh - 340px)' }}
           />
         </div>
       </div>
 
+      {/* ====== MODAL XEM CHI TIẾT ====== */}
       <Modal
-        title="Chi tiết giao dịch mẫu Lab"
+        title={`Chi tiết giao dịch mẫu ${areaLabel}`}
         open={detailOpen}
         width={680}
         onCancel={() => {
@@ -639,7 +868,11 @@ export const InventoryTransactionsPage = () => {
         {selectedRow && (
           <Descriptions bordered size="small" column={2}>
             <Descriptions.Item label="Mã phiếu">
-              {selectedRow.refNo ? <span className="tx-mono">{selectedRow.refNo}</span> : '-'}
+              {selectedRow.refNo ? (
+                <span className="tx-num font-semibold text-slate-900">{selectedRow.refNo}</span>
+              ) : (
+                '—'
+              )}
             </Descriptions.Item>
             <Descriptions.Item label="Trạng thái">
               {STATUS_META[selectedStatusKey] ? (
@@ -647,54 +880,78 @@ export const InventoryTransactionsPage = () => {
                   {STATUS_META[selectedStatusKey].label}
                 </Tag>
               ) : (
-                selectedStatusKey || '-'
+                selectedStatusKey || '—'
               )}
             </Descriptions.Item>
 
             <Descriptions.Item label="Kỹ sư yêu cầu">
-              {selectedRow.requesterName || '-'}
+              {selectedRow.requesterName || '—'}
             </Descriptions.Item>
-            <Descriptions.Item label="Người tiếp nhận Lab">
-              {selectedRow.receiverName || '-'}
+            <Descriptions.Item label={`Người tiếp nhận ${areaLabel}`}>
+              {selectedRow.receiverName || '—'}
             </Descriptions.Item>
 
             <Descriptions.Item label="Loại mẫu">
-              {selectedRow.sampleType || '-'}
+              {selectedRow.sampleType || '—'}
             </Descriptions.Item>
             <Descriptions.Item label="Model">
-              {selectedRow.modelName || '-'}
+              {selectedRow.modelName || '—'}
             </Descriptions.Item>
 
             <Descriptions.Item label="Barcode">
-              {selectedRow.barcode ? <span className="tx-mono">{selectedRow.barcode}</span> : '-'}
+              {selectedRow.barcode ? (
+                <button
+                  type="button"
+                  onClick={() => handleCopyBarcode(selectedRow.barcode)}
+                  className="tx-barcode-pill"
+                  title="Bấm để sao chép Barcode"
+                >
+                  <span className="tx-barcode-text">{selectedRow.barcode}</span>
+                  <Copy size={12} className="tx-barcode-copy-icon" />
+                </button>
+              ) : (
+                '—'
+              )}
             </Descriptions.Item>
             <Descriptions.Item label="VCM_ID">
-              {selectedRow.vcmId ? <span className="tx-mono">{selectedRow.vcmId}</span> : '-'}
+              {selectedRow.vcmId ? (
+                <span className="tx-num font-medium text-slate-800">{selectedRow.vcmId}</span>
+              ) : (
+                '—'
+              )}
             </Descriptions.Item>
 
             <Descriptions.Item label="Config">
-              {selectedRow.config ? <span className="tx-mono">{selectedRow.config}</span> : '-'}
+              {selectedRow.config ? (
+                <span className="tx-config-badge">{selectedRow.config}</span>
+              ) : (
+                '—'
+              )}
             </Descriptions.Item>
             <Descriptions.Item label="Trạng thái phân tích">
               {selectedAnalysisMeta ? (
                 <Tag color={selectedAnalysisMeta.color}>{selectedAnalysisMeta.text}</Tag>
               ) : (
-                selectedRow.analysisStatus || '-'
+                selectedRow.analysisStatus || '—'
               )}
             </Descriptions.Item>
 
             <Descriptions.Item label="SL yêu cầu">
-              {Number(selectedRow.quantity ?? 0)}
+              <span className="tx-num">
+                {Number(selectedRow.quantity ?? 0).toLocaleString('vi-VN')}
+              </span>
             </Descriptions.Item>
             <Descriptions.Item label="SL đã nhặt">
-              {Number(selectedRow.confirmedQty ?? 0)}
+              <span className="tx-num">
+                {Number(selectedRow.confirmedQty ?? 0).toLocaleString('vi-VN')}
+              </span>
             </Descriptions.Item>
 
             <Descriptions.Item label="Thời gian" span={2}>
-              {formatVietnamDateTime(selectedRow.transactionDate)}
+              <span className="tx-num">{formatVietnamDateTime(selectedRow.transactionDate)}</span>
             </Descriptions.Item>
             <Descriptions.Item label="Ghi chú" span={2}>
-              {selectedRow.note || '-'}
+              {selectedRow.note || '—'}
             </Descriptions.Item>
           </Descriptions>
         )}

@@ -1,3 +1,4 @@
+const { listPage, pendingScope } = require('../services/npiList');
 const sql = require('mssql');
 const {
   ROLES,
@@ -466,20 +467,14 @@ exports.listRequests = async (req, res) => {
       whereClauses.push('r.RequesterUserID = @UserId');
     }
 
-    const result = await request.query(`
-      SELECT
-        r.*,
-        reqUser.full_name AS UserFullName,
-        pmUser.full_name AS PmUserFullName,
-        whUser.full_name AS WhUserFullName
-      FROM dbo.NPI_MaterialRequests r
-      LEFT JOIN dbo.users reqUser ON r.RequesterUserID = reqUser.user_id
-      LEFT JOIN dbo.users pmUser ON r.PmConfirmedByUserID = pmUser.user_id
-      LEFT JOIN dbo.users whUser ON r.WarehouseStaffUserID = whUser.user_id
-      WHERE ${whereClauses.join(' AND ')}
-      ORDER BY r.CreatedAt DESC;
-    `);
-    const cleaned = (result.recordset || []).map(normalizeRequestRecord);
+    if (queue === 'dashboard') {
+      request.input('DashboardUser', sql.Int, Number(actor.userId));
+      whereClauses.push(pendingScope({
+        admin: isAdmin(actor), pm: isPmUser(actor), warehouse: isWarehouseStaff(actor),
+      }));
+    }
+    const response = await listPage(request, sql, req.query, whereClauses, normalizeRequestRecord);
+    const cleaned = response.data;
 
     // Tối ưu chống N+1: hỗ trợ ?includeLines=1 để tải toàn bộ dòng vật tư trong 1 query duy nhất
     const includeLines = req.query.includeLines === '1' || req.query.includeLines === 'true';
@@ -515,11 +510,11 @@ exports.listRequests = async (req, res) => {
           ...h,
           lines: linesByReqId.get(Number(h.RequestID)) || [],
         }));
-        return res.json({ success: true, data: withLines });
+        return res.json({ ...response, data: withLines });
       }
     }
 
-    return res.json({ success: true, data: cleaned });
+    return res.json(response);
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }
@@ -690,6 +685,9 @@ exports.pmConfirmRequest = async (req, res) => {
     if (!current) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy phiếu' });
     }
+    if (current.AssignedPmUserID != null && !isAdmin(actor) && Number(current.AssignedPmUserID) !== Number(actor.userId)) {
+      return res.status(403).json({ success: false, message: 'Phiếu đã được phân công cho PM khác.' });
+    }
     if (current.Status !== 'PENDING_PM') {
       return res.status(409).json({
         success: false,
@@ -719,8 +717,11 @@ exports.pmConfirmRequest = async (req, res) => {
           RejectReason = @RejectReason,
           UpdatedAt = GETDATE()
         OUTPUT INSERTED.*
-        WHERE RequestID = @RequestID;
+        WHERE RequestID = @RequestID AND Status = 'PENDING_PM';
       `);
+    if (!updated.recordset.length) {
+      return res.status(409).json({ success: false, message: 'Phiếu đã được xử lý. Vui lòng tải lại.' });
+    }
 
     const linesRes = await pool
       .request()
@@ -809,7 +810,7 @@ exports.warehouseConfirmRequest = async (req, res) => {
   try {
     const headerRes = await new sql.Request(tx)
       .input('RequestID', sql.Int, requestId)
-      .query('SELECT * FROM dbo.NPI_MaterialRequests WHERE RequestID = @RequestID');
+      .query('SELECT * FROM dbo.NPI_MaterialRequests WITH (UPDLOCK, HOLDLOCK) WHERE RequestID = @RequestID');
 
     const header = headerRes.recordset[0];
     if (!header) {
@@ -835,6 +836,10 @@ exports.warehouseConfirmRequest = async (req, res) => {
       }
     }
 
+    if (!dbLinesRes.recordset.length) {
+      await tx.rollback();
+      return res.status(409).json({ success: false, message: 'Phiếu không có dòng vật tư.' });
+    }
     const finalLinesSnapshot = [];
 
     for (const line of dbLinesRes.recordset) {
@@ -843,7 +848,7 @@ exports.warehouseConfirmRequest = async (req, res) => {
       const iqcResult = (ov.IQC_Result ?? ov.iqcResult ?? line.IQC_Result ?? '').trim() || null;
       const qtyToIssue = Number(ov.Quantity ?? ov.quantity ?? line.Quantity);
 
-      if (Number.isNaN(qtyToIssue) || qtyToIssue <= 0) {
+      if (!Number.isFinite(qtyToIssue) || qtyToIssue <= 0) {
         await tx.rollback();
         return res.status(400).json({
           success: false,
@@ -864,114 +869,193 @@ exports.warehouseConfirmRequest = async (req, res) => {
 
       finalLinesSnapshot.push({ ...line, LotID: lotId, IQC_Result: iqcResult, Quantity: qtyToIssue });
 
-      // Resolve MaterialID nếu dòng NPI thiếu MaterialID (tra cứu từ dbo.Materials theo LG_PartNo / MaterialDescription)
-      let materialId = line.MaterialID ? Number(line.MaterialID) : null;
-      if (!materialId && (line.LG_PartNo || line.MaterialDescription)) {
+      // Resolve MaterialID nếu dòng NPI thiếu MaterialID
+      // Thứ tự ưu tiên an toàn (khớp đúng schema thật của dbo.Materials & dbo.InventoryLots):
+      // 1. Lấy từ payload override hoặc cột MaterialID của dòng phiếu.
+      // 2. Tra cứu trong dbo.Materials theo Description / MaterialName / tiền tố tên vật tư (vd 'HTCC_Sony_C3002 MAIN' -> 'HTCC').
+      // 3. Nếu vẫn chưa có, tra cứu trong dbo.InventoryLots theo PartNo (kèm Lot_ID nếu dòng đã chỉ định mã lô).
+      let materialId = (ov.MaterialID ?? ov.materialId ?? line.MaterialID)
+        ? Number(ov.MaterialID ?? ov.materialId ?? line.MaterialID)
+        : null;
+      if (!Number.isFinite(materialId) || materialId <= 0) materialId = null;
+
+      const cleanPartNo = String(line.LG_PartNo || '').trim() || null;
+      const cleanDesc = String(line.MaterialDescription || '').trim() || null;
+      const cleanPrefix =
+        cleanDesc && cleanDesc.includes('_') ? cleanDesc.split('_')[0].trim() || null : null;
+      const cleanConfig = String(line.Config || line.ModelConfigName || '').trim() || null;
+      const lineProjectId = line.ProjectId ? Number(line.ProjectId) : null;
+
+      if (!materialId && (cleanPartNo || cleanDesc || cleanPrefix)) {
         try {
-          const matReq = new sql.Request(tx)
-            .input('LGPartNo', sql.VarChar(100), line.LG_PartNo || null)
-            .input('MaterialDesc', sql.NVarChar(255), line.MaterialDescription || null);
-          const matRes = await matReq.query(`
-            SELECT TOP 1 MaterialID
-            FROM dbo.Materials
-            WHERE (@LGPartNo IS NOT NULL AND LG_PartNo = @LGPartNo)
-               OR (@MaterialDesc IS NOT NULL AND MaterialDescription = @MaterialDesc)
-            ORDER BY MaterialID ASC
-          `);
+          const matRes = await new sql.Request(tx)
+            .input('LGPartNo', sql.NVarChar(150), cleanPartNo)
+            .input('MaterialDesc', sql.NVarChar(255), cleanDesc)
+            .input('MaterialPrefix', sql.NVarChar(150), cleanPrefix)
+            .query(`
+              SELECT TOP 1 MaterialID
+              FROM dbo.Materials
+              WHERE (@MaterialDesc IS NOT NULL AND LTRIM(RTRIM(ISNULL(Description, ''))) = @MaterialDesc)
+                 OR (@LGPartNo IS NOT NULL AND LTRIM(RTRIM(ISNULL(MaterialName, ''))) = @LGPartNo)
+                 OR (@MaterialDesc IS NOT NULL AND LTRIM(RTRIM(ISNULL(MaterialName, ''))) = @MaterialDesc)
+                 OR (@MaterialPrefix IS NOT NULL AND LTRIM(RTRIM(ISNULL(MaterialName, ''))) = @MaterialPrefix)
+              ORDER BY
+                CASE
+                  WHEN @MaterialDesc IS NOT NULL AND LTRIM(RTRIM(ISNULL(Description, ''))) = @MaterialDesc THEN 1
+                  WHEN @LGPartNo IS NOT NULL AND LTRIM(RTRIM(ISNULL(MaterialName, ''))) = @LGPartNo THEN 2
+                  WHEN @MaterialDesc IS NOT NULL AND LTRIM(RTRIM(ISNULL(MaterialName, ''))) = @MaterialDesc THEN 3
+                  ELSE 4
+                END,
+                MaterialID ASC
+            `);
           if (matRes.recordset && matRes.recordset.length > 0) {
             materialId = Number(matRes.recordset[0].MaterialID);
-            await new sql.Request(tx)
-              .input('LineID', sql.Int, line.LineID)
-              .input('MaterialID', sql.Int, materialId)
-              .query(`UPDATE dbo.NPI_MaterialRequestLines SET MaterialID = @MaterialID WHERE LineID = @LineID;`);
           }
-        } catch (_) {
-          // Bỏ qua lỗi tra cứu MaterialID, tiếp tục xử lý nếu có thể
-        }
-      }
-
-      if (materialId) {
-        let lotRow = null;
-        let matchedLotId = null;
-
-        // Ưu tiên 1: Nếu có LotID, tìm lot khớp chính xác MaterialID + Lot_ID
-        if (lotId) {
-          const lotReq = new sql.Request(tx)
-            .input('MaterialID', sql.Int, materialId)
-            .input('LotCode', sql.VarChar(100), lotId)
-            .input('Qty', sql.Decimal(18, 4), qtyToIssue);
-
-          const lotLookup = await lotReq.query(
-            `SELECT TOP 1 LotRecordId AS InventoryLotID, Lot_ID AS LotCode, StockQty FROM dbo.InventoryLots WHERE MaterialID = @MaterialID AND Lot_ID = @LotCode`
-          );
-          lotRow = lotLookup.recordset[0];
-          matchedLotId = lotId;
+        } catch (matErr) {
+          console.warn('[warehouseConfirm] Lỗi tra cứu dbo.Materials:', matErr.message);
         }
 
-        // Ưu tiên 2: Nếu không tìm thấy theo LotID (hoặc không có LotID), tìm lot bất kỳ của MaterialID có đủ tồn kho
-        if (!lotRow) {
-          const lotReq = new sql.Request(tx)
-            .input('MaterialID', sql.Int, materialId)
-            .input('Qty', sql.Decimal(18, 4), qtyToIssue);
-
-          const lotLookup = await lotReq.query(
-            `SELECT TOP 1 LotRecordId AS InventoryLotID, Lot_ID AS LotCode, StockQty FROM dbo.InventoryLots WHERE MaterialID = @MaterialID AND StockQty >= @Qty ORDER BY LotRecordId ASC`
-          );
-          lotRow = lotLookup.recordset[0];
-          matchedLotId = lotRow ? lotRow.LotCode : null;
+        if (!materialId && cleanPartNo) {
+          try {
+            const lotMatRes = await new sql.Request(tx)
+              .input('LGPartNo', sql.NVarChar(150), cleanPartNo)
+              .input('LotCode', sql.NVarChar(100), lotId)
+              .query(`
+                SELECT TOP 1 MaterialID
+                FROM dbo.InventoryLots
+                WHERE MaterialID IS NOT NULL
+                  AND LTRIM(RTRIM(ISNULL(PartNo, ''))) = @LGPartNo
+                  AND (@LotCode IS NULL OR LTRIM(RTRIM(ISNULL(Lot_ID, ''))) = @LotCode)
+                ORDER BY LotRecordId ASC
+              `);
+            if (lotMatRes.recordset && lotMatRes.recordset.length > 0) {
+              materialId = Number(lotMatRes.recordset[0].MaterialID);
+            }
+          } catch (lotMatErr) {
+            console.warn('[warehouseConfirm] Lỗi tra cứu MaterialID từ InventoryLots:', lotMatErr.message);
+          }
         }
 
-        if (!lotRow || Number(lotRow.StockQty) < qtyToIssue) {
-          await tx.rollback();
-          return res.status(400).json({
-            success: false,
-            message: `Không đủ tồn kho cho dòng STT ${line.STT} (${line.MaterialDescription || line.MaterialID}) - yêu cầu ${qtyToIssue} ${line.Unit || ''}`,
-          });
-        }
-
-        // Nếu lotId ban đầu không khớp nhưng đã tìm được lot khác, cập nhật LotID trên dòng phiếu để ghi nhận thực tế
-        if (lotId && matchedLotId && String(matchedLotId) !== String(lotId)) {
+        if (materialId) {
           await new sql.Request(tx)
             .input('LineID', sql.Int, line.LineID)
-            .input('LotID', sql.VarChar(100), matchedLotId)
-            .query(`UPDATE dbo.NPI_MaterialRequestLines SET LotID = @LotID WHERE LineID = @LineID;`);
+            .input('MaterialID', sql.Int, materialId)
+            .query(`UPDATE dbo.NPI_MaterialRequestLines SET MaterialID = @MaterialID WHERE LineID = @LineID;`);
         }
-
-        // Trừ tồn kho trên dbo.InventoryLots (CHỈ 1 lần — đã fix bug trùng lặp)
-        await new sql.Request(tx)
-          .input('InventoryLotID', sql.Int, lotRow.InventoryLotID)
-          .input('Qty', sql.Decimal(18, 4), qtyToIssue)
-          .query(`
-            UPDATE dbo.InventoryLots
-            SET StockQty = StockQty - @Qty
-            WHERE LotRecordId = @InventoryLotID AND StockQty >= @Qty;
-          `);
-
-        // Ghi log giao dịch xuất kho vào dbo.InventoryTransactions (chuẩn hóa: OUTBOUND, LotRecordId, Quantity > 0)
-        await new sql.Request(tx)
-          .input('LotRecordId', sql.BigInt, lotRow.InventoryLotID)
-          .input('TransactionType', sql.VarChar(20), 'OUTBOUND')
-          .input('TransactionDate', sql.Date, new Date().toISOString().slice(0, 10))
-          .input('Quantity', sql.Int, Math.round(qtyToIssue))
-          .input('EmployeeID', sql.Int, Number(actor.userId))
-          .input('DRI_Name', sql.NVarChar(100), String(actor.name || '').slice(0, 100) || null)
-          .input('Note', sql.NVarChar(500), 'Xuất kho NPI phiếu ' + header.DocNo)
-          .input('ReferenceNo', sql.NVarChar(60), String(header.DocNo || '').slice(0, 60))
-          .input('MaterialID', sql.Int, materialId)
-          .input('BuildID', sql.Int, null)
-          .input('CreatedBy', sql.Int, Number(actor.userId))
-          .query(`
-            INSERT INTO dbo.InventoryTransactions (
-              LotRecordId, TransactionType, TransactionDate, Quantity, EmployeeID,
-              DRI_Name, Note, ReferenceNo, MaterialID, BuildID, CreatedBy
-            )
-            VALUES (
-              @LotRecordId, @TransactionType, @TransactionDate, @Quantity, @EmployeeID,
-              @DRI_Name, @Note, @ReferenceNo, @MaterialID, @BuildID, @CreatedBy
-            );
-          `);
-        // Theo kiến trúc ELT: KHÔNG ghi ngược từ Core sang bảng Staging (Web đọc trực tiếp từ Core Views).
       }
+
+      if (!materialId) {
+        await tx.rollback();
+        const itemRef = [cleanPartNo, cleanDesc].filter(Boolean).join(' / ') || 'không có mã';
+        return res.status(409).json({
+          success: false,
+          message: `Chưa xác định được vật tư tại dòng ${line.STT} (${itemRef}). Vật tư chưa có trong danh mục Materials / InventoryLots hoặc chưa khớp mã lô.`,
+        });
+      }
+      let lotRow = null;
+      let matchedLotId = null;
+
+      // Ưu tiên 1: Nếu có LotID chỉ định, tìm đúng lot khớp MaterialID + Lot_ID (ưu tiên khớp ProjectId & Config; không tự đổi sang lô khác)
+      if (lotId) {
+        const lotReq = new sql.Request(tx)
+          .input('MaterialID', sql.Int, materialId)
+          .input('LotCode', sql.NVarChar(100), lotId)
+          .input('Qty', sql.Decimal(18, 4), qtyToIssue)
+          .input('ProjectId', sql.Int, lineProjectId)
+          .input('Config', sql.NVarChar(100), cleanConfig);
+
+        const lotLookup = await lotReq.query(
+          `SELECT TOP 1 LotRecordId AS InventoryLotID, Lot_ID AS LotCode, StockQty
+           FROM dbo.InventoryLots WITH (UPDLOCK, HOLDLOCK)
+           WHERE MaterialID = @MaterialID AND LTRIM(RTRIM(ISNULL(Lot_ID, ''))) = @LotCode AND StockQty >= @Qty
+           ORDER BY
+             CASE WHEN @ProjectId IS NOT NULL AND ProjectId = @ProjectId THEN 0 ELSE 1 END,
+             CASE WHEN @Config IS NOT NULL AND LTRIM(RTRIM(ISNULL(Config, ''))) = @Config THEN 0 ELSE 1 END,
+             LotRecordId ASC`
+        );
+        lotRow = lotLookup.recordset[0];
+        matchedLotId = lotId;
+      }
+
+      // Chỉ tự chọn lô khi người dùng không chỉ định mã lô.
+      if (!lotId) {
+        const lotReq = new sql.Request(tx)
+          .input('MaterialID', sql.Int, materialId)
+          .input('Qty', sql.Decimal(18, 4), qtyToIssue)
+          .input('ProjectId', sql.Int, lineProjectId)
+          .input('Config', sql.NVarChar(100), cleanConfig);
+
+        const lotLookup = await lotReq.query(
+          `SELECT TOP 1 LotRecordId AS InventoryLotID, Lot_ID AS LotCode, StockQty
+           FROM dbo.InventoryLots WITH (UPDLOCK, HOLDLOCK)
+           WHERE MaterialID = @MaterialID AND StockQty >= @Qty
+           ORDER BY
+             CASE WHEN @ProjectId IS NOT NULL AND ProjectId = @ProjectId THEN 0 ELSE 1 END,
+             CASE WHEN @Config IS NOT NULL AND LTRIM(RTRIM(ISNULL(Config, ''))) = @Config THEN 0 ELSE 1 END,
+             LotRecordId ASC`
+        );
+        lotRow = lotLookup.recordset[0];
+        matchedLotId = lotRow ? lotRow.LotCode : null;
+      }
+
+      if (!lotRow || Number(lotRow.StockQty) < qtyToIssue) {
+        await tx.rollback();
+        const itemLabel = [cleanPartNo, cleanDesc].filter(Boolean).join(' / ') || `MaterialID #${materialId}`;
+        const lotHint = lotId ? ` · Lô ${lotId}` : '';
+        return res.status(400).json({
+          success: false,
+          message: `Không đủ tồn kho cho dòng STT ${line.STT} (${itemLabel}${lotHint}) - yêu cầu ${qtyToIssue} ${line.Unit || ''}`,
+        });
+      }
+
+      // Ghi nhận lô được chọn tự động trên dòng phiếu.
+      if (matchedLotId && String(matchedLotId) !== String(lotId)) {
+        await new sql.Request(tx)
+          .input('LineID', sql.Int, line.LineID)
+          .input('LotID', sql.VarChar(100), matchedLotId)
+          .query(`UPDATE dbo.NPI_MaterialRequestLines SET LotID = @LotID WHERE LineID = @LineID;`);
+      }
+
+      // Trừ tồn kho trên dbo.InventoryLots (CHỈ 1 lần — đã fix bug trùng lặp)
+      const deducted = await new sql.Request(tx)
+        .input('InventoryLotID', sql.BigInt, lotRow.InventoryLotID)
+        .input('Qty', sql.Decimal(18, 4), qtyToIssue)
+        .query(`
+          UPDATE dbo.InventoryLots
+          SET StockQty = StockQty - @Qty
+          WHERE LotRecordId = @InventoryLotID AND StockQty >= @Qty;
+        `);
+
+      if (deducted.rowsAffected[0] !== 1) {
+        await tx.rollback();
+        return res.status(409).json({ success: false, message: 'Tồn kho đã thay đổi, vui lòng tải lại.' });
+      }
+      Object.assign(finalLinesSnapshot[finalLinesSnapshot.length - 1], { LotID: matchedLotId, MaterialID: materialId });
+
+      // Ghi log giao dịch xuất kho vào dbo.InventoryTransactions (chuẩn hóa: OUTBOUND, LotRecordId, Quantity > 0)
+      await new sql.Request(tx)
+        .input('LotRecordId', sql.BigInt, lotRow.InventoryLotID)
+        .input('TransactionType', sql.VarChar(20), 'OUTBOUND')
+        .input('TransactionDate', sql.Date, new Date().toISOString().slice(0, 10))
+        .input('Quantity', sql.Int, Math.round(qtyToIssue))
+        .input('EmployeeID', sql.Int, Number(actor.userId))
+        .input('DRI_Name', sql.NVarChar(100), String(actor.name || '').slice(0, 100) || null)
+        .input('Note', sql.NVarChar(500), 'Xuất kho NPI phiếu ' + header.DocNo)
+        .input('ReferenceNo', sql.NVarChar(60), String(header.DocNo || '').slice(0, 60))
+        .input('MaterialID', sql.Int, materialId)
+        .input('BuildID', sql.Int, null)
+        .input('CreatedBy', sql.Int, Number(actor.userId))
+        .query(`
+          INSERT INTO dbo.InventoryTransactions (
+            LotRecordId, TransactionType, TransactionDate, Quantity, EmployeeID,
+            DRI_Name, Note, ReferenceNo, MaterialID, BuildID, CreatedBy
+          )
+          VALUES (
+            @LotRecordId, @TransactionType, @TransactionDate, @Quantity, @EmployeeID,
+            @DRI_Name, @Note, @ReferenceNo, @MaterialID, @BuildID, @CreatedBy
+          );
+        `);
+      // Theo kiến trúc ELT: KHÔNG ghi ngược từ Core sang bảng Staging (Web đọc trực tiếp từ Core Views).
     }
 
     const whFullName = await resolveActorFullName(pool, actor);

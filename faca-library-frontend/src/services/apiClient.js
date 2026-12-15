@@ -58,6 +58,16 @@ apiClient.interceptors.request.use(
             config.headers = config.headers || {};
             config.headers.Authorization = `Bearer ${token}`;
         }
+        // Khi gửi FormData (upload file .xlsx, ảnh, báo cáo...), bỏ Content-Type: application/json
+        // để trình duyệt tự gắn multipart/form-data kèm boundary chính xác cho multer.
+        if (config.data instanceof FormData) {
+            if (typeof config.headers?.delete === 'function') {
+                config.headers.delete('Content-Type');
+            } else if (config.headers) {
+                delete config.headers['Content-Type'];
+                delete config.headers['content-type'];
+            }
+        }
         // Tránh Axios serialize `null` thành chuỗi JSON "null" với Content-Type: application/json
         if (config.data === null) {
             const method = String(config.method || 'get').toLowerCase();

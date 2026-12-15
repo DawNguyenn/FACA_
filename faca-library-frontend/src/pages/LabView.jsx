@@ -6,6 +6,18 @@ import { LAB_FALLBACK_SOURCES, labColumnLabel } from '../components/lab/labConfi
 
 const REFRESH_EVENTS = ['lab:updated'];
 
+// Cột cơ bản hiển thị mặc định cho Dữ liệu Lab (ẩn các cột phụ vào Drawer Chi tiết)
+const LAB_COMPACT_COLUMNS = [
+    'Sample_Type',
+    'Model',
+    'Barcode',
+    'Config',
+    'Failure_Type',
+    'Received_Date',
+    'Analysis_Status',
+    'DRI_FA',
+];
+
 export default function LabView() {
     const { sources, source, setSource } = useLabSources();
 
@@ -25,6 +37,8 @@ export default function LabView() {
             headerAccent="rose"
             refreshEvents={REFRESH_EVENTS}
             enableWindowRefresh
+            compactColumns={LAB_COMPACT_COLUMNS}
+            maxCompactColumns={8}
             renderToolbar={renderToolbar}
             getLabelFor={getLabelFor}
         />

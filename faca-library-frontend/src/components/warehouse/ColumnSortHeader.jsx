@@ -29,6 +29,7 @@ export default function ColumnSortHeader({
     sortBy = '',
     sortDir = 'asc',
     onSort,
+    enableHeaderSort = true,
     tone = 'dark',
     source = '',
     filters = {},
@@ -68,30 +69,39 @@ export default function ColumnSortHeader({
         && (Boolean(source) || typeof loadValues === 'function');
 
     return (
-        <span className="relative flex w-full items-center justify-between gap-1">
-            <button
-                type="button"
-                onClick={() => onSort && onSort(column, nextSortDir(column, sortBy, sortDir))}
-                title={
-                    isSorted
-                        ? (sortDir === 'asc'
-                            ? 'Đang sắp xếp tăng dần — bấm để giảm dần'
-                            : 'Đang sắp xếp giảm dần — bấm để tăng dần')
-                        : (isDateColumn(column)
-                            ? 'Bấm để sắp xếp theo NGÀY (mới nhất lên đầu)'
-                            : 'Bấm để sắp xếp theo cột này')
-                }
-                className={`inline-flex min-w-0 items-center gap-1 rounded px-2 py-1 transition ${sortBtnTone}`}
-            >
-                <span className="truncate">{label}</span>
-                {isSorted ? (
-                    sortDir === 'asc'
-                        ? <ArrowUp className="h-3 w-3 shrink-0" />
-                        : <ArrowDown className="h-3 w-3 shrink-0" />
-                ) : (
-                    <ArrowUpDown className={`h-3 w-3 shrink-0 ${idleIconTone}`} />
-                )}
-            </button>
+        <span className={`relative flex min-w-0 flex-1 items-center justify-between ${enableHeaderSort ? 'gap-1.5 px-1' : 'gap-1 px-0.5'}`}>
+            {enableHeaderSort ? (
+                <button
+                    type="button"
+                    onClick={() => onSort && onSort(column, nextSortDir(column, sortBy, sortDir))}
+                    title={
+                        isSorted
+                            ? (sortDir === 'asc'
+                                ? 'Đang sắp xếp tăng dần — bấm để giảm dần'
+                                : 'Đang sắp xếp giảm dần — bấm để tăng dần')
+                            : (isDateColumn(column)
+                                ? 'Bấm để sắp xếp theo NGÀY (mới nhất lên đầu)'
+                                : 'Bấm để sắp xếp theo cột này')
+                    }
+                    className={`inline-flex min-w-0 items-center gap-1 rounded px-2 py-1 transition ${sortBtnTone}`}
+                >
+                    <span className="truncate">{label}</span>
+                    {isSorted ? (
+                        sortDir === 'asc'
+                            ? <ArrowUp className="h-3 w-3 shrink-0" />
+                            : <ArrowDown className="h-3 w-3 shrink-0" />
+                    ) : (
+                        <ArrowUpDown className={`h-3 w-3 shrink-0 ${idleIconTone}`} />
+                    )}
+                </button>
+            ) : (
+                <span
+                    className={`min-w-0 flex-1 truncate py-0.5 text-left font-bold cursor-default select-none ${tone === 'dark' ? 'text-white' : 'text-slate-700'}`}
+                    title={label}
+                >
+                    {label}
+                </span>
+            )}
 
             {/* Nút mở popover Filter & Sort (kiểu Excel) — tách khỏi nút sort để bấm phễu không sort nhầm.
                 onMouseDown stopPropagation: chặn document mousedown listener của popover đang mở
@@ -108,7 +118,7 @@ export default function ColumnSortHeader({
                             : `Bộ lọc cột ${label} (kiểu Excel)`}
                         aria-label={`Bộ lọc cột ${label}`}
                         aria-expanded={open}
-                        className={`group ml-1 inline-flex shrink-0 rounded p-1 align-middle transition ${tone === 'dark' ? 'hover:bg-white/20' : 'hover:bg-slate-100'} ${open ? (tone === 'dark' ? 'bg-white/20' : 'bg-slate-100') : ''}`}
+                        className={`group inline-flex shrink-0 rounded p-1 align-middle transition ${enableHeaderSort ? 'ml-1' : ''} ${tone === 'dark' ? 'hover:bg-white/20' : 'hover:bg-slate-100'} ${open ? (tone === 'dark' ? 'bg-white/20' : 'bg-slate-100') : ''}`}
                     >
                         <Filter className={`h-3.5 w-3.5 shrink-0 transition ${hasFilter ? 'text-amber-500' : `${filterBtnTone} opacity-50 group-hover:opacity-100`}`} />
                     </button>

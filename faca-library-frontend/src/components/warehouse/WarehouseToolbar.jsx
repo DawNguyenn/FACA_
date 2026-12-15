@@ -15,7 +15,6 @@ import SourcePicker from './SourcePicker';
  * }} props
  */
 export default function WarehouseToolbar({
-    activeSource,
     loading,
     canEdit,
     search,
@@ -30,15 +29,14 @@ export default function WarehouseToolbar({
 }) {
     return (
         <div className="mb-6 rounded-2xl border border-emerald-200 bg-white p-6 shadow-sm">
-            <div className="flex items-start gap-3">
-                <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-100 text-emerald-600">
+            <div className="flex items-center gap-3">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-600">
                     <FileSpreadsheet className="h-6 w-6" />
                 </span>
                 <div>
                     <h2 className="text-xl font-bold text-slate-800">Kho Dữ Liệu</h2>
                     <p className="mt-0.5 text-sm text-slate-500">
-                        Dữ liệu kho đọc trực tiếp từ SQL Server (bảng{' '}
-                        <code className="rounded bg-slate-100 px-1 py-0.5 text-xs">{activeSource.table}</code>)
+                        Tra cứu và theo dõi tồn kho linh kiện, vật tư theo từng dự án.
                     </p>
                 </div>
             </div>

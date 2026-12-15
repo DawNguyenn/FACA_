@@ -58,14 +58,6 @@ export default function BannerImageCropModal({
     const [errorMsg, setErrorMsg] = useState('');
     const dragStartRef = useRef({ px: 0, py: 0, ox: 0, oy: 0 });
 
-    // Reset state mỗi khi mở ảnh mới
-    useEffect(() => {
-        if (!imageMeta) return;
-        setZoom(MIN_ZOOM);
-        setOffset({ x: 0, y: 0 });
-        setErrorMsg('');
-        setShowOverlayPreview(Boolean(previewOverlay));
-    }, [imageMeta, previewOverlay]);
 
     // Đo kích thước khung crop thực tế (responsive theo modal)
     useEffect(() => {

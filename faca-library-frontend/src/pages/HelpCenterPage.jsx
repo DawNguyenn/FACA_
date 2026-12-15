@@ -171,17 +171,17 @@ export default function HelpCenterPage() {
             {
                 id: 'tra-cuu-faca-slide',
                 number: 3,
-                title: 'Tra cứu Thư viện FACA & Tìm kiếm nội dung Slide',
+                title: 'Tra cứu Thư viện FACA & Tra cứu lỗi nhanh',
                 icon: Presentation,
                 roles: ['all', 'engineer', 'pm', 'warehouse', 'admin'],
-                keywords: 'faca slide powerpoint pptx tim kiem noi dung sharepoint pdf xem truoc',
+                keywords: 'faca slide powerpoint pptx tra cuu loi nhanh tim kiem noi dung sharepoint pdf xem truoc',
                 render: () => (
                     <div className="space-y-4">
                         <StepList
                             steps={[
                                 {
-                                    title: 'Mở trang Tìm kiếm nội dung Slide',
-                                    desc: 'Vào menu Quản lý Lỗi → Tìm kiếm nội dung Slide (hoặc nhấn Ctrl + K).',
+                                    title: 'Mở trang Tra cứu lỗi nhanh',
+                                    desc: 'Vào menu Quản lý Lỗi → Tra cứu lỗi nhanh (hoặc nhấn Ctrl + K).',
                                 },
                                 {
                                     title: 'Nhập từ khóa kỹ thuật',
@@ -535,7 +535,7 @@ export default function HelpCenterPage() {
 
                             <div className="mt-4 border-t border-slate-100 pt-3">
                                 <Link
-                                    to="/role-request"
+                                    to="/request-role"
                                     className="block rounded-lg bg-slate-50 px-3 py-2 text-center text-xs font-semibold text-slate-700 transition hover:bg-[#FDECEC] hover:text-[#C8102E]"
                                     style={{ textDecoration: 'none' }}
                                 >

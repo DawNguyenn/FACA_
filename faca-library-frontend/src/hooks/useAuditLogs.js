@@ -4,7 +4,7 @@ import { fetchAuditLogs, fetchAuditTables } from '../services/auditLogService';
 /**
  * useAuditLogs — nạp nhật ký chỉnh sửa dữ liệu (React Query).
  *
- * @param {Object} params — bộ lọc { page, limit, tableName, recordId, actionType, changedBy, from, to }
+ * @param {Object} params — bộ lọc { page, limit, tableName, actionType, changedBy, from, to }
  * @returns {{
  *   logs: Array, pagination: Object, summary: Object|null, tables: string[],
  *   isLoading: boolean, isFetching: boolean, isError: boolean, error: any, refetch: Function

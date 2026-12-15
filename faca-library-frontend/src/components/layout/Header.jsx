@@ -2,13 +2,16 @@ import { useState, useEffect } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
-    Cpu, FileText, Package, LayoutDashboard, LogOut, LogIn, UserCircle, User,
+    FileText, Package, LayoutDashboard, LogOut, LogIn, UserCircle, User,
     Menu, X, ShieldCheck, Search, Loader, ChevronDown, Languages,
     KeyRound, Pencil, History, Layers, ArrowDownToLine, ArrowUpFromLine, ClipboardCheck,
-    ClipboardList, CheckSquare, ArrowLeftRight, FlaskConical, Image, HelpCircle
+    ClipboardList, CheckSquare, ArrowLeftRight, FlaskConical, Image, Megaphone, HelpCircle,
+    ChartNoAxesCombined, ScanLine, FileSpreadsheet
 } from 'lucide-react';
+import lgLogo from '../../assets/images/lg.png';
 import { fetchPendingRoleRequestCount } from '../../services/roleRequestService';
 import { useAuth } from '../../hooks/useAuth';
+import { getUserRoleId, ROLE_ID } from '../../services/authUtils';
 import { LANGUAGES } from '../../i18n';
 import HeaderUserSearch from './HeaderUserSearch';
 import NotificationBell from './NotificationBell';
@@ -83,6 +86,13 @@ const Header = () => {
     }, [isAdmin]);
 
     const avatarUrl = user?.avatar_url || null;
+    const roleId = getUserRoleId(user);
+    const canViewAnalytics = [
+        ROLE_ID.ADMIN,
+        ROLE_ID.PM,
+        ROLE_ID.WAREHOUSE,
+        ROLE_ID.QA,
+    ].includes(roleId);
     // Chỉ ADMIN được vào trang duyệt phiếu NPI (R&D PM Confirm)
     // R&D PM Confirm: chỉ PM (role_id = 2) và Admin (role_id = 1) được duyệt phiếu NPI.
 
@@ -112,6 +122,9 @@ const Header = () => {
                     : []),
                 { label: 'Lịch sử cấp liệu', to: '/warehouse/stocktake', icon: ClipboardCheck },
                 { label: 'Tồn kho', to: '/warehouse/inventory-lots', icon: Layers },
+                ...(canEditWh
+                    ? [{ label: t('header.importExcel', { defaultValue: 'Nhập Excel' }), to: '/warehouse/import-lots', icon: FileSpreadsheet }]
+                    : []),
             ],
         },
         {
@@ -140,8 +153,16 @@ const Header = () => {
             items: [
                 { label: 'Quản lý LeftOver', to: '/leftover-view', icon: Package },
                 ...(canEditWh
-                    ? [{ label: 'Chỉnh sửa LeftOver', to: '/leftover-management', icon: Pencil }]
+                    ? [{ label: 'Sửa dữ liệu LeftOver', to: '/leftover-management', icon: Pencil }]
                     : []),
+                { label: 'Yêu cầu nhặt LeftOver', to: '/leftover/picking-request', icon: ClipboardList },
+                ...(canEditWh
+                    ? [{ label: 'Nhập LeftOver', to: '/leftover/inbound', icon: ArrowDownToLine }]
+                    : []),
+                ...(canEditWh
+                    ? [{ label: 'Nhặt hàng LeftOver', to: '/leftover-picking-manager', icon: CheckSquare }]
+                    : []),
+                { label: 'Lịch sử LeftOver', to: '/leftover/transactions', icon: ArrowLeftRight },
             ],
         },
     ];
@@ -150,6 +171,10 @@ const Header = () => {
         issues: [
             { label: t('header.facaReports'), to: '/issues/reports', icon: FileText },
             { label: t('header.slideSearch'), to: '/search', icon: Search },
+            ...(canViewAnalytics
+                ? [{ label: t('header.faAnalytics', { defaultValue: 'Phân tích FA' }), to: '/analytics', icon: ChartNoAxesCombined }]
+                : []),
+            { label: t('header.sampleProfile', { defaultValue: 'Hồ sơ mẫu' }), to: '/samples', icon: ScanLine },
         ],
         admin: [
             { label: t('header.adminUsers'), to: '/admin/users', icon: ShieldCheck },
@@ -160,6 +185,7 @@ const Header = () => {
                 badge: pendingRequests > 0 ? pendingRequests : null,
             },
             { label: t('header.adminBanners', { defaultValue: 'Quản lý Banner' }), to: '/admin/banners', icon: Image },
+            { label: t('header.adminAnnouncements', { defaultValue: 'Quản lý Thông báo' }), to: '/admin/announcements', icon: Megaphone },
             { label: t('header.auditLog'), to: '/warehouse/audit', icon: History },
         ],
     };
@@ -168,7 +194,14 @@ const Header = () => {
         setOpenDropdown((prev) => {
             const next = prev === name ? null : name;
             if (name === 'warehouse') {
-                setActiveWarehouseSubgroup(null);
+                if (next === 'warehouse') {
+                    const matchedGroup = warehouseGroups.find((group) =>
+                        group.items.some((item) => location.pathname === item.to)
+                    );
+                    setActiveWarehouseSubgroup(matchedGroup ? matchedGroup.key : null);
+                } else {
+                    setActiveWarehouseSubgroup(null);
+                }
             }
             return next;
         });
@@ -185,9 +218,16 @@ const Header = () => {
         setIsMenuOpen(false);
     };
 
+    const isIssuesSectionActive =
+        location.pathname.startsWith('/issues') ||
+        location.pathname === '/search' ||
+        location.pathname === '/analytics' ||
+        location.pathname === '/samples';
+
     const isWarehouseSectionActive =
         (location.pathname.startsWith('/warehouse') ||
             location.pathname.startsWith('/npi') ||
+            location.pathname.startsWith('/mbom-management') ||
             location.pathname.startsWith('/leftover') ||
             location.pathname.startsWith('/lab-view') ||
             location.pathname.startsWith('/lab-management') ||
@@ -195,14 +235,19 @@ const Header = () => {
             location.pathname.startsWith('/picking-request')) &&
         location.pathname !== '/warehouse/audit';
 
+    const isAdminSectionActive =
+        location.pathname.startsWith('/admin') || location.pathname === '/warehouse/audit';
+
     return (
         <header className={`main-header${isScrolled ? ' main-header--scrolled' : ''}`}>
             <div className="header-container">
                 {/* Brand Logo */}
                 <Link to="/" className="header-brand">
-                    <div className="brand-icon">
-                        <Cpu size={24} color="#ffffff" />
-                    </div>
+                    <img
+                        src={lgLogo}
+                        alt="FACTS Logo"
+                        className="h-9 w-9 shrink-0 object-contain"
+                    />
                     <div className="brand-text">
                         <span className="brand-title">FACTS</span>
                         <span className="brand-subtitle">LG Innotek Vietnam</span>
@@ -217,16 +262,18 @@ const Header = () => {
                 {/* Navigation Links */}
                 <nav className={`header-nav ${isMenuOpen ? 'nav-open' : ''}`}>
                     {/* Trang chủ */}
-                    <div className={`nav-item ${location.pathname === '/' ? 'active' : ''}`} onClick={closeDropdowns}>
+                    <Link
+                        to="/"
+                        className={`nav-item ${location.pathname === '/' ? 'active' : ''}`}
+                        onClick={closeDropdowns}
+                    >
                         <LayoutDashboard size={18} />
-                        <Link to="/" style={{ color: 'inherit', textDecoration: 'none' }}>
-                            <span>{t('header.home')}</span>
-                        </Link>
-                    </div>
+                        <span>{t('header.home')}</span>
+                    </Link>
 
                     {/* Quản lý Lỗi */}
                     <div
-                        className={`nav-item nav-dropdown ${location.pathname.startsWith('/issues') || location.pathname === '/search' ? 'active' : ''}`}
+                        className={`nav-item nav-dropdown ${isIssuesSectionActive ? 'active' : ''}`}
                         onClick={() => toggleDropdown('issues')}
                         aria-expanded={openDropdown === 'issues'}
                     >
@@ -234,11 +281,16 @@ const Header = () => {
                         <span>{t('header.issues')}</span>
                         <ChevronDown size={14} className="nav-chevron" />
                         {openDropdown === 'issues' && (
-                            <div className="nav-dropdown-menu" onClick={closeDropdowns}>
+                            <div className="nav-dropdown-menu" onClick={(e) => e.stopPropagation()}>
                                 {dropdownItems.issues.map((item) => (
-                                    <Link key={item.to} to={item.to} className="nav-dropdown-item" onClick={closeDropdowns}>
+                                    <Link
+                                        key={item.to}
+                                        to={item.to}
+                                        className={`nav-dropdown-item ${location.pathname === item.to ? 'active' : ''}`}
+                                        onClick={closeDropdowns}
+                                    >
                                         <item.icon size={16} />
-                                        <span className="nav-dropdown-label">{item.label}</span>
+                                        <span className="nav-dropdown-label whitespace-nowrap">{item.label}</span>
                                     </Link>
                                 ))}
                             </div>
@@ -252,7 +304,7 @@ const Header = () => {
                         aria-expanded={openDropdown === 'warehouse'}
                     >
                         <Package size={18} />
-                        <span>Kho & Vật tư</span>
+                        <span>{t('header.inventory')}</span>
                         <ChevronDown size={14} className="nav-chevron" />
                         {openDropdown === 'warehouse' && (
                             <div
@@ -262,12 +314,13 @@ const Header = () => {
                                 {warehouseGroups.map((group) => {
                                     const GroupIcon = group.icon;
                                     const isExpanded = activeWarehouseSubgroup === group.key;
+                                    const hasActiveChild = group.items.some((item) => location.pathname === item.to);
 
                                     return (
                                         <div key={group.key} className="nav-subgroup">
                                             <button
                                                 type="button"
-                                                className={`nav-subgroup-trigger ${isExpanded ? 'is-open' : ''}`}
+                                                className={`nav-subgroup-trigger ${isExpanded ? 'is-open' : ''} ${hasActiveChild ? 'is-active-group' : ''}`}
                                                 onClick={(e) => toggleWarehouseSubgroup(e, group.key)}
                                                 aria-expanded={isExpanded}
                                             >
@@ -289,11 +342,12 @@ const Header = () => {
                                                             <Link
                                                                 key={`${group.key}-${item.to}`}
                                                                 to={item.to}
+                                                                title={item.label}
                                                                 className={`nav-dropdown-item nav-subgroup-item ${location.pathname === item.to ? 'active' : ''}`}
                                                                 onClick={closeDropdowns}
                                                             >
                                                                 <ItemIcon size={15} />
-                                                                <span className="nav-dropdown-label">{item.label}</span>
+                                                                <span className="nav-dropdown-label whitespace-nowrap truncate">{item.label}</span>
                                                             </Link>
                                                         );
                                                     })}
@@ -309,7 +363,7 @@ const Header = () => {
                     {/* Menu Admin */}
                     {isAdmin && (
                         <div
-                            className={`nav-item nav-dropdown ${location.pathname.startsWith('/admin') || location.pathname === '/warehouse/audit' ? 'active' : ''}`}
+                            className={`nav-item nav-dropdown ${isAdminSectionActive ? 'active' : ''}`}
                             onClick={() => toggleDropdown('admin')}
                             aria-expanded={openDropdown === 'admin'}
                         >
@@ -317,9 +371,14 @@ const Header = () => {
                             <span>{t('header.admin')}</span>
                             <ChevronDown size={14} className="nav-chevron" />
                             {openDropdown === 'admin' && (
-                                <div className="nav-dropdown-menu" onClick={closeDropdowns}>
+                                <div className="nav-dropdown-menu" onClick={(e) => e.stopPropagation()}>
                                     {dropdownItems.admin.map((item) => (
-                                        <Link key={item.to} to={item.to} className="nav-dropdown-item" onClick={closeDropdowns}>
+                                        <Link
+                                            key={item.to}
+                                            to={item.to}
+                                            className={`nav-dropdown-item ${location.pathname === item.to ? 'active' : ''}`}
+                                            onClick={closeDropdowns}
+                                        >
                                             <item.icon size={16} />
                                             <span className="nav-dropdown-label">{item.label}</span>
                                             {item.badge && <span className="nav-dropdown-badge">{item.badge}</span>}
@@ -331,14 +390,16 @@ const Header = () => {
                     )}
                 </nav>
 
-                {/* User Search Bar */}
-                <HeaderUserSearch placeholder={t('header.searchPlaceholder')} />
+                {/* Right Utility Cluster: Search + Notifications + User Profile */}
+                <div className="header-right-tools">
+                    {/* User Search Bar */}
+                    <HeaderUserSearch placeholder={t('header.searchPlaceholder')} />
 
-                {/* Notification Bell */}
-                <NotificationBell />
+                    {/* Notification Bell */}
+                    <NotificationBell />
 
-                {/* User Profile Area */}
-                <div className="header-user-area">
+                    {/* User Profile Area */}
+                    <div className="header-user-area">
                     {loading ? (
                         <div className="user-profile-dropdown header-loading">
                             <div className="avatar-circle">
@@ -413,14 +474,26 @@ const Header = () => {
                                     </div>
                                     <hr />
                                     <button
-                                        className="popover-logout-btn popover-profile-btn"
+                                        type="button"
+                                        className={`popover-logout-btn popover-profile-btn ${location.pathname === '/help' ? 'is-active' : ''}`}
                                         onClick={() => {
                                             setIsProfileOpen(false);
                                             navigate('/help');
                                         }}
                                     >
                                         <HelpCircle size={16} />
-                                        <span>Hướng dẫn sử dụng</span>
+                                        <span>{t('header.userGuide', { defaultValue: 'Hướng dẫn sử dụng' })}</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className={`popover-logout-btn popover-profile-btn ${location.pathname === '/work' ? 'is-active' : ''}`}
+                                        onClick={() => {
+                                            setIsProfileOpen(false);
+                                            navigate('/work');
+                                        }}
+                                    >
+                                        <ClipboardList size={16} />
+                                        <span>{t('header.myWorkspace', { defaultValue: 'Việc của tôi' })}</span>
                                     </button>
                                     <hr />
                                     <button className="popover-logout-btn" onClick={handleLogout}>
@@ -436,6 +509,7 @@ const Header = () => {
                             <span>{t('common.signIn')}</span>
                         </Link>
                     )}
+                    </div>
                 </div>
             </div>
         </header>

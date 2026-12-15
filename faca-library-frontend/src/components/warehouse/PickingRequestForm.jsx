@@ -42,7 +42,13 @@ const createEmptySampleLine = () => ({
   Process_Stage: 'POST_LINE',
 });
 
-export const LabPickingRequestForm = ({ onRequestCreated }) => {
+export const LabPickingRequestForm = ({ onRequestCreated, moduleType = 'LAB' }) => {
+  const isLeftover = String(moduleType || 'LAB').toUpperCase() === 'LEFTOVER';
+  const areaLabel = isLeftover ? 'LeftOver' : 'Lab';
+  const viewPath = isLeftover ? '/leftover-view' : '/lab-view';
+  const managerPath = isLeftover ? '/leftover-picking-manager' : '/lab-picking-manager';
+  const refPrefix = isLeftover ? 'LO-REQ' : 'LAB-REQ';
+
   const toast = useToast();
   const [form] = Form.useForm();
   const [lines, setLines] = useState(() => [createEmptySampleLine()]);
@@ -112,12 +118,13 @@ export const LabPickingRequestForm = ({ onRequestCreated }) => {
       });
 
       setLoading(true);
-      const refNo = `LAB-REQ-${new Date()
+      const refNo = `${refPrefix}-${new Date()
         .toISOString()
         .slice(0, 10)
         .replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
 
       await createLabPickingRequest({
+        moduleType: isLeftover ? 'LEFTOVER' : 'LAB',
         RefNo: refNo,
         RequesterName: requesterName,
         RequiredDate: requiredDate,
@@ -128,18 +135,18 @@ export const LabPickingRequestForm = ({ onRequestCreated }) => {
       });
 
       toast.success(
-        `Đã gửi phiếu yêu cầu ${validLines.length} mẫu Lab (${refNo}) — đang chờ nhân viên kho xác nhận tại Quản lý nhặt hàng Lab`
+        `Đã gửi phiếu yêu cầu ${validLines.length} mẫu ${areaLabel} (${refNo}) — đang chờ nhân viên kho xác nhận tại Quản lý nhặt hàng ${areaLabel}`
       );
       emitNotificationsRefresh();
       onRequestCreated?.();
       setLines([createEmptySampleLine()]);
       form.setFieldsValue({ Note: '' });
       if (canEditWarehouse()) {
-        navigate('/lab-picking-manager');
+        navigate(managerPath);
       }
     } catch (error) {
       const msg =
-        error.response?.data?.message || error.message || 'Lỗi gửi yêu cầu mẫu Lab';
+        error.response?.data?.message || error.message || `Lỗi gửi yêu cầu mẫu ${areaLabel}`;
       toast.error(msg);
     } finally {
       setLoading(false);
@@ -153,18 +160,18 @@ export const LabPickingRequestForm = ({ onRequestCreated }) => {
           <div className="warehouse-form-header-row">
             <div className="warehouse-form-title-content">
               <h2 className="warehouse-form-title">
-                Phiếu yêu cầu cấp / lấy mẫu Lab
+                Phiếu yêu cầu cấp / lấy mẫu {areaLabel}
               </h2>
               <p className="warehouse-form-subtitle">
-                Mỗi dòng là 1 mẫu theo Barcode / VCM_ID.
+                Mỗi dòng là 1 mẫu {areaLabel} theo Barcode / VCM_ID.
               </p>
             </div>
             <button
               type="button"
               className="warehouse-form-back-btn"
-              onClick={() => navigate('/lab-view')}
+              onClick={() => navigate(viewPath)}
             >
-              Mở bảng Lab-View
+              {isLeftover ? 'Mở Quản lý LeftOver' : 'Mở bảng Lab-View'}
             </button>
           </div>
         </div>
@@ -202,7 +209,7 @@ export const LabPickingRequestForm = ({ onRequestCreated }) => {
             <div className="warehouse-form-section">
               <div className="warehouse-form-section-header">
                 <h3 className="warehouse-form-section-title">
-                  Danh sách mẫu cần lấy vào Lab (Tổng: {totalSamples} mẫu)
+                  Danh sách mẫu cần lấy vào {areaLabel} (Tổng: {totalSamples} mẫu)
                 </h3>
                 <button
                   className="warehouse-add-btn"
@@ -302,12 +309,12 @@ export const LabPickingRequestForm = ({ onRequestCreated }) => {
               <button
                 className="warehouse-cancel-btn"
                 type="button"
-                onClick={() => navigate('/lab-view')}
+                onClick={() => navigate(viewPath)}
               >
                 Hủy
               </button>
               <button className="warehouse-save-btn" type="submit" disabled={loading}>
-                {loading ? <LoadingOutlined spin /> : <SendOutlined />} Gửi yêu cầu mẫu Lab
+                {loading ? <LoadingOutlined spin /> : <SendOutlined />} Gửi yêu cầu mẫu {areaLabel}
               </button>
             </div>
           </Form>

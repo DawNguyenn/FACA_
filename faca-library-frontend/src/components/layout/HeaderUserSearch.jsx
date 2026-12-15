@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Loader2, Search, User, X } from 'lucide-react';
 import { getUsers } from '../../services/userService';
-import { openCommandPalette } from '../common/CommandPalette';
+import { openCommandPalette } from '../../utils/commandPalette';
 
 const MAX_RESULTS = 8;
 const DEBOUNCE_MS = 300;
@@ -279,32 +279,30 @@ export default function HeaderUserSearch({ placeholder }) {
                                             )}
                                         </div>
                                         <div className="user-search-info">
-                                            <div className="user-search-name-row">
-                                                <span className="user-search-name">
-                                                    {displayName}
+                                            <span className="user-search-name" title={displayName}>
+                                                {displayName}
+                                            </span>
+                                            <span className="user-search-email" title={u.email || ''}>
+                                                {u.email}
+                                            </span>
+                                        </div>
+                                        <div className="user-search-right">
+                                            {u.employee_code && (
+                                                <span className="user-search-emp">
+                                                    {u.employee_code}
                                                 </span>
-                                                {u.employee_code && (
-                                                    <span className="user-search-emp">
-                                                        {u.employee_code}
+                                            )}
+                                            <div className="user-search-badges">
+                                                {u.department && (
+                                                    <span className="user-search-badge user-search-badge--dept">
+                                                        {u.department}
                                                     </span>
                                                 )}
-                                            </div>
-                                            <div className="user-search-meta">
-                                                <span className="user-search-email">
-                                                    {u.email}
-                                                </span>
-                                                <div className="user-search-badges">
-                                                    {u.department && (
-                                                        <span className="user-search-badge user-search-badge--dept">
-                                                            {u.department}
-                                                        </span>
-                                                    )}
-                                                    {u.role_name && (
-                                                        <span className="user-search-badge user-search-badge--role">
-                                                            {u.role_name}
-                                                        </span>
-                                                    )}
-                                                </div>
+                                                {u.role_name && (
+                                                    <span className="user-search-badge user-search-badge--role">
+                                                        {u.role_name}
+                                                    </span>
+                                                )}
                                             </div>
                                         </div>
                                     </button>

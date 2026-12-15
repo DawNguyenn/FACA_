@@ -9,10 +9,21 @@ const { insertLabInventoryTransactions } = require('./pickingRequestController')
 
 function resolveLabTxType(orderKind) {
   const upper = String(orderKind || '').trim().toUpperCase();
-  if (upper === 'LAB_RETURN' || upper === 'RETURN' || upper === 'RETURN_FROM_LAB') {
+  if (
+    upper === 'LAB_RETURN' ||
+    upper === 'LEFTOVER_RETURN' ||
+    upper === 'RETURN' ||
+    upper === 'RETURN_FROM_LAB' ||
+    upper === 'RETURN_FROM_LEFTOVER'
+  ) {
     return 'LAB_RETURN';
   }
-  if (upper === 'LAB_INBOUND' || upper === 'INBOUND' || upper === 'NEW_INBOUND') {
+  if (
+    upper === 'LAB_INBOUND' ||
+    upper === 'LEFTOVER_INBOUND' ||
+    upper === 'INBOUND' ||
+    upper === 'NEW_INBOUND'
+  ) {
     return 'LAB_INBOUND';
   }
   return upper || 'LAB_INBOUND';
@@ -67,6 +78,12 @@ async function createInboundOrder(req, res) {
       null;
 
     const upperOrderKind = String(OrderKind || 'RETURN_FROM_LAB').trim().toUpperCase();
+    const upperModuleType = String(body.moduleType || body.ModuleType || '').trim().toUpperCase();
+    const isLeftoverFlow =
+      upperModuleType === 'LEFTOVER' ||
+      upperOrderKind.startsWith('LEFTOVER_') ||
+      upperOrderKind.endsWith('_LEFTOVER') ||
+      String(PO_No || '').trim().toUpperCase().startsWith('LO-');
     const isLabFlow =
       upperOrderKind !== 'WAREHOUSE_INBOUND' &&
       upperOrderKind !== 'PO_INBOUND' &&
@@ -81,11 +98,14 @@ async function createInboundOrder(req, res) {
       new Date().toISOString().slice(0, 10);
 
     const effectiveRequester =
-      String(RequesterName || DRI_FA || SupplierName || '').trim() || 'Lab Engineer';
+      String(RequesterName || DRI_FA || SupplierName || '').trim() ||
+      (isLeftoverFlow ? 'LeftOver Engineer' : 'Lab Engineer');
     const effectiveReceiver =
       String(ReceiverName || Receiver || '').trim() || null;
 
-    const prefix = labTxType === 'LAB_RETURN' ? 'LAB-RET' : 'LAB-IN';
+    const prefix = isLeftoverFlow
+      ? (labTxType === 'LAB_RETURN' ? 'LO-RET' : 'LO-IN')
+      : (labTxType === 'LAB_RETURN' ? 'LAB-RET' : 'LAB-IN');
     const effectivePoNo =
       String(PO_No || '').trim() ||
       `${prefix}-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(
@@ -285,7 +305,7 @@ async function createInboundOrder(req, res) {
               Lot_ID AS LotCode,
               StockQty,
               ReceivedDate AS ReceiveDate
-            FROM dbo.InventoryLots
+            FROM dbo.InventoryLots WITH (UPDLOCK, HOLDLOCK)
             WHERE MaterialID = @MaterialID
               AND (@BuildID IS NULL OR BuildID = @BuildID)
             ORDER BY ReceivedDate ASC, LotRecordId ASC;
@@ -528,13 +548,16 @@ async function createInboundOrder(req, res) {
         labItems,
         {
           refNo: effectivePoNo,
+          sheetKind: isLeftoverFlow ? 'LEFTOVER' : 'LAB',
           requesterName: effectiveRequester,
           receiverName: effectiveReceiver,
           receivedDate: labTxType === 'LAB_INBOUND' ? effectiveDate : null,
           returnDate:
             effectiveReturnDate || (labTxType === 'LAB_RETURN' ? effectiveDate : null),
           remark: effectiveRemark,
-          processStage: labTxType,
+          processStage: isLeftoverFlow
+            ? (labTxType === 'LAB_RETURN' ? 'LEFTOVER_RETURN' : 'LEFTOVER_INBOUND')
+            : labTxType,
         },
         resolvedEmployeeId
       );

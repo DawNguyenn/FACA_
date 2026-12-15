@@ -1,3 +1,4 @@
+const { LOW_STOCK_FILTER } = require('../services/inventoryPolicy');
 const { sql, poolPromise } = require('../config/db');
 const { parsePagination, normalizeSortDir, buildPaginatedResponse } = require('../utils/pagination');
 const { normalizeRowDatesForApi } = require('../utils/dataFormatters');
@@ -153,6 +154,8 @@ const getInventoryLotsPaginated = async (req, res) => {
 
     const baseConds = [];
     const viewConds = [];
+    const lowStock = req.query.lowStock === '1';
+    if (lowStock) viewConds.push(LOW_STOCK_FILTER);
 
     if (projectId && !Number.isNaN(projectId)) {
       reqCount.input('ProjectId', sql.Int, projectId);
@@ -223,7 +226,10 @@ const getInventoryLotsPaginated = async (req, res) => {
     const viewWhereSql = viewConds.length > 0 ? ' AND ' + viewConds.join(' AND ') : '';
 
     // 1. Dem truc tiep tren bang goc dbo.InventoryLots (bo qua window function & pivot)
-    const countSql = `
+    const countSql = lowStock ? `
+      SELECT COUNT(1) AS TotalCount FROM dbo.vw_Web_Inventory_WithOutbounds v
+      WHERE 1=1${viewWhereSql}
+    ` : `
       SELECT COUNT(1) AS TotalCount
       FROM dbo.InventoryLots lot
       LEFT JOIN dbo.Projects  p   ON lot.ProjectId = p.ProjectId

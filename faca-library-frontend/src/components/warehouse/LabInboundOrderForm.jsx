@@ -59,7 +59,18 @@ const normalizeReturnTime = (val) => {
   return s || null;
 };
 
-export const LabInboundReturnForm = ({ onSaved }) => {
+export const LabInboundReturnForm = ({ onSaved, moduleType = 'LAB' }) => {
+  const isLeftover = String(moduleType || 'LAB').toUpperCase() === 'LEFTOVER';
+  const areaLabel = isLeftover ? 'LeftOver' : 'Lab';
+  const viewPath = isLeftover ? '/leftover-view' : '/lab-view';
+  const refreshEvent = isLeftover ? 'leftover:updated' : 'lab:updated';
+  const entryTypeOptions = isLeftover
+    ? [
+        { value: 'LAB_INBOUND', label: 'Nhập mẫu mới vào LeftOver' },
+        { value: 'LAB_RETURN', label: 'Trả mẫu về LeftOver sau phân tích' },
+      ]
+    : ENTRY_TYPE_OPTIONS;
+
   const toast = useToast();
   const [form] = Form.useForm();
   const [samples, setSamples] = useState(() => [createEmptySampleRow()]);
@@ -158,7 +169,10 @@ export const LabInboundReturnForm = ({ onSaved }) => {
 
       setLoading(true);
       await createLabInboundOrder({
-        OrderKind: entryType,
+        moduleType: isLeftover ? 'LEFTOVER' : 'LAB',
+        OrderKind: isLeftover
+          ? (entryType === 'LAB_RETURN' ? 'LEFTOVER_RETURN' : 'LEFTOVER_INBOUND')
+          : entryType,
         updateInventoryLots: false,
         DRI_FA: driFa,
         Receiver: receiver,
@@ -168,13 +182,15 @@ export const LabInboundReturnForm = ({ onSaved }) => {
         Items: items,
       });
 
-      window.dispatchEvent(new Event('lab:updated'));
-      toast.success('Đã lưu dữ liệu mẫu Lab và đồng bộ lên Lab-View');
+      window.dispatchEvent(new Event(refreshEvent));
+      toast.success(
+        `Đã lưu dữ liệu mẫu ${areaLabel} và đồng bộ lên ${isLeftover ? 'Quản lý LeftOver' : 'Lab-View'}`
+      );
       onSaved?.();
-      navigate('/lab-view');
+      navigate(viewPath);
     } catch (error) {
       const msg =
-        error.response?.data?.message || error.message || 'Lỗi lưu phiếu mẫu Lab';
+        error.response?.data?.message || error.message || `Lỗi lưu phiếu mẫu ${areaLabel}`;
       toast.error(msg);
     } finally {
       setLoading(false);
@@ -188,18 +204,18 @@ export const LabInboundReturnForm = ({ onSaved }) => {
           <div className="warehouse-form-header-row">
             <div className="warehouse-form-title-content">
               <h2 className="warehouse-form-title">
-                Phiếu nhập / trả mẫu Lab
+                Phiếu nhập / trả mẫu {areaLabel}
               </h2>
               <p className="warehouse-form-subtitle">
-                Ghi nhận mẫu vào hoặc trả về Lab theo Barcode/VCM_ID, lưu ngày &amp; giờ trả lại hàng về Lab lên Lab-View.
+                Ghi nhận mẫu vào hoặc trả về {areaLabel} theo Barcode/VCM_ID, lưu ngày &amp; giờ trả lại hàng về {areaLabel}.
               </p>
             </div>
             <button
               type="button"
               className="warehouse-form-back-btn"
-              onClick={() => navigate('/lab-view')}
+              onClick={() => navigate(viewPath)}
             >
-              Quay lại Lab-View
+              {isLeftover ? 'Quay lại LeftOver' : 'Quay lại Lab-View'}
             </button>
           </div>
         </div>
@@ -208,8 +224,8 @@ export const LabInboundReturnForm = ({ onSaved }) => {
           <Form form={form} onFinish={onFinish} layout="vertical">
             <div className="warehouse-form-section">
               <div className="warehouse-form-grid">
-                <FormItem label="Loại thao tác Lab" name="entryType">
-                  <Select options={ENTRY_TYPE_OPTIONS} onChange={handleEntryTypeChange} />
+                <FormItem label={`Loại thao tác ${areaLabel}`} name="entryType">
+                  <Select options={entryTypeOptions} onChange={handleEntryTypeChange} />
                 </FormItem>
 
                 <FormItem
@@ -217,11 +233,11 @@ export const LabInboundReturnForm = ({ onSaved }) => {
                   name="DRI_FA"
                   rules={[{ required: true, message: 'Vui lòng nhập DRI_FA' }]}
                 >
-                  <Input placeholder="Tên kỹ sư phụ trách / bàn giao" />
+                  <Input placeholder="" />
                 </FormItem>
 
-                <FormItem label="Người tiếp nhận tại Lab (Receiver)" name="Receiver">
-                  <Input placeholder="Tên người tiếp nhận tại Lab" />
+                <FormItem label={`Người tiếp nhận tại ${areaLabel} (Receiver)`} name="Receiver">
+                  <Input placeholder="" />
                 </FormItem>
 
                 <FormItem
@@ -233,7 +249,7 @@ export const LabInboundReturnForm = ({ onSaved }) => {
                 </FormItem>
 
                 <FormItem label="Ghi chú chung (Note)" name="Note">
-                  <Input placeholder="Ghi chú chung" />
+                  <Input placeholder="" />
                 </FormItem>
               </div>
             </div>
@@ -241,7 +257,7 @@ export const LabInboundReturnForm = ({ onSaved }) => {
             <div className="warehouse-form-section">
               <div className="warehouse-form-section-header">
                 <h3 className="warehouse-form-section-title">
-                  Danh sách mẫu Lab (Tổng: {samples.length} mẫu)
+                  Danh sách mẫu {areaLabel} (Tổng: {samples.length} mẫu)
                 </h3>
                 <button
                   className="warehouse-add-btn"
@@ -409,12 +425,12 @@ export const LabInboundReturnForm = ({ onSaved }) => {
               <button
                 className="warehouse-cancel-btn"
                 type="button"
-                onClick={() => navigate('/lab-view')}
+                onClick={() => navigate(viewPath)}
               >
                 Hủy
               </button>
               <button className="warehouse-save-btn" type="submit" disabled={loading}>
-                {loading ? <LoadingOutlined spin /> : <SaveOutlined />} Lưu phiếu Lab
+                {loading ? <LoadingOutlined spin /> : <SaveOutlined />} Lưu phiếu {areaLabel}
               </button>
             </div>
           </Form>

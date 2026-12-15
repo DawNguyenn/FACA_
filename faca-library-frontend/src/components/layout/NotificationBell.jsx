@@ -193,7 +193,7 @@ export default function NotificationBell() {
     // Tải lần đầu + kết nối Server-Sent Events (SSE) real-time (< 1s) + fallback polling 30s khi mất kết nối SSE
     useEffect(() => {
         if (!user) return undefined;
-        loadNotifications({ silent: false });
+        const initialLoad = window.setTimeout(() => loadNotifications({ silent: false }), 0);
 
         let eventSource = null;
         const token = getToken();
@@ -236,6 +236,7 @@ export default function NotificationBell() {
         document.addEventListener('visibilitychange', onFocusOrVisible);
         window.addEventListener(NOTIFICATIONS_REFRESH_EVENT, onManualRefresh);
         return () => {
+            window.clearTimeout(initialLoad);
             clearInterval(timer);
             if (eventSource) {
                 eventSource.close();

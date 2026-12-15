@@ -18,12 +18,7 @@ import { fetchNpiRequests } from '../../services/npiRequestService';
 import { fetchInventoryTransactions } from '../../services/labService';
 import { getUsers } from '../../services/userService';
 
-export const OPEN_COMMAND_PALETTE_EVENT = 'facts:open-command-palette';
-
-export function openCommandPalette() {
-    if (typeof window === 'undefined') return;
-    window.dispatchEvent(new Event(OPEN_COMMAND_PALETTE_EVENT));
-}
+import { OPEN_COMMAND_PALETTE_EVENT } from '../../utils/commandPalette';
 
 const TABS = [
     { key: 'all', label: 'Tất cả' },
@@ -34,7 +29,7 @@ const TABS = [
 ];
 
 const QUICK_LINKS = [
-    { id: 'ql-slide', group: 'slides', title: 'Tìm kiếm nội dung Slide PowerPoint', subtitle: 'Tra cứu báo cáo FACA & bài học kinh nghiệm', to: '/search' },
+    { id: 'ql-slide', group: 'slides', title: 'Tra cứu lỗi nhanh', subtitle: 'Tra cứu báo cáo FACA & bài học kinh nghiệm', to: '/search' },
     { id: 'ql-wh', group: 'inventory', title: 'Kho dữ liệu & Tồn kho linh kiện', subtitle: 'Tra cứu tồn kho, Lot ID, Part No', to: '/warehouse/inventory-lots' },
     { id: 'ql-npi', group: 'requests', title: 'Lịch sử phiếu cấp phát NPI', subtitle: 'Theo dõi trạng thái PM & Warehouse duyệt', to: '/warehouse/stocktake' },
     { id: 'ql-tx', group: 'requests', title: 'Lịch sử xuất nhập mẫu Lab', subtitle: 'Theo dõi tiến độ nhặt mẫu Lab', to: '/warehouse/transactions' },
@@ -54,8 +49,16 @@ export default function CommandPalette() {
     const { user } = useAuth();
     const inputRef = useRef(null);
 
-    const [open, setOpen] = useState(false);
+    const [open, setVisible] = useState(false);
     const [query, setQuery] = useState('');
+    const setOpen = (value) => {
+        setVisible(value);
+        setActiveIdx(0);
+        setQuery('');
+        setActiveTab('all');
+        setGroups({ slides: [], inventory: [], requests: [], users: [] });
+        setLoading(false);
+    };
     const [activeTab, setActiveTab] = useState('all');
     const [activeIdx, setActiveIdx] = useState(0);
     const [loading, setLoading] = useState(false);
@@ -88,24 +91,16 @@ export default function CommandPalette() {
     }, [user]);
 
     useEffect(() => {
-        if (open) {
-            setActiveIdx(0);
-            setTimeout(() => inputRef.current?.focus(), 30);
-        } else {
-            setQuery('');
-            setActiveTab('all');
-        }
+        if (!open) return;
+        const timer = window.setTimeout(() => inputRef.current?.focus(), 30);
+        return () => window.clearTimeout(timer);
     }, [open]);
 
     // Debounce 300ms tra cứu song song 4 nhóm (tuân thủ phân quyền & Row-Level Security từ Backend)
     useEffect(() => {
         if (!open || !user) return undefined;
         const kw = query.trim();
-        if (!kw) {
-            setGroups({ slides: [], inventory: [], requests: [], users: [] });
-            setLoading(false);
-            return undefined;
-        }
+        if (!kw) return undefined;
 
         const controller = new AbortController();
         const timer = window.setTimeout(async () => {
@@ -118,7 +113,7 @@ export default function CommandPalette() {
                         params: { keyword: kw, page: 1, pageSize: 6 },
                         signal: controller.signal,
                     }),
-                    fetchNpiRequests({}, { signal: controller.signal }),
+                    fetchNpiRequests({ keyword: kw, page: 1, pageSize: 5 }, { signal: controller.signal }),
                     fetchInventoryTransactions({ keyword: kw, page: 1, limit: 5 }, { signal: controller.signal }),
                     getUsers({ search: kw }),
                 ]);
@@ -191,6 +186,7 @@ export default function CommandPalette() {
                               }))
                         : [];
 
+                if (controller.signal.aborted) return;
                 setGroups({
                     slides,
                     inventory,
@@ -201,7 +197,7 @@ export default function CommandPalette() {
             } catch {
                 // Bỏ qua nếu bị abort
             } finally {
-                setLoading(false);
+                if (!controller.signal.aborted) setLoading(false);
             }
         }, 300);
 
@@ -275,7 +271,11 @@ export default function CommandPalette() {
                         ref={inputRef}
                         type="text"
                         value={query}
-                        onChange={(e) => setQuery(e.target.value)}
+                        onChange={(e) => {
+                            setQuery(e.target.value);
+                            setGroups({ slides: [], inventory: [], requests: [], users: [] });
+                            setLoading(Boolean(e.target.value.trim()));
+                        }}
                         onKeyDown={handleInputKeyDown}
                         placeholder="Tìm nhanh Slide FACA, mã linh kiện, phiếu NPI/Lab hoặc nhân sự..."
                         className="w-full flex-1 border-0 bg-transparent text-sm text-slate-800 outline-none placeholder:text-slate-400"

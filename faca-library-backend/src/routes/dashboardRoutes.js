@@ -5,4 +5,6 @@ const dashboardController = require('../controllers/dashboardController');
 
 router.get('/stats', authMiddleware, dashboardController.getStats);
 
+router.get('/summary', authMiddleware, dashboardController.getSummary);
+
 module.exports = router;

@@ -44,11 +44,10 @@ const ACCENT_STYLES = {
  */
 export default function LeftoverToolbar({
     title = 'Quản lý Leftover',
-    subtitle = 'Quản lý Leftover',
+    subtitle = 'Tra cứu và theo dõi vật tư Leftover Y26–Y27 theo từng dự án.',
     accent = 'emerald',
     Icon = Package,
     showSheetActions = true,
-    activeSource,
     loading,
     canEdit,
     search,
@@ -66,16 +65,13 @@ export default function LeftoverToolbar({
 
     return (
         <div className={`mb-6 rounded-2xl border ${tone.card} bg-white p-6 shadow-sm`}>
-            <div className="flex items-start gap-3">
-                <span className={`flex h-11 w-11 items-center justify-center rounded-xl ${tone.iconBox}`}>
+            <div className="flex items-center gap-3">
+                <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${tone.iconBox}`}>
                     <Icon className="h-6 w-6" />
                 </span>
                 <div>
                     <h2 className="text-xl font-bold text-slate-800">{title}</h2>
-                    <p className="mt-0.5 text-sm text-slate-500">
-                        {subtitle} đọc trực tiếp từ SQL Server (bảng{' '}
-                        <code className="rounded bg-slate-100 px-1 py-0.5 text-xs">{activeSource.table}</code>)
-                    </p>
+                    {subtitle && <p className="mt-0.5 text-sm text-slate-500">{subtitle}</p>}
                 </div>
             </div>
 

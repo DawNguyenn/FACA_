@@ -58,7 +58,7 @@ export default function HeroSlider({ t, children }) {
     }, []);
 
     useEffect(() => {
-        syncFromServer({ fallbackOnError: true });
+        const initialLoad = window.setTimeout(() => syncFromServer({ fallbackOnError: true }), 0);
 
         const pollTimer = window.setInterval(() => {
             if (document.visibilityState === 'visible') {
@@ -83,6 +83,7 @@ export default function HeroSlider({ t, children }) {
         window.addEventListener(HERO_BANNER_EVENT, onManualUpdate);
 
         return () => {
+            window.clearTimeout(initialLoad);
             window.clearInterval(pollTimer);
             document.removeEventListener('visibilitychange', onVisibilityChange);
             window.removeEventListener('focus', onWindowFocus);

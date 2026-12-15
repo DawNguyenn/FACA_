@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, Eye, History, Loader2, Pencil, Plus, Save, X } from 'lucide-react';
 import { displayValue } from './warehouseConfig';
-import RecordDetailModal from './RecordDetailModal';
+import RecordDetailDrawer from './RecordDetailDrawer';
 import ColumnSortHeader from './ColumnSortHeader';
 
 /**
@@ -24,6 +24,7 @@ import ColumnSortHeader from './ColumnSortHeader';
  */
 export default function WarehouseRowsTable({
     allColumns,
+    visibleColumns,
     labelFor,
     rows,
     loading,
@@ -46,6 +47,7 @@ export default function WarehouseRowsTable({
     sortBy = '',
     sortDir = 'asc',
     onSort,
+    enableHeaderSort = true,
     onShowHistory,
     onShowDetail,
     sourceKey = '',
@@ -53,6 +55,8 @@ export default function WarehouseRowsTable({
     onApplyFilter,
     onClearFilter,
 }) {
+    const displayColumns =
+        Array.isArray(visibleColumns) && visibleColumns.length > 0 ? visibleColumns : allColumns;
     // Giữ bảng luôn mounted khi đang tải lại (sort / phân trang / tìm kiếm):
     // chỉ làm mờ nhẹ, KHÔNG unmount -> chiều cao trang không đổi -> không giật layout.
     const hasRows = rows.length > 0;
@@ -89,8 +93,7 @@ export default function WarehouseRowsTable({
                 </div>
             ) : !hasRows ? (
                 <div className="flex min-h-[420px] items-center justify-center py-16 text-center text-sm text-slate-400">
-                    Không có dữ liệu. Hãy BULK INSERT dữ liệu vào bảng{' '}
-                    <code className="rounded bg-slate-100 px-1 py-0.5">{activeSource.table}</code> trong SQL Server.
+                    Không có dữ liệu phù hợp trong sheet hiện tại.
                 </div>
             ) : (
                 <div
@@ -105,15 +108,15 @@ export default function WarehouseRowsTable({
                                 <th className="sticky left-0 z-10 w-10 border border-slate-300 bg-[#17375E] px-2 py-2.5 text-center text-xs font-semibold text-white">
                                     #
                                 </th>
-                                {allColumns.map((col) => (
-                                    <th key={col} className="border border-slate-300 bg-[#17375E] px-1.5 py-2 text-center text-xs font-bold whitespace-nowrap text-white relative">
-                                        {/* Header Sort (+ Filter & Sort popover) — component dùng chung ColumnSortHeader */}
+                                {displayColumns.map((col) => (
+                                    <th key={col} className="border border-slate-300 bg-[#17375E] px-2 py-2.5 text-left text-xs font-bold whitespace-nowrap text-white relative">
                                         <ColumnSortHeader
                                             column={col}
                                             label={labelFor(col)}
                                             sortBy={sortBy}
                                             sortDir={sortDir}
                                             onSort={onSort}
+                                            enableHeaderSort={enableHeaderSort}
                                             source={sourceKey}
                                             filters={filters}
                                             onApplyFilter={onApplyFilter}
@@ -138,7 +141,7 @@ export default function WarehouseRowsTable({
                                     <td className="sticky left-0 z-10 border border-slate-300 bg-emerald-50 px-2 py-2 text-center text-emerald-700">
                                         <Plus className="mx-auto h-4 w-4" />
                                     </td>
-                                    {allColumns.map((col) => (
+                                    {displayColumns.map((col) => (
                                         <td key={col} className="border border-slate-300 px-2 py-1.5">
                                             <input
                                                 type="text"
@@ -168,15 +171,25 @@ export default function WarehouseRowsTable({
                                 return (
                                 <tr
                                     key={row.StagingID ?? rIdx}
+                                    onClick={(e) => {
+                                        if (canEdit || isEditing) return;
+                                        if (e.target.closest('button, a, input, select, textarea')) return;
+                                        openDetail(row);
+                                    }}
                                     onDoubleClick={() => canEdit && !isEditing && !showAddRow && onStartEdit(row)}
-                                    className={`transition ${isEditing ? 'bg-emerald-50' : 'hover:bg-blue-50'}`}
-                                    title={isEditing ? undefined : ''}
+                                    className={`transition ${
+                                        isEditing
+                                            ? 'bg-emerald-50'
+                                            : canEdit
+                                              ? 'hover:bg-blue-50'
+                                              : 'cursor-pointer hover:bg-blue-50/70'
+                                    }`}
                                 >
-                                    <td className="sticky left-0 z-10 border border-slate-300 bg-slate-100 px-2 py-2 text-center text-xs font-medium text-slate-500">
+                                    <td className="sticky left-0 z-10 border border-slate-300 bg-slate-100 px-2 py-2 text-center text-xs font-medium text-slate-500" style={{ fontVariantNumeric: 'tabular-nums' }}>
                                         {rowOffset + rIdx + 1}
                                     </td>
-                                    {allColumns.map((col) => (
-                                        <td key={col} className="border border-slate-300 px-4 py-2 whitespace-nowrap text-slate-700">
+                                    {displayColumns.map((col) => (
+                                        <td key={col} className="border border-slate-300 px-3.5 py-2 whitespace-nowrap text-slate-700" style={{ fontVariantNumeric: 'tabular-nums' }}>
                                             {isEditing ? (
                                                 <input
                                                     type="text"
@@ -210,12 +223,16 @@ export default function WarehouseRowsTable({
                                                 </button>
                                             ) : null)}
 
-                                            {/* Xem chi tiết toàn bộ trường/cột của bản ghi (Record Detail Modal) */}
+                                            {/* Xem chi tiết toàn bộ trường/cột của bản ghi (Detail Drawer) */}
                                             {!isEditing && (
-                                                <button onClick={() => openDetail(row)}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => openDetail(row)}
                                                     title={`Xem đầy đủ (${allColumns.length} cột)`}
-                                                    className="flex h-7 w-7 items-center justify-center rounded border border-slate-300 text-slate-500 transition hover:border-emerald-500 hover:text-emerald-600">
-                                                    <Eye size={14} />
+                                                    className="inline-flex h-7 items-center gap-1 rounded border border-slate-300 bg-white px-2 text-xs font-medium text-slate-600 transition hover:border-emerald-500 hover:bg-emerald-50 hover:text-emerald-700 cursor-pointer"
+                                                >
+                                                    <Eye size={13} />
+                                                    <span>Chi tiết</span>
                                                 </button>
                                             )}
 
@@ -242,14 +259,14 @@ export default function WarehouseRowsTable({
             {hasRows && loading && !error && <LoadingChip />}
             </div>
 
-            {/* Modal chi tiết bản ghi: render TOÀN BỘ trường/cột, cuộn max-h-[70vh] */}
+            {/* Drawer trượt phải chi tiết bản ghi: render TOÀN BỘ trường/cột */}
             {detailRow && (
-                <RecordDetailModal
+                <RecordDetailDrawer
                     record={detailRow}
                     columns={allColumns}
                     labelFor={labelFor}
                     title={`Chi tiết bản ghi #${detailRow.StagingID ?? rowOffset + rows.indexOf(detailRow) + 1}`}
-                    subtitle={`${activeSource.label} · ${activeSource.table}`}
+                    subtitle={activeSource.label || ''}
                     onClose={() => setDetailRow(null)}
                 />
             )}

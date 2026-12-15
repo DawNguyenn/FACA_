@@ -85,6 +85,7 @@ export const getPaginatedInventoryRnD = async ({
     itemCategory,
     material,
     lotCode,
+    lowStock,
     sortBy,
     sortOrder,
     sortDir,
@@ -107,6 +108,7 @@ export const getPaginatedInventoryRnD = async ({
             itemCategory,
             material,
             lotCode,
+            lowStock: lowStock ? 1 : undefined,
             sortBy,
             sortOrder: resolvedOrder,
             sortDir: resolvedOrder,
@@ -171,9 +173,9 @@ export const stocktake = async (payload) => {
 
 /** Lấy lịch sử giao dịch cho 1 Lot */
 /** Tham số: lotId, page, limit */
-export const getInventoryTransactions = async ({ lotId, page = 1, limit = 50 } = {}) => {
+export const getInventoryTransactions = async ({ lotId, lotRecordId, trace, page = 1, limit = 50, signal } = {}) => {
     const { data } = await apiClient.get('/warehouse/inventory-transactions', {
-        params: { lotId, page, limit },
+        params: { lotId, lotRecordId, trace, page, limit }, signal,
     });
     return data;
 };

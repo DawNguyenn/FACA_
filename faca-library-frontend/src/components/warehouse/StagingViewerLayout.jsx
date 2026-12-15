@@ -25,6 +25,8 @@ export default function StagingViewerLayout({
     headerAccent,
     refreshEvents = [],
     enableWindowRefresh = false,
+    compactColumns = null,
+    maxCompactColumns = 8,
     renderToolbar,
     getLabelFor,
 }) {
@@ -60,6 +62,33 @@ export default function StagingViewerLayout({
         () => [...columns, ...customColumns.map((c) => c.ColumnName)],
         [columns, customColumns],
     );
+
+    // Chọn danh sách cột cơ bản để hiển thị gọn trên bảng chính (Xuất Excel & Drawer vẫn dùng allColumns đủ 100%)
+    const visibleColumns = useMemo(() => {
+        const usable = allColumns.filter((c) => String(c).toLowerCase() !== 'stagingid');
+        if (!Array.isArray(compactColumns) || compactColumns.length === 0) {
+            return usable.slice(0, maxCompactColumns);
+        }
+        const lowerMap = new Map(usable.map((c) => [String(c).toLowerCase(), c]));
+        const matched = [];
+        for (const key of compactColumns) {
+            const real = lowerMap.get(String(key).toLowerCase());
+            if (real && !matched.includes(real)) {
+                matched.push(real);
+                if (matched.length >= maxCompactColumns) break;
+            }
+        }
+        if (matched.length >= 4) return matched;
+        // Fallback an toàn cho các sheet tùy chỉnh có tên cột khác chuẩn
+        const fallback = [...matched];
+        for (const col of usable) {
+            if (!fallback.includes(col)) {
+                fallback.push(col);
+                if (fallback.length >= maxCompactColumns) break;
+            }
+        }
+        return fallback;
+    }, [allColumns, compactColumns, maxCompactColumns]);
 
     const labelFor = useMemo(
         () => getLabelFor(customColumns),
@@ -131,7 +160,14 @@ export default function StagingViewerLayout({
                 onSelectSource: setSource,
             })}
 
-            <div className="mb-3 flex items-center justify-end">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                {allColumns.length > visibleColumns.length ? (
+                    <span className="text-xs text-slate-500" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                        Hiển thị <strong className="text-slate-700">{visibleColumns.length}</strong> / {allColumns.length} cột cơ bản · Bấm vào dòng hoặc nút <strong>Chi tiết</strong> để xem đầy đủ
+                    </span>
+                ) : (
+                    <span />
+                )}
                 <button
                     type="button"
                     disabled={exporting || loading || totalRows === 0}
@@ -158,6 +194,7 @@ export default function StagingViewerLayout({
 
             <WarehouseRowsTable
                 allColumns={allColumns}
+                visibleColumns={visibleColumns}
                 labelFor={labelFor}
                 rows={tableData}
                 loading={loading}
@@ -168,6 +205,7 @@ export default function StagingViewerLayout({
                 sortBy={sort.by}
                 sortDir={sort.dir}
                 onSort={handleSort}
+                enableHeaderSort={false}
                 onShowHistory={openHistory}
                 sourceKey={source}
                 filters={filters}

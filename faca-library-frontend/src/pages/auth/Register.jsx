@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { ShieldCheck, AlertCircle, Cpu, Mail, User, Building, CheckCircle2, FileText, Database, IdCard } from 'lucide-react';
+import { ShieldCheck, AlertCircle, Mail, User, Building, CheckCircle2, FileText, Database, IdCard } from 'lucide-react';
+import lgLogo from '../../assets/images/lg.png';
 import { register as registerRequest } from '../../services/authService';
 import LanguageSwitcher from '../../components/common/LanguageSwitcher';
 import PasswordInput from '../../components/common/PasswordInput';
@@ -132,7 +133,11 @@ const Register = () => {
                 <div className="hero-overlay"></div>
                 <div className="hero-content">
                     <div className="hero-brand">
-                        <Cpu size={44} className="hero-brand-icon" />
+                        <img
+                            src={lgLogo}
+                            alt="FACTS Logo"
+                            className="h-11 w-11 shrink-0 object-contain"
+                        />
                         <div>
                             <h2>FACTS</h2>
                             <p>Failure Analysis & Component Tracking System </p>
@@ -171,7 +176,11 @@ const Register = () => {
                 <div className="auth-card">
                     <div className="auth-header">
                         <div className="auth-icon-badge">
-                            <Cpu size={32} color="#c00000" />
+                            <img
+                                src={lgLogo}
+                                alt="FACTS Logo"
+                                className="h-9 w-9 object-contain"
+                            />
                         </div>
                         <h1 className="auth-title">FACTS</h1>
                         <span className="auth-company-tag">{t('register.companyTag')}</span>

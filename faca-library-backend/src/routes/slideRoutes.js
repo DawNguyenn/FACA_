@@ -3,7 +3,7 @@ const router = express.Router();
 const authMiddleware = require('../middlewares/authMiddleware');
 const { requireAdmin } = require('../middlewares/roleMiddleware');
 const { queryOrHeaderAuth } = authMiddleware;
-const { searchSlides, getSlideImage, streamSlideFile, streamSlidePdf } = require('../controllers/slideController');
+const { searchSlides, getDefectSummary, getSlideImage, streamSlideFile, streamSlidePdf } = require('../controllers/slideController');
 const { runSlideScanOnce } = require('../services/cronScanner');
 
 // Trạng thái in-memory (mutex) cho tiến trình quét chỉ mục nền
@@ -24,6 +24,9 @@ const reindexState = {
 
 // GET /api/slides/search?keyword=...&page=1&pageSize=30&categoryCode=...
 router.get('/search', authMiddleware, searchSlides);
+
+// GET /api/slides/defect-summary -> bản rút gọn danh mục lỗi + thống kê theo nhóm lỗi từ DB
+router.get('/defect-summary', authMiddleware, getDefectSummary);
 
 // GET /api/slides/image?fileId=...&reportId=...&slideIndex=N&token=...
 router.get('/image', queryOrHeaderAuth, getSlideImage);

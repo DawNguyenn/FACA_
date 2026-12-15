@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
-import { ShieldCheck, Cpu, Code, HelpCircle } from 'lucide-react';
+import { ShieldCheck, Code, HelpCircle } from 'lucide-react';
+import lgLogo from '../../assets/images/lg.png';
 import { useSmartTranslate } from '../../hooks/useSmartTranslate';
 import '../../styles/Footer.css';
 
@@ -11,7 +12,11 @@ const Footer = () => {
             <div className="footer-container">
                 <div className="footer-left">
                     <div className="footer-brand">
-                        <Cpu size={18} className="footer-icon" />
+                        <img
+                            src={lgLogo}
+                            alt="FACTS Logo"
+                            className="h-5 w-5 shrink-0 object-contain"
+                        />
                         <span>FACA Library & Inventory Management System</span>
                     </div>
                     <div className="footer-subtext">

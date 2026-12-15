@@ -650,4 +650,165 @@ const streamSlidePdf = async (req, res) => {
     }
 };
 
-module.exports = { searchSlides, getSlideImage, streamSlideFile, streamSlidePdf, appendSlideIndex, buildSnippet, toEmbedUrl, toOfficeViewerUrl, escapeLike };
+const CANONICAL_CATEGORY_MAP = {
+    electrical: 'Electrical',
+    loi_dien: 'Electrical',
+    optical: 'Optical',
+    loi_quang: 'Optical',
+    mechanical: 'Mechanical',
+    loi_co: 'Mechanical',
+};
+
+const normalizeCategoryCode = (code) => {
+    const key = String(code || '').trim().toLowerCase();
+    return CANONICAL_CATEGORY_MAP[key] || 'Other';
+};
+
+/**
+ * Làm sạch & chuẩn hóa tên lỗi từ tên file báo cáo .pptx/.ppt trước khi gom nhóm:
+ * 1. Bỏ phần mở rộng file (.pptx/.ppt/.pdf) và mọi hậu tố bản sao (Sao chép, Copy, v1/v2, (1)...).
+ * 2. Thay _ và - bằng khoảng trắng.
+ * 3. Bỏ tiền tố nhóm lỗi ở đầu (EE / OE / ME, Loi Dien / Loi Quang / Loi Co).
+ * 4. Bỏ từ thừa ở cuối (Report, Analysis, Summary, FACA, Slide) lặp lại cho đến khi sạch.
+ * 5. Chuẩn hóa khoảng trắng và trim.
+ */
+const normalizeDefectName = (fileName) => {
+    let s = String(fileName || '').normalize('NFC').trim();
+    if (!s) return '';
+
+    // 1. Xóa từ phần mở rộng .pptx/.ppt/.pdf trở về sau (kể cả "Sao chép (2)" sau .pptx)
+    s = s.replace(/\.(pptx?|pdf).*$/i, '');
+
+    // Xóa các hậu tố bản sao tiếng Việt / tiếng Anh đứng trước phần mở rộng
+    s = s.replace(/\s*[-–—]?\s*sao\s*ch[eéèẻẽẹêếềểễệ]p.*$/iu, '');
+    s = s.replace(/\s*[-–—]?\s*copy\b.*$/i, '');
+    s = s.replace(/\s*\(\d+\)\s*/g, ' ');
+    s = s.replace(/[\s_-]+(?:v\d+|rev\d+|final|draft)\b.*$/i, '');
+
+    // 2. Thay toàn bộ dấu _ và - bằng khoảng trắng
+    s = s.replace(/[_–—-]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+    // Bỏ tiền tố ngoặc vuông dự án hoặc ngày đầu chuỗi nếu có (VD: [PSM27], 20251201)
+    s = s.replace(/^\[[^\]]+\]\s*/g, '').replace(/^\d{6,8}\s+/g, '').trim();
+
+    // 3. Xóa tiền tố nhóm lỗi ở đầu chuỗi (EE / OE / ME + Loi Dien / Loi Quang / Loi Co)
+    s = s.replace(
+        /^(?:EE|OE|ME)(?:\s+L[oôơốồổỗộớờởỡợ]i\s+(?:[DĐdđ]i[eêếềểễệ]n|Quang|C[oơớờởỡợ]))?\s+/iu,
+        '',
+    );
+    s = s.replace(
+        /^L[oôơốồổỗộớờởỡợ]i\s+(?:[DĐdđ]i[eêếềểễệ]n|Quang|C[oơớờởỡợ])\s+/iu,
+        '',
+    );
+
+    // 4. Xóa các từ thừa ở cuối chuỗi (lặp lại cho đến khi sạch)
+    let prev;
+    do {
+        prev = s;
+        s = s
+            .replace(/\s*(?:Report|Analysis|Summary|FACA|Slide|B[aá]o\s*c[aá]o)\s*$/iu, '')
+            .replace(/\s*sao\s*ch[eéèẻẽẹêếềểễệ]p\s*$/iu, '')
+            .replace(/\s*copy\s*$/i, '')
+            .replace(/\s*(?:v\d+|rev\d+)\s*$/i, '')
+            .replace(/\s*\(\d+\)\s*$/g, '')
+            .trim();
+    } while (s !== prev);
+
+    // 5. Gom khoảng trắng thừa về 1 dấu cách và trim
+    s = s.replace(/\s+/g, ' ').trim();
+    return s;
+};
+
+/**
+ * GET /api/slides/defect-summary
+ * Truy vấn trực tiếp dbo.PresentationReports + dbo.SlideIndexes để tổng hợp:
+ * - Thống kê tổng số file/slide đã lập chỉ mục (stats)
+ * - Thống kê theo từng nhóm lỗi chính (Electrical, Optical, Mechanical)
+ * - Bản rút gọn danh mục lỗi (defects) đã chuẩn hóa và gom nhóm theo (category, normalizedName)
+ */
+const getDefectSummary = async (req, res) => {
+    try {
+        const pool = await poolPromise;
+        await ensureSlideIndexesTable(pool);
+
+        const [stats, reportRows] = await Promise.all([
+            loadIndexStats(pool),
+            pool.request().query(`
+                SELECT
+                    pr.file_name,
+                    MAX(pr.category_code) AS category_code,
+                    MAX(pr.relative_path) AS relative_path,
+                    COUNT(DISTINCT CASE WHEN si.SlideIndex > 0 THEN si.SlideIndex END) AS slide_count
+                FROM dbo.PresentationReports pr
+                LEFT JOIN dbo.SlideIndexes si
+                    ON si.FileId = pr.full_local_path AND si.SlideIndex > 0
+                GROUP BY pr.file_name
+                ORDER BY pr.file_name
+            `),
+        ]);
+
+        const categoryMap = {
+            Electrical: { category: 'Electrical', reportCount: 0, slideCount: 0 },
+            Optical: { category: 'Optical', reportCount: 0, slideCount: 0 },
+            Mechanical: { category: 'Mechanical', reportCount: 0, slideCount: 0 },
+        };
+
+        const defectMap = new Map();
+
+        for (const row of reportRows.recordset || []) {
+            const category = normalizeCategoryCode(row.category_code);
+            const slideCount = Number(row.slide_count || 0);
+
+            if (categoryMap[category]) {
+                categoryMap[category].reportCount += 1;
+                categoryMap[category].slideCount += slideCount;
+            }
+
+            const normalizedName = normalizeDefectName(row.file_name);
+            if (!normalizedName) continue;
+
+            const groupKey = `${category}::${normalizedName.toLowerCase()}`;
+            const existing = defectMap.get(groupKey);
+            if (existing) {
+                existing.reportCount += 1;
+                existing.slideCount += slideCount;
+            } else {
+                defectMap.set(groupKey, {
+                    defectName: normalizedName,
+                    category,
+                    keyword: normalizedName,
+                    reportCount: 1,
+                    slideCount,
+                });
+            }
+        }
+
+        const defects = Array.from(defectMap.values()).sort((a, b) => {
+            if (b.slideCount !== a.slideCount) return b.slideCount - a.slideCount;
+            if (b.reportCount !== a.reportCount) return b.reportCount - a.reportCount;
+            return a.defectName.localeCompare(b.defectName);
+        });
+
+        return res.json({
+            success: true,
+            data: {
+                stats,
+                categories: [
+                    categoryMap.Electrical,
+                    categoryMap.Optical,
+                    categoryMap.Mechanical,
+                ],
+                defects,
+            },
+        });
+    } catch (error) {
+        console.error('Loi lay ban rut gon danh muc loi slide:', error);
+        return res.status(500).json({
+            success: false,
+            message: 'Loi he thong khi tai danh muc loi.',
+            error: error.message,
+        });
+    }
+};
+
+module.exports = { searchSlides, getDefectSummary, getSlideImage, streamSlideFile, streamSlidePdf, appendSlideIndex, buildSnippet, toEmbedUrl, toOfficeViewerUrl, escapeLike };

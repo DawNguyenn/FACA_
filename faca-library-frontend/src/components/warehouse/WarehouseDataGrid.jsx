@@ -225,8 +225,7 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
     }, [dirty]);
 
     // ===== Định nghĩa cột cho Data Grid =====
-    // Handler sort cho header: set hướng tường minh (component ColumnSortHeader đã tính
-    // toggle A→Z/Z→A và mặc định cột ngày = 'desc' — giống hệt bảng xem WarehouseRowsTable).
+    // Handler sort cho menu phễu kiểu Excel (ColumnFilterMenu — A→Z / Z→A).
     // Bọc trong startTransition: sort 10.000 dòng chạy non-blocking (UI thread không bị giữ).
     const handleSort = useCallback((col, dir) => {
         startSortTransition(() => setSort({ by: col, dir }));
@@ -341,18 +340,16 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
                 // Editor theo pattern uncontrolled (state cục bộ) — không re-render grid mỗi keystroke.
                 renderEditCell: (props) => <GridTextEditor {...props} />,
                 renderHeaderCell: () => (
-                    <div className="group flex w-full items-center justify-between gap-1" title={`${c.name}${c.dataType ? ` • ${c.dataType}` : ''}`}>
-                        {/* Sort + Filter & Sort (popover kiểu Excel) dùng chung component
-                            ColumnSortHeader với bảng xem — tone='light' cho header react-data-grid.
-                            Giá trị riêng biệt lấy từ dữ liệu đang nạp (loadValues) nên popover
-                            cập nhật ngay khi sửa 1 ô; popover render qua portal nên không bị
-                            header cell cắt. */}
+                    <div className="group flex w-full min-w-0 items-center justify-between gap-1" title={`${c.name}${c.dataType ? ` • ${c.dataType}` : ''}`}>
+                        {/* Chỉ giữ bộ lọc & sắp xếp kiểu Excel trong menu phễu (ColumnFilterMenu);
+                            tắt nút sort trực tiếp trên tiêu đề cột (enableHeaderSort={false}). */}
                         <ColumnSortHeader
                             column={c.name}
                             label={c.label}
                             sortBy={sort.by}
                             sortDir={sort.dir}
                             onSort={handleSort}
+                            enableHeaderSort={false}
                             tone="light"
                             filters={filters}
                             loadValues={loadDistinctValues}
@@ -364,7 +361,7 @@ export default function WarehouseDataGrid({ source, sourceInfo, canEdit, labelFo
                                 type="button"
                                 title={`Xoá cột "${c.name}"${c.isCustom ? ' (xoá khỏi bảng SQL khi lưu)' : ' (cột gốc: chỉ ẩn, dữ liệu cột sẽ bị xoá khi lưu replace)'}`}
                                 onClick={(e) => { e.stopPropagation(); removeColumn(c); }}
-                                className="rounded p-0.5 text-slate-300 opacity-0 transition hover:bg-red-50 hover:text-red-600 group-hover:opacity-100"
+                                className="shrink-0 rounded p-0.5 text-slate-300 opacity-0 transition hover:bg-red-50 hover:text-red-600 group-hover:opacity-100"
                             >
                                 <X className="h-3.5 w-3.5" />
                             </button>

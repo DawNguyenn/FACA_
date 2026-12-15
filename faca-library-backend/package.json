@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node src/server.js",
+    "test": "node --test",
     "dev": "nodemon src/server.js"
   },
   "keywords": [],
@@ -12,6 +13,7 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
+    "@google/genai": "^3.9.0",
     "@xmldom/xmldom": "^0.9.12",
     "bcryptjs": "^3.0.3",
     "compression": "^1.8.2",

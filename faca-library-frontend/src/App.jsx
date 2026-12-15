@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import Header from './components/layout/Header';
 import Footer from './components/layout/Footer';
 import ToastProvider from './components/common/ToastProvider';
@@ -7,7 +7,9 @@ import ErrorBoundary from './components/common/ErrorBoundary';
 import ScrollToTop from './components/common/ScrollToTop';
 import BackToTopButton from './components/common/BackToTopButton';
 import CommandPalette from './components/common/CommandPalette';
+import FactsAssistantWidget from './components/common/FactsAssistantWidget';
 import AuthProvider from './context/AuthContext';
+import { useAuth } from './hooks/useAuth';
 import { isAdmin, canApproveMaterialRequest, canEditWarehouse } from './services/authUtils';
 
 // Route-level Code Splitting (React.lazy) giam kich thuoc bundle tai lan dau
@@ -15,10 +17,15 @@ const Login = lazy(() => import('./pages/auth/Login'));
 const Register = lazy(() => import('./pages/auth/Register'));
 const ForgotPassword = lazy(() => import('./pages/auth/ForgotPassword'));
 const ResetPassword = lazy(() => import('./pages/auth/ResetPassword'));
+const MyWorkspace = lazy(() => import('./pages/MyWorkspace'));
+const Analytics = lazy(() => import('./pages/Analytics'));
+const SampleProfile = lazy(() => import('./pages/SampleProfile'));
+const ImportLots = lazy(() => import('./pages/ImportLots'));
 const Home = lazy(() => import('./pages/Home'));
 const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard'));
 const AdminRoleRequests = lazy(() => import('./pages/admin/AdminRoleRequestsPage'));
 const AdminBannerManagement = lazy(() => import('./pages/admin/AdminBannerManagement'));
+const AdminAnnouncementsPage = lazy(() => import('./pages/admin/AdminAnnouncementsPage'));
 const ProfilePage = lazy(() => import('./pages/Profile'));
 const UserProfilePage = lazy(() => import('./pages/UserProfilePage'));
 const ErrorReportsPage = lazy(() => import('./pages/ErrorReportsPage'));
@@ -112,6 +119,19 @@ const WarehouseEditRoute = ({ children, redirectTo = '/warehouse' }) => {
     return children;
 };
 
+const AUTH_PATHS = ['/login', '/register', '/forgot-password', '/reset-password'];
+
+// Chỉ hiển thị Trợ lý FACTS sau khi đăng nhập (ẩn ở các màn hình Auth) và giữ nguyên phiên chat khi chuyển trang SPA
+const AuthenticatedAssistant = () => {
+    const { user } = useAuth();
+    const location = useLocation();
+    const hasToken = Boolean(localStorage.getItem('token'));
+    if ((!user && !hasToken) || AUTH_PATHS.includes(location.pathname)) {
+        return null;
+    }
+    return <FactsAssistantWidget />;
+};
+
 function App() {
     return (
         <ErrorBoundary>
@@ -121,9 +141,14 @@ function App() {
             <ScrollToTop />
             <BackToTopButton />
             <CommandPalette />
+            <AuthenticatedAssistant />
             <Suspense fallback={<PageLoader />}>
             <Routes>
                 {/* Route Đăng nhập & Đăng ký (Không chứa Header / Footer) */}
+                <Route path="/work" element={<ProtectedRoute><MainLayout><MyWorkspace /></MainLayout></ProtectedRoute>} />
+                <Route path="/analytics" element={<ProtectedRoute><MainLayout><Analytics /></MainLayout></ProtectedRoute>} />
+                <Route path="/samples" element={<ProtectedRoute><MainLayout><SampleProfile /></MainLayout></ProtectedRoute>} />
+                <Route path="/warehouse/import-lots" element={<WarehouseEditRoute><MainLayout><ImportLots /></MainLayout></WarehouseEditRoute>} />
                 <Route path="/login" element={<Login />} />
                 <Route path="/register" element={<Register />} />
 
@@ -186,6 +211,18 @@ function App() {
                         <AdminRoute>
                             <MainLayout>
                                 <AdminBannerManagement />
+                            </MainLayout>
+                        </AdminRoute>
+                    }
+                />
+
+                {/* Admin: Quản lý Thông báo nội bộ Trang chủ */}
+                <Route
+                    path="/admin/announcements"
+                    element={
+                        <AdminRoute>
+                            <MainLayout>
+                                <AdminAnnouncementsPage />
                             </MainLayout>
                         </AdminRoute>
                     }
@@ -445,6 +482,54 @@ function App() {
                                 <LeftoverManagement />
                             </MainLayout>
                         </WarehouseEditRoute>
+                    }
+                />
+
+                {/* TẠO YÊU CẦU NHẶT MẪU LEFTOVER */}
+                <Route
+                    path="/leftover/picking-request"
+                    element={
+                        <ProtectedRoute>
+                            <MainLayout>
+                                <PickingRequestForm moduleType="LEFTOVER" />
+                            </MainLayout>
+                        </ProtectedRoute>
+                    }
+                />
+
+                {/* NHẬP / TRẢ MẪU LEFTOVER (chỉ Admin & WareHouse) */}
+                <Route
+                    path="/leftover/inbound"
+                    element={
+                        <WarehouseEditRoute redirectTo="/leftover-view">
+                            <MainLayout>
+                                <LabInboundOrderForm moduleType="LEFTOVER" />
+                            </MainLayout>
+                        </WarehouseEditRoute>
+                    }
+                />
+
+                {/* QUẢN LÝ NHẶT HÀNG LEFTOVER (chỉ Admin & WareHouse) */}
+                <Route
+                    path="/leftover-picking-manager"
+                    element={
+                        <WarehouseEditRoute redirectTo="/leftover-view">
+                            <MainLayout>
+                                <LabPickingManager moduleType="LEFTOVER" />
+                            </MainLayout>
+                        </WarehouseEditRoute>
+                    }
+                />
+
+                {/* LỊCH SỬ XUẤT NHẬP LEFTOVER */}
+                <Route
+                    path="/leftover/transactions"
+                    element={
+                        <ProtectedRoute>
+                            <MainLayout>
+                                <InventoryTransactionsPage moduleType="LEFTOVER" />
+                            </MainLayout>
+                        </ProtectedRoute>
                     }
                 />
 

@@ -4,7 +4,7 @@ const BASE = '/warehouse/audit-logs';
 
 /**
  * GET /warehouse/audit-logs — danh sách nhật ký (lọc + phân trang).
- * @param {Object} params { page, limit, tableName, recordId, actionType, changedBy, from, to }
+ * @param {Object} params { page, limit, tableName, actionType, changedBy, from, to }
  * @returns {Promise<{success, logs: Array, pagination: Object, summary: Object}>}
  */
 export const fetchAuditLogs = async (params = {}) => {
@@ -13,7 +13,6 @@ export const fetchAuditLogs = async (params = {}) => {
             page: params.page || 1,
             limit: params.limit || 20,
             tableName: params.tableName || undefined,
-            recordId: params.recordId || undefined,
             actionType: params.actionType || undefined,
             changedBy: params.changedBy || undefined,
             from: params.from || undefined,

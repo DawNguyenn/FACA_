@@ -64,7 +64,7 @@ export function formatDateOnly(value, fallback = '') {
     }
 
     // YYYY-MM-DD hoac ISO '2026-09-27T00:00:00.000Z' -> cat truc tiep tranh lech UTC/+07:00
-    const iso = str.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})(?:[T\s].*)?$/);
+    const iso = str.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:[T\s].*)?$/);
     if (iso) {
         const yyyy = iso[1];
         const mm = iso[2].padStart(2, '0');
@@ -73,7 +73,7 @@ export function formatDateOnly(value, fallback = '') {
     }
 
     // Da o dang DD/MM/YYYY -> chuan hoa 2 chu so
-    const dmy = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    const dmy = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
     if (dmy) {
         return `${dmy[1].padStart(2, '0')}/${dmy[2].padStart(2, '0')}/${dmy[3]}`;
     }

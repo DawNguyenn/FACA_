@@ -1,3 +1,4 @@
+const { parsePagination, buildPaginatedResponse } = require('../utils/pagination');
 /**
  * errorController.js — API thư viện báo cáo lỗi PowerPoint (Electrical / Optical / Mechanical / Other).
  * Dữ liệu đọc từ cache dbo.PresentationReports (được đồng bộ bởi services/scannerService).
@@ -87,6 +88,17 @@ const getReports = async (req, res) => {
 
         query += ` ORDER BY r.last_modified DESC, r.report_id DESC`;
 
+        // Home requests an unfiltered page. Category matching still runs on the full list.
+        const paged = categoryFilter === 'All' && !search && req.query.page != null;
+        const paging = parsePagination({ page: req.query.page, pageSize: req.query.pageSize });
+        if (paged) {
+            request.input('Offset', sql.Int, paging.offset);
+            request.input('PageSize', sql.Int, paging.pageSize);
+            query += ` OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
+                SELECT COUNT(*) AS totalItems,
+                    COUNT(CASE WHEN last_modified >= DATEADD(day,-7,GETDATE()) THEN 1 END) AS recent
+                FROM dbo.PresentationReports;`;
+        }
         const result = await request.query(query);
 
         // Bổ sung link mở bằng app PowerPoint cho các dòng cache cũ (chưa có cột powerpoint_app_url)
@@ -119,6 +131,10 @@ const getReports = async (req, res) => {
             });
         }
 
+        if (paged) {
+            const { totalItems, recent } = result.recordsets[1][0];
+            return res.json(buildPaginatedResponse(data, { ...paging, totalItems }, { recent }));
+        }
         res.status(200).json({
             success: true,
             count: data.length,
