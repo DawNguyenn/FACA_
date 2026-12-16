@@ -1,9 +1,13 @@
 require('node:dns').setDefaultResultOrder('ipv4first');
 const express = require('express');
 const cors = require('cors');
+const helmet = require('helmet');
 const compression = require('compression');
 const path = require('path');
 require('dotenv').config();
+
+const authMiddleware = require('./middlewares/authMiddleware');
+const { requireAdmin } = require('./middlewares/roleMiddleware');
 
 const {
   poolPromise,
@@ -42,7 +46,34 @@ const assistantRoutes = require('./routes/assistantRoutes');
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-app.use(cors());
+app.disable('x-powered-by');
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    contentSecurityPolicy: false,
+  })
+);
+
+const allowedOrigins = String(
+  process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:4173'
+)
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      const err = new Error('Origin không được phép bởi chính sách CORS.');
+      err.statusCode = 403;
+      return callback(err);
+    },
+    credentials: true,
+  })
+);
 app.use(
   compression({
     filter: (req, res) => {
@@ -110,25 +141,25 @@ app.get('/', (req, res) => {
   });
 });
 
-app.get('/api/test-db', async (req, res) => {
-  try {
-    const pool = await poolPromise;
-    const result = await pool
-      .request()
-      .query('SELECT GETDATE() AS CurrentTime, @@VERSION AS SQLVersion');
+if (process.env.NODE_ENV !== 'production') {
+  app.get('/api/test-db', authMiddleware, requireAdmin, async (req, res) => {
+    try {
+      const pool = await poolPromise;
+      const result = await pool.request().query('SELECT GETDATE() AS CurrentTime');
 
-    res.json({
-      success: true,
-      data: result.recordset[0],
-    });
-  } catch (error) {
-    console.error('[DB] Query error:', error.message);
-    res.status(500).json({
-      success: false,
-      message: 'Không thể kết nối hoặc truy vấn CSDL.',
-    });
-  }
-});
+      res.json({
+        success: true,
+        data: result.recordset[0],
+      });
+    } catch (error) {
+      console.error('[DB] Query error:', error.message);
+      res.status(500).json({
+        success: false,
+        message: 'Không thể kết nối hoặc truy vấn CSDL.',
+      });
+    }
+  });
+}
 
 // Global error handler: normalize JSON response and prevent SQL stack trace leaks
 app.use((err, _req, res, next) => {

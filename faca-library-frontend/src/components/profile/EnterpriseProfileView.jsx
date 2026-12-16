@@ -464,7 +464,7 @@ export default function EnterpriseProfileView({
                                             name="cover_url"
                                             value={coverValue.startsWith('preset:') ? '' : coverValue}
                                             onChange={onFormChange}
-                                            placeholder="Hoặc dán URL ảnh bìa (https://...)"
+                                            placeholder=""
                                             className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-[#C8102E] focus:ring-2 focus:ring-[#FDECEC]"
                                         />
 
@@ -520,7 +520,7 @@ export default function EnterpriseProfileView({
                                             name="avatar_url"
                                             value={formData?.avatar_url || ''}
                                             onChange={onFormChange}
-                                            placeholder="https://example.com/avatar.jpg"
+                                            placeholder=""
                                             className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-[#C8102E] focus:ring-2 focus:ring-[#FDECEC]"
                                         />
                                     </div>
@@ -698,7 +698,7 @@ export default function EnterpriseProfileView({
                                             name="full_name"
                                             value={formData?.full_name || ''}
                                             onChange={onFormChange}
-                                            placeholder="Nhập họ và tên..."
+                                            placeholder=""
                                             required
                                             className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-medium text-[#1A1D20] outline-none transition focus:border-[#C8102E] focus:ring-2 focus:ring-[#FDECEC]"
                                         />
@@ -722,7 +722,7 @@ export default function EnterpriseProfileView({
                                             name="employee_code"
                                             value={formData?.employee_code || ''}
                                             onChange={onFormChange}
-                                            placeholder="VD: VH50534, KR50534"
+                                            placeholder=""
                                             maxLength={12}
                                             className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-medium uppercase text-[#1A1D20] outline-none transition focus:border-[#C8102E] focus:ring-2 focus:ring-[#FDECEC]"
                                         />
@@ -764,7 +764,7 @@ export default function EnterpriseProfileView({
                                             name="department"
                                             value={formData?.department || ''}
                                             onChange={onFormChange}
-                                            placeholder="VD: IT, Camera PE, R&D..."
+                                            placeholder=""
                                             className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-medium text-[#1A1D20] outline-none transition focus:border-[#C8102E] focus:ring-2 focus:ring-[#FDECEC]"
                                         />
                                     ) : (
@@ -840,7 +840,7 @@ export default function EnterpriseProfileView({
                                             name="avatar_url"
                                             value={formData?.avatar_url || ''}
                                             onChange={onFormChange}
-                                            placeholder="https://example.com/avatar.jpg"
+                                            placeholder=""
                                             className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-medium text-[#1A1D20] outline-none transition focus:border-[#C8102E] focus:ring-2 focus:ring-[#FDECEC]"
                                         />
                                     ) : (

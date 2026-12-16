@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import EnterpriseProfileView, {
     EnterpriseProfileSkeleton,
@@ -39,11 +39,16 @@ const ProfilePage = () => {
     );
     const [saving, setSaving] = useState(false);
 
-    useEffect(() => {
-        if (!authUser || isEditing) return;
-        // eslint-disable-next-line react-hooks/set-state-in-effect
-        setFormData(extractEditableFields(authUser));
-    }, [authUser, isEditing]);
+    const activeFormData = isEditing
+        ? formData
+        : authUser
+            ? extractEditableFields(authUser)
+            : EMPTY_FORM;
+
+    const handleStartEdit = () => {
+        setFormData(authUser ? extractEditableFields(authUser) : EMPTY_FORM);
+        setIsEditing(true);
+    };
 
     const handleChange = (e) => {
         const { name, value } = e.target;
@@ -77,7 +82,7 @@ const ProfilePage = () => {
 
         setSaving(true);
         try {
-            // Không gửi trường `language` (ngôn ngữ được quản lý tập trung trên thanh Header)
+            
             const payload = {
                 full_name: trimmedName,
                 employee_code: trimmedEmpCode || null,
@@ -119,9 +124,9 @@ const ProfilePage = () => {
             allowInlineEdit
             isEditing={isEditing}
             saving={saving}
-            formData={formData}
+            formData={activeFormData}
             onFormChange={handleChange}
-            onStartEdit={() => setIsEditing(true)}
+            onStartEdit={handleStartEdit}
             onCancelEdit={handleCancel}
             onSaveEdit={handleSubmit}
         />

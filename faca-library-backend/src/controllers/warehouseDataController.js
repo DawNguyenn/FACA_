@@ -11,6 +11,58 @@ async function getPool() {
 /**
  * Whitelist cột cho phép ORDER BY (chống SQL Injection) ánh xạ sang biểu thức cột trên Core View.
  */
+const BASE_SORT_MAP = {
+  CreateDate: 'lot.CreatedAt',
+  CreatedAt: 'lot.CreatedAt',
+  ChangeDate: 'lot.ChangeDate',
+  LotId: 'lot.Lot_ID',
+  LotCode: 'lot.Lot_ID',
+  ItemCategory: 'lot.ItemCategory',
+  ReceiveDate: 'lot.ReceivedDate',
+  ReceivedDate: 'lot.ReceivedDate',
+  ShipmentQty: 'lot.ShipmentQty',
+  IQAScrapQty: 'lot.IQAScrap',
+  QtyBefore: 'lot.ShipmentQty',
+  Bill: 'lot.BillNo',
+  BillNo: 'lot.BillNo',
+  IV: 'lot.InvoiceNo',
+  InvoiceNo: 'lot.InvoiceNo',
+  DRI: 'lot.DRI',
+};
+
+const VIEW_SELECT_COLUMNS = `
+  v.LotRecordId, v.ItemCategory, v.SourceKey, v.ProjectId, v.Model, v.ProjectCode, v.ProjectName,
+  v.BuildId, v.Build, v.BuildCode, v.ChangeDate, v.ReceivedDate,
+  v.MaterialID, v.Material, v.MaterialName, v.PartNo, v.FabricationName,
+  v.VendorId, v.Vendor, v.VendorName, v.Description, v.Config, v.UOM,
+  v.LotId, v.NoID, v.PONo, v.Bill, v.IV, v.Location, v.IQAResult,
+  v.STTPack, v.PackQty, v.DemSoLuongPack, v.ShipmentQty, v.QtyXuatHang,
+  v.IQAScrap, v.QtyTonKho, v.StockQty, v.TongQtyTonCaDon,
+  v.OutputDate, v.DRI, v.Receiver, v.MaNhanVien, v.SpecialNote, v.GhiChu,
+  v.SourceTable, v.SourceStagingID, v.ImportBatchId, v.CreatedAt, v.UpdatedAt,
+  v.Xuat_1_Date, v.Xuat_1_DRI, v.Xuat_1_Qty, v.Xuat_1_Note,
+  v.Xuat_2_Date, v.Xuat_2_DRI, v.Xuat_2_Qty,
+  v.Xuat_3_Date, v.Xuat_3_DRI, v.Xuat_3_Qty,
+  v.Xuat_4_Date, v.Xuat_4_DRI, v.Xuat_4_Qty,
+  v.Xuat_5_Date, v.Xuat_5_DRI, v.Xuat_5_Qty,
+  v.Xuat_6_Date, v.Xuat_6_DRI, v.Xuat_6_Qty,
+  v.Xuat_7_Date, v.Xuat_7_DRI, v.Xuat_7_Qty,
+  v.Xuat_8_Date, v.Xuat_8_DRI, v.Xuat_8_Qty,
+  v.LotRecordId AS InventoryLotID,
+  v.LotId AS LotCode,
+  v.ReceivedDate AS ReceiveDate,
+  v.IQAScrap AS IQAScrapQty,
+  v.Bill AS BillNo,
+  v.IV AS InvoiceNo,
+  v.CreatedAt AS CreateDate,
+  ISNULL(LTRIM(RTRIM(v.Config)), '') AS LotConfig,
+  v.ProjectId AS ProjectID,
+  v.BuildId AS BuildID,
+  v.Description AS MaterialDescRaw,
+  CAST(v.ShipmentQty AS FLOAT) AS QtyBefore,
+  CAST(v.QtyTonKho AS FLOAT) AS QtyAfter
+`;
+
 const INVENTORY_SORT_MAP = {
   CreateDate: 'v.CreatedAt',
   CreatedAt: 'v.CreatedAt',
@@ -225,48 +277,67 @@ const getInventoryLotsPaginated = async (req, res) => {
     const baseWhereSql = baseConds.length > 0 ? ' AND ' + baseConds.join(' AND ') : '';
     const viewWhereSql = viewConds.length > 0 ? ' AND ' + viewConds.join(' AND ') : '';
 
-    // 1. Dem truc tiep tren bang goc dbo.InventoryLots (bo qua window function & pivot)
-    const countSql = lowStock ? `
-      SELECT COUNT(1) AS TotalCount FROM dbo.vw_Web_Inventory_WithOutbounds v
-      WHERE 1=1${viewWhereSql}
-    ` : `
-      SELECT COUNT(1) AS TotalCount
-      FROM dbo.InventoryLots lot
-      LEFT JOIN dbo.Projects  p   ON lot.ProjectId = p.ProjectId
-      LEFT JOIN dbo.Builds    b   ON lot.BuildId = b.BuildId
-      LEFT JOIN dbo.Materials m   ON lot.MaterialID = m.MaterialID
-      LEFT JOIN dbo.Vendors   ven ON COALESCE(lot.VendorId, m.VendorId) = ven.VendorId
-      WHERE 1=1${baseWhereSql}
-      OPTION (RECOMPILE);`;
+    // Only join dimension tables when active filters actually reference them
+    const needsProjectJoin = Boolean((!projectId && project && project.toLowerCase() !== 'all') || keyword);
+    const needsBuildJoin = Boolean((!buildId && buildCode) || keyword);
+    const needsMaterialJoin = Boolean(material || keyword);
+    const needsVendorJoin = Boolean(keyword);
+    const baseJoinsSql = [
+      needsProjectJoin ? 'LEFT JOIN dbo.Projects p ON lot.ProjectId = p.ProjectId' : '',
+      needsBuildJoin ? 'LEFT JOIN dbo.Builds b ON lot.BuildId = b.BuildId' : '',
+      needsMaterialJoin ? 'LEFT JOIN dbo.Materials m ON lot.MaterialID = m.MaterialID' : '',
+      needsVendorJoin ? 'LEFT JOIN dbo.Vendors ven ON COALESCE(lot.VendorId, m.VendorId) = ven.VendorId' : '',
+    ]
+      .filter(Boolean)
+      .join('\n      ');
 
-    // 2. Truy van du lieu trang tu Core View dbo.vw_Web_Inventory_WithOutbounds
-    const pagingClause = isAll ? '' : 'OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY';
-    const dataSql = `
-      SELECT
-        v.*,
-        v.LotRecordId AS InventoryLotID,
-        v.LotId AS LotCode,
-        v.ReceivedDate AS ReceiveDate,
-        v.IQAScrap AS IQAScrapQty,
-        v.Bill AS BillNo,
-        v.IV AS InvoiceNo,
-        v.CreatedAt AS CreateDate,
-        ISNULL(LTRIM(RTRIM(v.Config)), '') AS LotConfig,
-        v.ProjectId AS ProjectID,
-        v.BuildId AS BuildID,
-        v.Description AS MaterialDescRaw,
-        CAST(v.ShipmentQty AS FLOAT) AS QtyBefore,
-        CAST(v.QtyTonKho AS FLOAT) AS QtyAfter
-      FROM dbo.vw_Web_Inventory_WithOutbounds v
-      WHERE 1=1${viewWhereSql}
-      ORDER BY ${sortExpr} ${sortDir}, v.LotRecordId DESC
-      ${pagingClause}
-      OPTION (RECOMPILE);`;
+    const countSql = lowStock
+      ? `SELECT COUNT(1) AS TotalCount FROM dbo.vw_Web_Inventory_WithOutbounds v WHERE 1=1${viewWhereSql};`
+      : `SELECT COUNT(1) AS TotalCount FROM dbo.InventoryLots lot ${baseJoinsSql} WHERE 1=1${baseWhereSql};`;
 
-    const [countResult, dataResult] = await Promise.all([
-      reqCount.query(countSql),
-      reqData.query(dataSql),
-    ]);
+    const baseSortExpr = BASE_SORT_MAP[sortBy];
+    const canTwoStagePaginate = !lowStock && !isAll && Boolean(baseSortExpr);
+
+    let countResult;
+    let dataResult;
+
+    if (canTwoStagePaginate) {
+      // Stage 1: paginate LotRecordId directly on dbo.InventoryLots, then fetch only those IDs from the pivot view
+      const pageIdsSql = `
+        SELECT lot.LotRecordId
+        FROM dbo.InventoryLots lot
+        ${baseJoinsSql}
+        WHERE 1=1${baseWhereSql}
+        ORDER BY ${baseSortExpr} ${sortDir}, lot.LotRecordId DESC
+        OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;`;
+
+      const [cRes, idRes] = await Promise.all([reqCount.query(countSql), reqData.query(pageIdsSql)]);
+      countResult = cRes;
+      const pageIds = (idRes.recordset || [])
+        .map((r) => Number(r.LotRecordId))
+        .filter((id) => Number.isInteger(id) && id > 0);
+
+      if (pageIds.length === 0) {
+        dataResult = { recordset: [] };
+      } else {
+        const viewSql = `
+          SELECT ${VIEW_SELECT_COLUMNS}
+          FROM dbo.vw_Web_Inventory_WithOutbounds v
+          WHERE v.LotRecordId IN (${pageIds.join(',')})
+          ORDER BY ${sortExpr} ${sortDir}, v.LotRecordId DESC;`;
+        dataResult = await pool.request().query(viewSql);
+      }
+    } else {
+      const pagingClause = isAll ? '' : 'OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY';
+      const dataSql = `
+        SELECT ${VIEW_SELECT_COLUMNS}
+        FROM dbo.vw_Web_Inventory_WithOutbounds v
+        WHERE 1=1${viewWhereSql}
+        ORDER BY ${sortExpr} ${sortDir}, v.LotRecordId DESC
+        ${pagingClause};`;
+
+      [countResult, dataResult] = await Promise.all([reqCount.query(countSql), reqData.query(dataSql)]);
+    }
 
     const totalItems = (countResult.recordset[0] && countResult.recordset[0].TotalCount) || 0;
 

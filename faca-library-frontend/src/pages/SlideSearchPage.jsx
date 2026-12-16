@@ -34,6 +34,7 @@ import {
     Folder,
 } from 'lucide-react';
 import { API_URL } from '../services/apiClient';
+import { requestScopedToken } from '../services/authService';
 import {
     searchSlides,
     reindexSlides,
@@ -106,24 +107,21 @@ function folderOf(fullPath) {
     return prev >= 0 ? parent.slice(prev + 1) : parent;
 }
 
-function pdfUrlOf(selected) {
-    if (!selected || !selected.fileId) return '';
-    const qs = new URLSearchParams({ fileId: selected.fileId });
-    const token = localStorage.getItem('token') || '';
-    if (token) qs.set('token', token);
+function pdfUrlOf(selected, mediaToken) {
+    if (!selected || !selected.fileId || !mediaToken) return '';
+    const qs = new URLSearchParams({ fileId: selected.fileId, token: mediaToken });
     return `${API_URL}/slides/pdf?${qs.toString()}`;
 }
 
-function buildSlideImageUrl(item, slideNo) {
+function buildSlideImageUrl(item, slideNo, mediaToken) {
     if (!item || !item.fileId) return '';
     const idx = Math.max(1, Number(slideNo) || Number(item.slideIndex) || 1);
     if (item.cachedImageUrl && idx === Math.max(1, Number(item.slideIndex) || 1)) {
         return `${STATIC_ORIGIN}${item.cachedImageUrl}`;
     }
-    const qs = new URLSearchParams({ fileId: item.fileId, slideIndex: String(idx) });
+    if (!mediaToken) return '';
+    const qs = new URLSearchParams({ fileId: item.fileId, slideIndex: String(idx), token: mediaToken });
     if (item.reportId != null) qs.set('reportId', String(item.reportId));
-    const token = localStorage.getItem('token') || '';
-    if (token) qs.set('token', token);
     return `${API_URL}/slides/image?${qs.toString()}`;
 }
 
@@ -464,12 +462,28 @@ const SlideSearchPage = () => {
         return () => clearTimeout(id);
     }, [pdfQuery]);
 
-    const pdfUrl = useMemo(() => pdfUrlOf(selected), [selected]);
+    const [mediaToken, setMediaToken] = useState('');
+    useEffect(() => {
+        let active = true;
+        const refreshMediaToken = () => {
+            requestScopedToken('media')
+                .then((tk) => { if (active && tk) setMediaToken(tk); })
+                .catch(() => {});
+        };
+        refreshMediaToken();
+        const intervalId = setInterval(refreshMediaToken, 4 * 60 * 1000);
+        return () => {
+            active = false;
+            clearInterval(intervalId);
+        };
+    }, []);
+
+    const pdfUrl = useMemo(() => pdfUrlOf(selected, mediaToken), [selected, mediaToken]);
     const totalSlides = selected?.totalSlides ? Number(selected.totalSlides) : null;
     const selectedSlideNo = Math.max(1, Number(activeSlideNo) || Number(selected?.slideIndex) || 1);
     const imageUrl = useMemo(
-        () => buildSlideImageUrl(selected, selectedSlideNo),
-        [selected, selectedSlideNo],
+        () => buildSlideImageUrl(selected, selectedSlideNo, mediaToken),
+        [selected, selectedSlideNo, mediaToken],
     );
 
     // Prefetch ngầm trang N-1 và N+1 ngay sau khi trang N hiển thị xong
@@ -479,12 +493,12 @@ const SlideSearchPage = () => {
         if (selectedSlideNo > 1) candidates.push(selectedSlideNo - 1);
         if (!totalSlides || selectedSlideNo < totalSlides) candidates.push(selectedSlideNo + 1);
         candidates.forEach((n) => {
-            const url = buildSlideImageUrl(selected, n);
+            const url = buildSlideImageUrl(selected, n, mediaToken);
             if (!url) return;
             const img = new window.Image();
             img.src = url;
         });
-    }, [viewMode, selected, imageUrl, loadedUrl, selectedSlideNo, totalSlides]);
+    }, [viewMode, selected, imageUrl, loadedUrl, selectedSlideNo, totalSlides, mediaToken]);
 
     const [pdfMatchState, setPdfMatchState] = useState({ url: '', data: EMPTY_PDF_MATCHES });
     const pdfMatches = pdfMatchState.url === pdfUrl ? pdfMatchState.data : EMPTY_PDF_MATCHES;

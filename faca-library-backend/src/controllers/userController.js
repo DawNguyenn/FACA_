@@ -1,5 +1,6 @@
 const { poolPromise, sql } = require('../config/db');
 const { ensureUserProfileColumns } = require('../utils/ensureUserProfileColumns');
+const { isAdmin } = require('../utils/roles');
 
 const VALID_STATUSES = ['active', 'inactive', 'blocked'];
 const VALID_LANGUAGES = ['vi', 'en', 'ko'];
@@ -36,6 +37,22 @@ const formatUser = (u) => ({
     avatar_url: u.avatar_url || '',
     cover_url: u.cover_url || '',
     language: u.language || 'vi',
+    created_at: u.created_at || null,
+    last_login_at: u.last_login_at || null,
+});
+
+const formatPublicUser = (u) => ({
+    user_id: u.user_id,
+    full_name: u.full_name || '',
+    email: u.email || '',
+    employee_code: u.employee_code || '',
+    role_id: u.role_id || null,
+    role_name: u.role_name || '',
+    department: u.department || '',
+    is_active: u.is_active !== undefined ? u.is_active : true,
+    status: u.status || 'active',
+    avatar_url: u.avatar_url || '',
+    cover_url: u.cover_url || '',
     created_at: u.created_at || null,
     last_login_at: u.last_login_at || null,
 });
@@ -141,7 +158,8 @@ async function queryUsersList({ search, role, status }, includeDepartmentSearch 
 const getUsers = async (req, res) => {
     try {
         const users = await queryUsersList(req.query, true);
-        res.status(200).json({ success: true, count: users.length, data: users });
+        const data = isAdmin(req.user) ? users : users.map(formatPublicUser);
+        res.status(200).json({ success: true, count: data.length, data });
     } catch (error) {
         console.error('getUsers error:', error);
         res.status(500).json({ success: false, message: 'Lỗi hệ thống khi tải danh sách người dùng.' });
@@ -191,7 +209,8 @@ const getUserById = async (req, res) => {
         if (!user) {
             return res.status(404).json({ success: false, message: 'Không tìm thấy người dùng.' });
         }
-        res.status(200).json({ success: true, data: user });
+        const data = isAdmin(req.user) || getAuthUserId(req) === id ? user : formatPublicUser(user);
+        res.status(200).json({ success: true, data });
     } catch (error) {
         console.error('getUserById error:', error);
         res.status(500).json({ success: false, message: 'Lỗi hệ thống.' });

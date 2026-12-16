@@ -26,7 +26,6 @@ const RoleRequestPage = () => {
     const [reason, setReason] = useState('');
     const [loading, setLoading] = useState(true);
     const [sending, setSending] = useState(false);
-    // Xóa yêu cầu: id đang chờ xác nhận (bấm 2 bước tránh bấm nhầm) + id đang xóa
     const [confirmDeleteId, setConfirmDeleteId] = useState(null);
     const [removingId, setRemovingId] = useState(null);
 
@@ -47,7 +46,7 @@ const RoleRequestPage = () => {
             }
         };
         load();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
+
     }, []);
 
     const handleSubmit = async (e) => {
@@ -73,17 +72,12 @@ const RoleRequestPage = () => {
     };
 
     // XÓA yêu cầu trong "Yêu cầu của tôi" — người dùng thường chỉ XÓA MỀM:
-    // backend (DELETE /api/role-requests/:id) chỉ set hidden_by_user = 1 nên yêu cầu
-    // mất ở góc nhìn của người dùng, còn quản trị viên vẫn thấy đầy đủ ở trang Admin
-    // cho tới khi chính Admin xóa vĩnh viễn.
     const handleDelete = async (id) => {
         setRemovingId(id);
         try {
             const res = await deleteRoleRequest(id);
             setMyRequests((list) => list.filter((r) => r.request_id !== id));
             toast.success(res.data?.message || t('pages.deleteRequestOk'));
-            // Đồng bộ lại Header (badge chờ duyệt) — không đổi với user thường,
-            // nhưng đúng khi người thao tác là Admin (khi đó yêu cầu bị xóa thật).
             window.dispatchEvent(new Event('user:updated'));
         } catch (err) {
             toast.error(err.response?.data?.message || err.message);
@@ -111,8 +105,6 @@ const RoleRequestPage = () => {
     }
 
     const currentRoleId = currentUser?.role_id ?? null;
-    // Tên vai trò hiện tại: ưu tiên role_name do /auth/me trả (nguồn: dbo.roles),
-    // sau đó tra trong danh sách roles của API, cuối cùng mới dùng map dự phòng.
     const currentRoleName =
         currentUser?.role_name ||
         roles.find((r) => String(r.id) === String(currentRoleId))?.name ||

@@ -10,8 +10,8 @@ const {
   streamNotifications,
 } = require('../controllers/notificationController');
 
-// SSE stream hỗ trợ xác thực qua query ?token=... hoặc Header Authorization
-router.get('/stream', authMiddleware.queryOrHeaderAuth, streamNotifications);
+// SSE stream chỉ chấp nhận Authorization header hoặc short-lived scoped SSE token qua ?token=
+router.get('/stream', authMiddleware.scopedQueryOrHeaderAuth('sse'), streamNotifications);
 
 router.use(authMiddleware);
 

@@ -10,11 +10,18 @@ const uploadFile = (req, res) => {
 
         const trimmedUrl = url.trim();
 
-        // Basic URL validation
+        let parsed;
         try {
-            new URL(trimmedUrl);
+            parsed = new URL(trimmedUrl);
         } catch {
             return res.status(400).json({ success: false, message: 'URL ảnh không hợp lệ.' });
+        }
+
+        if (!['http:', 'https:'].includes(parsed.protocol)) {
+            return res.status(400).json({
+                success: false,
+                message: 'URL ảnh chỉ hỗ trợ giao thức http:// hoặc https://.',
+            });
         }
 
         // Giới hạn độ dài URL

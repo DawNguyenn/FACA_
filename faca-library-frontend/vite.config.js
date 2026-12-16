@@ -6,6 +6,11 @@ import tailwindcss from '@tailwindcss/vite';
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: {
+    modulePreload: {
+      resolveDependencies(_filename, deps) {
+        return deps.filter((dep) => !dep.includes('vendor-antd') && !dep.includes('vendor-pdf'));
+      },
+    },
     rollupOptions: {
       output: {
         manualChunks(id) {

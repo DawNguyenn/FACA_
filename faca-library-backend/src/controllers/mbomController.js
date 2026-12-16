@@ -11,7 +11,7 @@ const path = require('path');
 const os = require('os');
 const fs = require('fs');
 const multer = require('multer');
-const XLSX = require('xlsx');
+const ExcelJS = require('exceljs');
 const { poolPromise } = require('../config/db');
 
 const getPool = (req) => req.app.get('dbPool') || global.dbPool;
@@ -33,12 +33,11 @@ const excelStorage = multer.diskStorage({
 });
 
 const xlsxFileFilter = (req, file, cb) => {
-  const allowed = ['.xlsx', '.xls'];
   const ext = path.extname(file.originalname).toLowerCase();
-  if (allowed.includes(ext)) {
+  if (ext === '.xlsx') {
     cb(null, true);
   } else {
-    cb(new Error('Chỉ hỗ trợ tệp Excel (.xlsx, .xls).'));
+    cb(new Error('Chỉ hỗ trợ tệp Excel định dạng .xlsx.'));
   }
 };
 
@@ -49,6 +48,51 @@ exports.upload = multer({
 });
 
 // Helpers
+const extractExcelCellValue = (val) => {
+  if (val === null || val === undefined) return null;
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? null : val.toISOString().slice(0, 10);
+  }
+  if (typeof val === 'object') {
+    if (Array.isArray(val.richText)) {
+      return val.richText.map((part) => part?.text || '').join('');
+    }
+    if ('result' in val) {
+      return extractExcelCellValue(val.result);
+    }
+    if ('error' in val) {
+      return null;
+    }
+    if ('text' in val) {
+      return extractExcelCellValue(val.text);
+    }
+    if ('hyperlink' in val) {
+      return String(val.hyperlink || '');
+    }
+    return null;
+  }
+  return val;
+};
+
+const worksheetToMatrix = (ws) => {
+  const matrix = [];
+  ws.eachRow({ includeEmpty: false }, (row) => {
+    const arr = [];
+    let hasValue = false;
+    row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+      const unwrapped = extractExcelCellValue(cell.value);
+      if (unwrapped !== null && unwrapped !== undefined && String(unwrapped).trim() !== '') {
+        hasValue = true;
+      }
+      arr[colNumber - 1] = unwrapped;
+    });
+    if (hasValue) {
+      matrix.push(arr);
+    }
+  });
+  return matrix;
+};
+
 const cleanStr = (val) => {
   if (val == null) return null;
   const s = String(val).trim();
@@ -204,67 +248,85 @@ exports.listItems = async (req, res) => {
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const orderBy = 'ORDER BY i.MaterialType, i.MaterialDescription';
 
-  // Subquery gợi ý Lot ID từ tồn kho hiện có
-  const lotSubquery = `
-    (SELECT TOP 1 il.Lot_ID
-     FROM dbo.InventoryLots il
-     LEFT JOIN dbo.Materials m ON m.MaterialID = il.MaterialID
-     WHERE il.StockQty > 0
-       AND (il.Config = i.ConfigName OR m.MaterialName LIKE i.MaterialDescription OR i.MaterialDescription LIKE m.MaterialName)
-     ORDER BY il.StockQty DESC, il.LotRecordId DESC) AS SuggestedLotId
-  `;
-
-  const query = `
+  const itemsQuery = `
     SELECT TOP 100
       i.MbomItemId, i.MbomId, i.MaterialType, i.MaterialDescription,
-      i.LgPartNo, i.ConfigName, ${lotSubquery}
+      i.LgPartNo, i.ConfigName
     FROM dbo.MbomItems i
     ${whereClause}
     ${orderBy}
   `;
 
   try {
-    const result = await request.query(query);
-    const data = (result.recordset || []).map((row) => ({
+    const itemsResult = await request.query(itemsQuery);
+    const items = itemsResult.recordset || [];
+
+    // Batch fetch top-1 positive-stock lot per (Config, MaterialName) once instead of N correlated subqueries
+    let lotCandidates = [];
+    if (items.length > 0) {
+      try {
+        const lotRes = await pool.request().query(`
+          WITH RankedLots AS (
+            SELECT
+              il.Lot_ID,
+              il.Config,
+              m.MaterialName,
+              il.StockQty,
+              il.LotRecordId,
+              ROW_NUMBER() OVER (
+                PARTITION BY il.Config, m.MaterialName
+                ORDER BY il.StockQty DESC, il.LotRecordId DESC
+              ) AS rn
+            FROM dbo.InventoryLots il
+            LEFT JOIN dbo.Materials m ON m.MaterialID = il.MaterialID
+            WHERE il.StockQty > 0
+          )
+          SELECT Lot_ID, Config, MaterialName
+          FROM RankedLots
+          WHERE rn = 1
+          ORDER BY StockQty DESC, LotRecordId DESC
+        `);
+        lotCandidates = (lotRes.recordset || []).map((l) => ({
+          lotId: l.Lot_ID || '',
+          configLower: l.Config ? String(l.Config).toLowerCase() : '',
+          matLower: l.MaterialName ? String(l.MaterialName).toLowerCase() : '',
+        }));
+      } catch {
+        lotCandidates = [];
+      }
+    }
+
+    const sqlLikeMatch = (value, pattern) => {
+      if (!value || !pattern) return false;
+      if (!pattern.includes('%') && !pattern.includes('_')) return value === pattern;
+      const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*').replace(/_/g, '.');
+      return new RegExp(`^${escaped}$`, 'i').test(value);
+    };
+
+    const findSuggestedLot = (configName, materialDesc) => {
+      const cfg = configName ? String(configName).toLowerCase() : '';
+      const desc = materialDesc ? String(materialDesc).toLowerCase() : '';
+      for (const c of lotCandidates) {
+        if (cfg && c.configLower && c.configLower === cfg) return c.lotId;
+        if (desc && c.matLower && (sqlLikeMatch(c.matLower, desc) || sqlLikeMatch(desc, c.matLower))) {
+          return c.lotId;
+        }
+      }
+      return '';
+    };
+
+    const data = items.map((row) => ({
       MbomItemId: row.MbomItemId,
       MbomId: row.MbomId,
       MaterialType: row.MaterialType || '',
       MaterialDescription: row.MaterialDescription || '',
       LgPartNo: row.LgPartNo || '',
       ConfigName: row.ConfigName || '',
-      SuggestedLotId: row.SuggestedLotId || '',
+      SuggestedLotId: findSuggestedLot(row.ConfigName, row.MaterialDescription),
     }));
     return res.json({ success: true, data });
   } catch (err) {
-    // Fallback: nếu bảng tồn kho chưa sẵn sàng, trả về dữ liệu MBOM gộp gợi ý LotId trống
-    const fallbackQuery = `
-      SELECT TOP 100
-        i.MbomItemId, i.MbomId, i.MaterialType, i.MaterialDescription,
-        i.LgPartNo, i.ConfigName,
-        CAST(NULL AS NVARCHAR(100)) AS SuggestedLotId
-      FROM dbo.MbomItems i
-      ${whereClause}
-      ${orderBy}
-    `;
-    try {
-      const result = await request.query(fallbackQuery);
-      const data = (result.recordset || []).map((row) => ({
-        MbomItemId: row.MbomItemId,
-        MbomId: row.MbomId,
-        MaterialType: row.MaterialType || '',
-        MaterialDescription: row.MaterialDescription || '',
-        LgPartNo: row.LgPartNo || '',
-        ConfigName: row.ConfigName || '',
-        SuggestedLotId: '',
-      }));
-      return res.json({
-        success: true,
-        data,
-        warning: 'Không truy vấn được gợi ý tồn kho (bảng InventoryLots/Materials chưa sẵn sàng).',
-      });
-    } catch (err2) {
-      return res.status(500).json({ success: false, message: err2.message });
-    }
+    return res.status(500).json({ success: false, message: err.message });
   }
 };
 
@@ -427,14 +489,16 @@ exports.importMbom = async (req, res) => {
   let insertedProcesses = 0;
 
   try {
-    const workbook = XLSX.readFile(req.file.path);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.readFile(req.file.path);
+
+    const parsedSheets = workbook.worksheets.map((ws) => ({
+      name: ws.name,
+      rows: worksheetToMatrix(ws),
+    }));
 
     // Xác thực: ít nhất 1 sheet có dữ liệu
-    let anySheetHasData = false;
-    for (const sn of workbook.SheetNames) {
-      const wsRows = XLSX.utils.sheet_to_json(workbook.Sheets[sn], { header: 1, blankrows: false });
-      if (wsRows && wsRows.length >= 3) { anySheetHasData = true; break; }
-    }
+    const anySheetHasData = parsedSheets.some((s) => s.rows.length >= 3);
     if (!anySheetHasData) {
       await tx.rollback();
       return res.status(400).json({
@@ -444,9 +508,7 @@ exports.importMbom = async (req, res) => {
     }
 
     // Đọc TẤT CẢ sheet: mỗi sheet = 1 Model (vd: ATW, PDX, PSM, SC_A, SBN, CHS, CLO, RENO, BOS)
-    for (const sheetName of workbook.SheetNames) {
-      const ws = workbook.Sheets[sheetName];
-      const rows = XLSX.utils.sheet_to_json(ws, { header: 1, blankrows: false });
+    for (const { name: sheetName, rows } of parsedSheets) {
       if (!rows || rows.length < 3) continue;
 
       const headerRow = rows[1] || [];

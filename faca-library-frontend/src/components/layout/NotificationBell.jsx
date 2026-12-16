@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
-import { API_URL, getToken } from '../../services/apiClient';
+import { API_URL } from '../../services/apiClient';
+import { requestScopedToken } from '../../services/authService';
 import {
     fetchNotifications,
     markNotificationRead,
@@ -196,23 +197,66 @@ export default function NotificationBell() {
         const initialLoad = window.setTimeout(() => loadNotifications({ silent: false }), 0);
 
         let eventSource = null;
-        const token = getToken();
-        if (token && typeof window !== 'undefined' && typeof window.EventSource === 'function') {
-            try {
-                const streamUrl = `${API_URL}/notifications/stream?token=${encodeURIComponent(token)}`;
-                eventSource = new window.EventSource(streamUrl);
-                eventSource.addEventListener('connected', () => {
-                    sseConnectedRef.current = true;
-                });
-                eventSource.addEventListener('notification', () => {
-                    loadNotifications({ silent: true });
-                });
-                eventSource.onerror = () => {
-                    sseConnectedRef.current = false;
-                };
-            } catch {
-                sseConnectedRef.current = false;
+        let reconnectTimer = null;
+        let retryCount = 0;
+        let cancelled = false;
+        const MAX_SSE_RETRIES = 6;
+        const canUseSse = typeof window !== 'undefined' && typeof window.EventSource === 'function';
+
+        const closeEventSource = () => {
+            if (eventSource) {
+                eventSource.close();
+                eventSource = null;
             }
+            sseConnectedRef.current = false;
+        };
+
+        const scheduleReconnect = () => {
+            if (cancelled || !canUseSse || retryCount >= MAX_SSE_RETRIES) return;
+            if (reconnectTimer) clearTimeout(reconnectTimer);
+            const delayMs = Math.min(30_000, 2000 * (2 ** retryCount));
+            retryCount += 1;
+            reconnectTimer = window.setTimeout(() => {
+                reconnectTimer = null;
+                connectSse(true);
+            }, delayMs);
+        };
+
+        const connectSse = (forceRefresh = false) => {
+            if (cancelled || !canUseSse) return;
+            closeEventSource();
+            requestScopedToken('sse', null, { forceRefresh })
+                .then((sseToken) => {
+                    if (cancelled || !sseToken) return;
+                    const streamUrl = `${API_URL}/notifications/stream?token=${encodeURIComponent(sseToken)}`;
+                    const es = new window.EventSource(streamUrl);
+                    eventSource = es;
+                    es.addEventListener('connected', () => {
+                        if (cancelled || eventSource !== es) return;
+                        sseConnectedRef.current = true;
+                        retryCount = 0;
+                    });
+                    es.addEventListener('notification', () => {
+                        if (!cancelled) loadNotifications({ silent: true });
+                    });
+                    es.onerror = () => {
+                        // Đóng EventSource cũ ngay để tránh trình duyệt tự reconnect lặp 401 với token đã hết hạn
+                        if (eventSource === es) {
+                            closeEventSource();
+                            scheduleReconnect();
+                        } else {
+                            es.close();
+                        }
+                    };
+                })
+                .catch(() => {
+                    sseConnectedRef.current = false;
+                    scheduleReconnect();
+                });
+        };
+
+        if (canUseSse) {
+            connectSse(false);
         }
 
         // Chỉ fallback polling 30s khi SSE chưa kết nối hoặc bị gián đoạn
@@ -225,6 +269,10 @@ export default function NotificationBell() {
         const onFocusOrVisible = () => {
             if (document.visibilityState === 'visible') {
                 loadNotifications({ silent: true });
+                if (canUseSse && !sseConnectedRef.current && !reconnectTimer) {
+                    retryCount = 0;
+                    connectSse(true);
+                }
             }
         };
 
@@ -236,12 +284,11 @@ export default function NotificationBell() {
         document.addEventListener('visibilitychange', onFocusOrVisible);
         window.addEventListener(NOTIFICATIONS_REFRESH_EVENT, onManualRefresh);
         return () => {
+            cancelled = true;
             window.clearTimeout(initialLoad);
+            if (reconnectTimer) clearTimeout(reconnectTimer);
             clearInterval(timer);
-            if (eventSource) {
-                eventSource.close();
-                sseConnectedRef.current = false;
-            }
+            closeEventSource();
             window.removeEventListener('focus', onFocusOrVisible);
             document.removeEventListener('visibilitychange', onFocusOrVisible);
             window.removeEventListener(NOTIFICATIONS_REFRESH_EVENT, onManualRefresh);

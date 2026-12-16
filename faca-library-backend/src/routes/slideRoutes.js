@@ -2,7 +2,8 @@ const express = require('express');
 const router = express.Router();
 const authMiddleware = require('../middlewares/authMiddleware');
 const { requireAdmin } = require('../middlewares/roleMiddleware');
-const { queryOrHeaderAuth } = authMiddleware;
+const { scopedQueryOrHeaderAuth } = authMiddleware;
+const mediaAuth = scopedQueryOrHeaderAuth('media', { checkFileId: true });
 const { searchSlides, getDefectSummary, getSlideImage, streamSlideFile, streamSlidePdf } = require('../controllers/slideController');
 const { runSlideScanOnce } = require('../services/cronScanner');
 
@@ -29,13 +30,13 @@ router.get('/search', authMiddleware, searchSlides);
 router.get('/defect-summary', authMiddleware, getDefectSummary);
 
 // GET /api/slides/image?fileId=...&reportId=...&slideIndex=N&token=...
-router.get('/image', queryOrHeaderAuth, getSlideImage);
+router.get('/image', mediaAuth, getSlideImage);
 
 // GET /api/slides/file?fileId=...&token=... -> stream .pptx INLINE
-router.get('/file', queryOrHeaderAuth, streamSlideFile);
+router.get('/file', mediaAuth, streamSlideFile);
 
 // GET /api/slides/pdf?fileId=...&token=... -> convert .pptx sang .pdf thu cong khi user yeu cau
-router.get('/pdf', queryOrHeaderAuth, streamSlidePdf);
+router.get('/pdf', mediaAuth, streamSlidePdf);
 
 // GET /api/slides/reindex/status -> trạng thái tiến trình quét chỉ mục nền
 router.get('/reindex/status', authMiddleware, (_req, res) => {

@@ -4,7 +4,11 @@ const { sql, poolPromise } = require('../config/db');
 const { ensureUserProfileColumns } = require('../utils/ensureUserProfileColumns');
 const { ROLES } = require('../utils/roles');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_key_faca_library';
+require('dotenv').config();
+const JWT_SECRET = String(process.env.JWT_SECRET || '').trim();
+if (!JWT_SECRET) {
+    throw new Error('[SECURITY] Thiếu biến môi trường bắt buộc JWT_SECRET. Vui lòng cấu hình trong .env trước khi khởi động máy chủ.');
+}
 
 const setNoStoreHeaders = (res) => {
     res.set({
