@@ -3,8 +3,8 @@ import { AlertTriangle, Trash2 } from 'lucide-react';
 import ModalShell from '../admin/ModalShell';
 import { useToast } from '../../hooks/useToast';
 import { deleteAuditLog } from '../../services/auditLogService';
-import { ChangeDetail } from '../../components/Audit/AuditLogTable';
-import { formatAuditDate, getActionMeta } from '../Audit/auditConfig';
+import { ChangeDetail } from '../audit/AuditLogTable';
+import { formatAuditDate, getActionMeta } from '../audit/auditConfig';
 
 /**
  * DeleteLogModal — modal xác nhận XÓA 1 bản ghi nhật ký (chỉ Admin).

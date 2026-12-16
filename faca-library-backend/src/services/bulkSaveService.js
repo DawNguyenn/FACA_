@@ -11,7 +11,6 @@ const { sql } = require('../config/db');
 const { toSqlDateOrNull } = require('../utils/dataFormatters');
 const { resolveCoreViewConfig, mapColumnToView } = require('./eltSyncService');
 
-// ============================================================================
 //  Nhật ký bulk chi tiết (row-level diff) — dùng cho audit log.
 //  Snapshot được chụp TRƯỚC khi DELETE/UPDATE/TRUNCATE để giữ giá trị cũ.
 //  Trần kích thước: tối đa 50 dòng/loại, 200 ký tự/giá trị,
@@ -21,7 +20,6 @@ const { resolveCoreViewConfig, mapColumnToView } = require('./eltSyncService');
 //  "… (+N trường khác)" khiến Record Detail Modal chỉ thấy 12-13 cột).
 //  Snapshot phải giữ TRỌN VEN mọi cột (25+ cột) để modal chi tiết render
 //  đầy đủ qua Object.entries(record) + vùng cuộn max-h-[70vh].
-// ============================================================================
 const AUDIT_MAX_ROWS_PER_TYPE = 50;
 const AUDIT_MAX_FIELDS_PER_ROW = 200;
 const AUDIT_MAX_VALUE_LEN = 200;

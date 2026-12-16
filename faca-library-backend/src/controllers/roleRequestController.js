@@ -1,6 +1,6 @@
 const { sql, poolPromise } = require('../config/db');
 const { ROLES, isAdmin: isAdminRole } = require('../utils/roles');
-const { getRoles: getCachedRoles } = require('../services/masterData.service');
+const { getRoles: getCachedRoles } = require('../services/masterDataService');
 const {
     NOTIFICATION_TYPES,
     REFERENCE_TYPES,

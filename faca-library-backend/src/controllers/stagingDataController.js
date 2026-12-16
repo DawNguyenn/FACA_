@@ -571,9 +571,7 @@ const distinctColumnValuesHandler = async (req, res) => {
     }
 };
 
-// ================================================================
 //  Helpers cho Inline Editing / Dynamic Columns
-// ================================================================
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/; // chống SQL Injection qua tên cột
 
 /** Parse cột restored_indexes (JSON "[0,2]") của log bulk → mảng index dòng đã khôi phục. */
@@ -1239,9 +1237,7 @@ const bulkSaveHandler = async (req, res) => {
     }
 };
 
-// ================================================================
 //  Sheet Header / Metadata (thông tin file gốc hiển thị TRÊN ĐẦU bảng)
-// ================================================================
 
 /**
  * GET /api/warehouse/sources/:source/meta
@@ -1319,9 +1315,7 @@ const updateSheetMetaHandler = async (req, res) => {
     }
 };
 
-// ================================================================
 //  Nhật ký & Lịch sử chỉnh sửa (Audit Log)
-// ================================================================
 
 /** Đọc bộ lọc từ query string. */
 const auditQueryFrom = (query = {}) => ({

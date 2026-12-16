@@ -1,4 +1,3 @@
-.ops-nav,
 .ops-page {
     --ink: #0f172a;
     --brand: #C8102E;
@@ -16,54 +15,7 @@
     font-variant-numeric: tabular-nums;
 }
 
-/* Legacy OperationsNav styling (FACTS palette) */
-.ops-nav {
-    background: #ffffff;
-    border-bottom: 1px solid var(--border);
-}
-
-.ops-nav > div {
-    max-width: 1320px;
-    margin: 0 auto;
-    padding-inline: 1.5rem;
-    display: flex;
-    gap: 24px;
-    overflow-x: auto;
-    scrollbar-width: thin;
-}
-
-.ops-nav a {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    padding: 12px 10px 10px;
-    white-space: nowrap;
-    text-decoration: none;
-    border-bottom: 3px solid transparent;
-    color: var(--muted);
-    font-weight: 600;
-    border-radius: 8px 8px 0 0;
-    transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
-}
-
-.ops-nav a:hover {
-    border-color: var(--brand-hover);
-    color: var(--brand-hover);
-    background: var(--brand-bg);
-}
-
-.ops-nav a.active {
-    border-color: var(--brand);
-    color: var(--brand);
-    background: var(--brand-bg);
-}
-
-.ops-nav a:focus-visible {
-    outline: none;
-    box-shadow: 0 0 0 3px rgba(200, 16, 46, 0.16);
-}
-
-/* ====== Page Container (1320px Enterprise Standard) ====== */
+/* Page Container (1320px Enterprise Standard) */
 .ops-page {
     max-width: 1320px;
     margin: 0 auto;

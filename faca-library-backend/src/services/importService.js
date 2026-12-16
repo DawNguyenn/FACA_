@@ -227,9 +227,7 @@ async function flushBatch(pool, importId, fileName, rows) {
     return rows.length;
 }
 
-// ---------------------------------------------------------------
 // Main streaming pipeline
-// ---------------------------------------------------------------
 
 /**
  * Stream-process an uploaded Excel file, bulk-load into staging,
@@ -244,12 +242,10 @@ async function processExcelStream(filePath, importId, userId) {
     const fileName = path.basename(filePath);
     const pool = await poolPromise;
 
-    // ---------------------------------------------------------------
     // 1a. Reorder zip entries so xl/workbook.xml comes BEFORE worksheets.
     //     The ExcelJS writer emits workbook.xml at the END of the zip,
     //     which breaks the stream reader (this.model is undefined when
     //     _parseWorksheet runs on a deferred worksheet).
-    // ---------------------------------------------------------------
     let reorderedPath = null;
     let fileToStream = filePath;
     try {
@@ -265,13 +261,11 @@ async function processExcelStream(filePath, importId, userId) {
     let streamError = null;
 
     try {
-        // ----------------------------------------------------------------
         // 1. Stream the workbook using exceljs WorkbookReader.read()
         //    Events are emitted synchronously, but file I/O (unzip SAX
         //    parsing) yields between rows, allowing flush promises to
         //    drain.  After the stream ends we await all pending flushes
         //    before calling the SP — keeping memory bounded at ~BATCH_SIZE.
-        // ----------------------------------------------------------------
         const workbookReader = new Excel.stream.xlsx.WorkbookReader(fileToStream);
 
     let hasWorksheets = false;
@@ -536,10 +530,8 @@ async function processExcelStream(filePath, importId, userId) {
         batch = [];
     }
 
-    // ----------------------------------------------------------------
     // 2. Call the stored procedure: validate → FK map → INSERT
     //    → update history → clean up staging (khi có dòng staging).
-    // ----------------------------------------------------------------
     let spResult = null;
     if (totalRows > 0) {
         const spRequest = pool.request();
@@ -557,10 +549,8 @@ async function processExcelStream(filePath, importId, userId) {
             `);
     }
 
-    // ----------------------------------------------------------------
     // 2b. Lưu TIÊU ĐỀ dòng 1 (ô A1, vd "Bảng chi tiết tồn kho ATW") của sheet
     //     đầu tiên vào dbo.FileImportHistory.SheetTitle.
-    // ----------------------------------------------------------------
     const sheetTitles = Object.values(capturedTitles).filter(Boolean);
     const primarySheetTitle = sheetTitles[0] || null;
     if (primarySheetTitle) {
@@ -580,10 +570,8 @@ async function processExcelStream(filePath, importId, userId) {
         }
     }
 
-    // ----------------------------------------------------------------
     // 2c. Tu dong kich hoat ETL tong (EXEC dbo.sp_ETL_RunAll) trong try/catch
     //     de dong bo du lieu tu Staging -> Core + UPDATE STATISTICS ngay lap tuc.
-    // ----------------------------------------------------------------
     let etlSummary = null;
     try {
         const etlResult = await runFullEtl(pool);
@@ -592,9 +580,7 @@ async function processExcelStream(filePath, importId, userId) {
         console.error('[importService] Tự động chạy sp_ETL_RunAll sau import thất bại:', etlErr.message);
     }
 
-    // ----------------------------------------------------------------
     // 3. Clean up the uploaded temp file and the reordered copy (if any)
-    // ----------------------------------------------------------------
     fs.unlink(filePath, (err) => {
         if (err) {
             console.error(`[importService] Failed to delete temp file ${filePath}:`, err.message);

@@ -41,9 +41,7 @@ export default function useAdminUserTable(users) {
     // --- Pagination state ---
     const [currentPage, setCurrentPage] = useState(1);
 
-    // ------------------------------------------------------------------
     //  Derived data (memoised)
-    // ------------------------------------------------------------------
     const stats = useMemo(() => {
         const now = new Date();
         const currentKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -103,9 +101,7 @@ export default function useAdminUserTable(users) {
         [filtered, activePage],
     );
 
-    // ------------------------------------------------------------------
     //  Handlers điều khiển bảng
-    // ------------------------------------------------------------------
     const handleSort = (key) => {
         if (sortKey === key) {
             setSortDir(sortDir === 'asc' ? 'desc' : 'asc');

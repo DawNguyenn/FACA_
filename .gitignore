@@ -5,3 +5,7 @@
 /faca-library-backend/tmp/pdf-cache/
 
 Microsoft/
+
+# Database backup
+*.bak
+CSDL/FACA.bak

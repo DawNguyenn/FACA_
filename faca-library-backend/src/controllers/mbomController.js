@@ -16,9 +16,7 @@ const { poolPromise } = require('../config/db');
 
 const getPool = (req) => req.app.get('dbPool') || global.dbPool;
 
-// ---------------------------------------------------------------------------
 // Multer: lưu file Excel tạm vào thư mục hệ thống (không để lại upload static)
-// ---------------------------------------------------------------------------
 const excelStorage = multer.diskStorage({
   destination: (req, file, cb) => {
     const tmpDir = path.join(os.tmpdir(), 'faca-mbom-imports');
@@ -50,9 +48,7 @@ exports.upload = multer({
   fileFilter: xlsxFileFilter,
 });
 
-// ---------------------------------------------------------------------------
 // Helpers
-// ---------------------------------------------------------------------------
 const cleanStr = (val) => {
   if (val == null) return null;
   const s = String(val).trim();
@@ -112,9 +108,7 @@ const detectModel = (configName, configCode, bomRefCode, sourceFile, sheetName) 
   return null;
 };
 
-// ---------------------------------------------------------------------------
 // GET /api/mbom/models : danh sách Model phân biệt có trong MbomConfigs
-// ---------------------------------------------------------------------------
 exports.listModels = async (req, res) => {
   const pool = getPool(req);
   if (!pool) {
@@ -136,9 +130,7 @@ exports.listModels = async (req, res) => {
   }
 };
 
-// ---------------------------------------------------------------------------
 // GET /api/mbom/configs  (?model= để lọc theo Model)
-// ---------------------------------------------------------------------------
 exports.listConfigs = async (req, res) => {
   const pool = getPool(req);
   if (!pool) {
@@ -170,11 +162,9 @@ exports.listConfigs = async (req, res) => {
   }
 };
 
-// ---------------------------------------------------------------------------
 // GET /api/mbom/items?mbomId=&config=&materialType=&q=
 // Trả về danh sách vật tư đã đối chiếu Config + Combination IBOM LGIT Part No.
 // Kèm gợi ý SuggestedLotId từ bảng tồn kho nếu khớp MaterialDescription hoặc Config.
-// ---------------------------------------------------------------------------
 exports.listItems = async (req, res) => {
   const pool = getPool(req);
   if (!pool) {
@@ -278,7 +268,6 @@ exports.listItems = async (req, res) => {
   }
 };
 
-// ---------------------------------------------------------------------------
 // GET /api/mbom/resolve-part-no?mbomId=&config=&materialDescription=&materialType=
 // Tra cứu nhanh LgPartNo theo logic đối chiếu Config + Combination IBOM LGIT Part No.
 // Thứ tự ưu tiên:
@@ -287,7 +276,6 @@ exports.listItems = async (req, res) => {
 //   3. Config + MaterialDescription
 //   4. MaterialDescription (toàn bộ MbomItems)
 //   5. MaterialType (toàn bộ MbomItems)
-// ---------------------------------------------------------------------------
 exports.resolvePartNo = async (req, res) => {
   const pool = getPool(req);
   if (!pool) {
@@ -386,9 +374,7 @@ exports.resolvePartNo = async (req, res) => {
   }
 };
 
-// ---------------------------------------------------------------------------
 // GET /api/mbom/:mbomId/processes
-// ---------------------------------------------------------------------------
 exports.listProcesses = async (req, res) => {
   const pool = getPool(req);
   if (!pool) {
@@ -413,9 +399,7 @@ exports.listProcesses = async (req, res) => {
   }
 };
 
-// ---------------------------------------------------------------------------
 // POST /api/mbom/import  (admin) — import file .xlsx trong transaction
-// ---------------------------------------------------------------------------
 exports.importMbom = async (req, res) => {
   const pool = getPool(req);
   if (!pool) {

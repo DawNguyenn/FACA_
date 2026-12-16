@@ -12,46 +12,44 @@ import AuthProvider from './context/AuthContext';
 import { useAuth } from './hooks/useAuth';
 import { isAdmin, canApproveMaterialRequest, canEditWarehouse } from './services/authUtils';
 
-// Route-level Code Splitting (React.lazy) giam kich thuoc bundle tai lan dau
 const Login = lazy(() => import('./pages/auth/Login'));
 const Register = lazy(() => import('./pages/auth/Register'));
 const ForgotPassword = lazy(() => import('./pages/auth/ForgotPassword'));
 const ResetPassword = lazy(() => import('./pages/auth/ResetPassword'));
-const MyWorkspace = lazy(() => import('./pages/MyWorkspace'));
-const Analytics = lazy(() => import('./pages/Analytics'));
-const SampleProfile = lazy(() => import('./pages/SampleProfile'));
-const ImportLots = lazy(() => import('./pages/ImportLots'));
+const MyWorkspace = lazy(() => import('./pages/operations/MyWorkspace'));
+const Analytics = lazy(() => import('./pages/operations/Analytics'));
+const SampleProfile = lazy(() => import('./pages/operations/SampleProfile'));
+const ImportLots = lazy(() => import('./pages/warehouse/ImportLots'));
 const Home = lazy(() => import('./pages/Home'));
 const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard'));
 const AdminRoleRequests = lazy(() => import('./pages/admin/AdminRoleRequestsPage'));
 const AdminBannerManagement = lazy(() => import('./pages/admin/AdminBannerManagement'));
 const AdminAnnouncementsPage = lazy(() => import('./pages/admin/AdminAnnouncementsPage'));
-const ProfilePage = lazy(() => import('./pages/Profile'));
-const UserProfilePage = lazy(() => import('./pages/UserProfilePage'));
+const ProfilePage = lazy(() => import('./pages/profile/Profile'));
+const UserProfilePage = lazy(() => import('./pages/profile/UserProfilePage'));
 const ErrorReportsPage = lazy(() => import('./pages/ErrorReportsPage'));
-const RoleRequestPage = lazy(() => import('./pages/RoleRequestPage'));
-const WarehouseExcelViewer = lazy(() => import('./pages/WarehouseExcelViewer'));
-const WarehouseEditPage = lazy(() => import('./pages/WarehouseEditPage'));
-const LabView = lazy(() => import('./pages/LabView'));
-const LabManagement = lazy(() => import('./pages/LabManagement'));
-const LabPickingManager = lazy(() => import('./pages/LabPickingManager'));
-const LeftoverView = lazy(() => import('./pages/LeftoverView'));
-const LeftoverManagement = lazy(() => import('./pages/LeftoverManagement'));
-const InventoryLotsPage = lazy(() => import('./pages/InventoryLotsPage'));
-const AuditLogPage = lazy(() => import('./pages/AuditLogPage'));
+const RoleRequestPage = lazy(() => import('./pages/profile/RoleRequestPage'));
+const WarehouseExcelViewer = lazy(() => import('./pages/warehouse/WarehouseExcelViewer'));
+const WarehouseEditPage = lazy(() => import('./pages/warehouse/WarehouseEditPage'));
+const LabView = lazy(() => import('./pages/lab/LabView'));
+const LabManagement = lazy(() => import('./pages/lab/LabManagement'));
+const LabPickingManager = lazy(() => import('./pages/lab/LabPickingManager'));
+const LeftoverView = lazy(() => import('./pages/leftover/LeftoverView'));
+const LeftoverManagement = lazy(() => import('./pages/leftover/LeftoverManagement'));
+const InventoryLotsPage = lazy(() => import('./pages/warehouse/InventoryLotsPage'));
+const AuditLogPage = lazy(() => import('./pages/warehouse/AuditLogPage'));
 const SlideSearchPage = lazy(() => import('./pages/SlideSearchPage'));
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage'));
-const LabInboundOrderForm = lazy(() => import('./components/warehouse/LabInboundOrderForm'));
-const MaterialIssuanceForm = lazy(() => import('./components/warehouse/MaterialIssuanceForm'));
-const NpiRequestHistoryPage = lazy(() => import('./components/warehouse/NpiRequestHistoryPage'));
-const PickingRequestForm = lazy(() => import('./components/warehouse/PickingRequestForm'));
-const InventoryTransactionsPage = lazy(() => import('./components/warehouse/InventoryTransactionsPage'));
-const NpiPmConfirmPage = lazy(() => import('./pages/NpiPmConfirmPage'));
-const NpiWarehouseConfirmPage = lazy(() => import('./pages/NpiWarehouseConfirmPage'));
-const MbomManagement = lazy(() => import('./pages/MbomManagement'));
+const LabInboundOrderForm = lazy(() => import('./pages/warehouse/LabInboundOrderForm'));
+const MaterialIssuanceForm = lazy(() => import('./pages/warehouse/MaterialIssuanceForm'));
+const NpiRequestHistoryPage = lazy(() => import('./pages/npi/NpiRequestHistoryPage'));
+const PickingRequestForm = lazy(() => import('./pages/warehouse/PickingRequestForm'));
+const InventoryTransactionsPage = lazy(() => import('./pages/warehouse/InventoryTransactionsPage'));
+const NpiPmConfirmPage = lazy(() => import('./pages/npi/NpiPmConfirmPage'));
+const NpiWarehouseConfirmPage = lazy(() => import('./pages/npi/NpiWarehouseConfirmPage'));
+const MbomManagement = lazy(() => import('./pages/warehouse/MbomManagement'));
 const HelpCenterPage = lazy(() => import('./pages/HelpCenterPage'));
 
-// Fallback loading gon nhe khi chuyen trang lazy
 const PageLoader = () => (
     <div className="flex min-h-[60vh] items-center justify-center">
         <div className="flex flex-col items-center gap-3">
@@ -61,7 +59,6 @@ const PageLoader = () => (
     </div>
 );
 
-// Component layout chứa Header, Nội dung chính và Footer
 const MainLayout = ({ children }) => {
     return (
         <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh' }}>
@@ -74,7 +71,6 @@ const MainLayout = ({ children }) => {
     );
 };
 
-// Component bảo vệ Route (Bắt buộc phải đăng nhập)
 const ProtectedRoute = ({ children }) => {
     const token = localStorage.getItem('token');
     if (!token) {
@@ -83,7 +79,6 @@ const ProtectedRoute = ({ children }) => {
     return children;
 };
 
-// Component bảo vệ Route dành cho Admin (Bắt buộc đăng nhập + có quyền Admin)
 const AdminRoute = ({ children }) => {
     const token = localStorage.getItem('token');
     if (!token) {
@@ -95,7 +90,6 @@ const AdminRoute = ({ children }) => {
     return children;
 };
 
-// Component bảo vệ Route "Duyệt phiếu NPI - PM" (chỉ Admin & PM được phép)
 const PmApprovalRoute = ({ children, redirectTo = '/warehouse' }) => {
     const token = localStorage.getItem('token');
     if (!token) {
@@ -107,7 +101,6 @@ const PmApprovalRoute = ({ children, redirectTo = '/warehouse' }) => {
     return children;
 };
 
-// Component bảo vệ Route "Edit Warehouse" (chỉ Admin & WareHouse được phép)
 const WarehouseEditRoute = ({ children, redirectTo = '/warehouse' }) => {
     const token = localStorage.getItem('token');
     if (!token) {
@@ -121,7 +114,7 @@ const WarehouseEditRoute = ({ children, redirectTo = '/warehouse' }) => {
 
 const AUTH_PATHS = ['/login', '/register', '/forgot-password', '/reset-password'];
 
-// Chỉ hiển thị Trợ lý FACTS sau khi đăng nhập (ẩn ở các màn hình Auth) và giữ nguyên phiên chat khi chuyển trang SPA
+// Keep assistant mounted across SPA routes to preserve chat state; hide on auth screens
 const AuthenticatedAssistant = () => {
     const { user } = useAuth();
     const location = useLocation();
@@ -144,7 +137,6 @@ function App() {
             <AuthenticatedAssistant />
             <Suspense fallback={<PageLoader />}>
             <Routes>
-                {/* Route Đăng nhập & Đăng ký (Không chứa Header / Footer) */}
                 <Route path="/work" element={<ProtectedRoute><MainLayout><MyWorkspace /></MainLayout></ProtectedRoute>} />
                 <Route path="/analytics" element={<ProtectedRoute><MainLayout><Analytics /></MainLayout></ProtectedRoute>} />
                 <Route path="/samples" element={<ProtectedRoute><MainLayout><SampleProfile /></MainLayout></ProtectedRoute>} />
@@ -152,11 +144,9 @@ function App() {
                 <Route path="/login" element={<Login />} />
                 <Route path="/register" element={<Register />} />
 
-                {/* Route Quên mật khẩu & Đặt lại mật khẩu */}
                 <Route path="/forgot-password" element={<ForgotPassword />} />
                 <Route path="/reset-password" element={<ResetPassword />} />
 
-                {/* Route Trang chủ */}
                 <Route 
                     path="/" 
                     element={
@@ -168,7 +158,6 @@ function App() {
                     } 
                 />
 
-                {/* Admin: User Dashboard */}
                 <Route
                     path="/admin"
                     element={
@@ -180,7 +169,6 @@ function App() {
                     }
                 />
 
-                {/* Admin: Quản lý người dùng */}
                 <Route
                     path="/admin/users"
                     element={
@@ -192,7 +180,6 @@ function App() {
                     }
                 />
 
-                {/* Admin: Quản lý yêu cầu cấp quyền */}
                 <Route
                     path="/admin/role-requests"
                     element={
@@ -204,7 +191,6 @@ function App() {
                     }
                 />
 
-                {/* Admin: Quản lý Hero Banner Trang chủ */}
                 <Route
                     path="/admin/banners"
                     element={
@@ -216,7 +202,6 @@ function App() {
                     }
                 />
 
-                {/* Admin: Quản lý Thông báo nội bộ Trang chủ */}
                 <Route
                     path="/admin/announcements"
                     element={
@@ -228,7 +213,6 @@ function App() {
                     }
                 />
 
-                {/* Trang cá nhân (Profile) */}
                 <Route
                     path="/profile"
                     element={
@@ -240,7 +224,6 @@ function App() {
                     }
                 />
 
-                {/* Trang Hồ sơ người dùng theo userId (từ Tìm kiếm Người dùng) */}
                 <Route
                     path="/users/:userId"
                     element={
@@ -262,7 +245,6 @@ function App() {
                     }
                 />
 
-                {/* Quản lý Lỗi: thư viện báo cáo PowerPoint */}
                 <Route
                     path="/issues/reports"
                     element={
@@ -274,7 +256,6 @@ function App() {
                     }
                 />
 
-                {/* Xin cấp quyền / Đổi vai trò */}
                 <Route
                     path="/request-role"
                     element={
@@ -286,7 +267,6 @@ function App() {
                     }
                 />
 
-                {/* Kho dữ liệu Excel */}
                 <Route
                     path="/warehouse"
                     element={
@@ -298,7 +278,6 @@ function App() {
                     }
                 />
 
-                {/* PHIẾU NHẬP KHO (chỉ Admin & Warehouse) */}
                 <Route
                     path="/warehouse/inbound"
                     element={
@@ -310,7 +289,6 @@ function App() {
                     }
                 />
 
-                {/* PHIẾU Yêu cầu cấp liệu (tất cả user đã đăng nhập) */}
                 <Route
                     path="/warehouse/material-issuance"
                     element={
@@ -321,7 +299,6 @@ function App() {
                         </ProtectedRoute>
                     }
                 />
-                {/* Quản lý MBOM (Kho & Vật tư) */}
                 <Route
                     path="/mbom-management"
                     element={
@@ -333,7 +310,6 @@ function App() {
                     }
                 />
 
-                {/* Duyệt phiếu NPI - R&D PM (chỉ Admin & PM) */}
                 <Route
                     path="/npi/pm-confirm"
                     element={
@@ -345,7 +321,6 @@ function App() {
                     }
                 />
 
-                {/* Xác nhận xuất kho NPI - R&D Warehouse Staff (chỉ Admin & WareHouse) */}
                 <Route
                     path="/npi/warehouse-confirm"
                     element={
@@ -357,7 +332,6 @@ function App() {
                     }
                 />
 
-                {/* LỊCH SỬ CẤP LIỆU NPI (mọi user đã đăng nhập; Backend tự lọc theo chính chủ với Engineer/User) */}
                 <Route
                     path="/warehouse/stocktake"
                     element={
@@ -369,7 +343,6 @@ function App() {
                     }
                 />
 
-                {/* TẠO YÊU CẦU NHẶT MẪU / Yêu cầu cấp liệu LAB */}
                 <Route
                     path="/warehouse/picking-request"
                     element={
@@ -391,7 +364,6 @@ function App() {
                     }
                 />
 
-                {/* QUẢN LÝ NHẶT MẪU & CẤP HÀNG LAB */}
                 <Route
                     path="/lab-picking-manager"
                     element={
@@ -403,7 +375,6 @@ function App() {
                     }
                 />
 
-                {/* LỊCH SỬ BIẾN ĐỘNG / GIAO DỊCH KHO */}
                 <Route
                     path="/warehouse/transactions"
                     element={
@@ -425,7 +396,6 @@ function App() {
                     }
                 />
 
-                {/* Edit Warehouse */}
                 <Route
                     path="/warehouse/edit"
                     element={
@@ -437,7 +407,6 @@ function App() {
                     }
                 />
 
-                {/* Dữ liệu Lab */}
                 <Route
                     path="/lab-view"
                     element={
@@ -449,7 +418,6 @@ function App() {
                     }
                 />
 
-                {/* Chỉnh sửa dữ liệu Lab */}
                 <Route
                     path="/lab-management"
                     element={
@@ -461,7 +429,6 @@ function App() {
                     }
                 />
 
-                {/* Leftover Y26-Y27 */}
                 <Route
                     path="/leftover-view"
                     element={
@@ -473,7 +440,6 @@ function App() {
                     }
                 />
 
-                {/* Chỉnh sửa Leftover Y26-Y27 */}
                 <Route
                     path="/leftover-management"
                     element={
@@ -485,7 +451,6 @@ function App() {
                     }
                 />
 
-                {/* TẠO YÊU CẦU NHẶT MẪU LEFTOVER */}
                 <Route
                     path="/leftover/picking-request"
                     element={
@@ -497,7 +462,6 @@ function App() {
                     }
                 />
 
-                {/* NHẬP / TRẢ MẪU LEFTOVER (chỉ Admin & WareHouse) */}
                 <Route
                     path="/leftover/inbound"
                     element={
@@ -509,7 +473,6 @@ function App() {
                     }
                 />
 
-                {/* QUẢN LÝ NHẶT HÀNG LEFTOVER (chỉ Admin & WareHouse) */}
                 <Route
                     path="/leftover-picking-manager"
                     element={
@@ -521,7 +484,6 @@ function App() {
                     }
                 />
 
-                {/* LỊCH SỬ XUẤT NHẬP LEFTOVER */}
                 <Route
                     path="/leftover/transactions"
                     element={
@@ -533,7 +495,6 @@ function App() {
                     }
                 />
 
-                {/* Inventory Lots */}
                 <Route
                     path="/warehouse/inventory-lots"
                     element={
@@ -545,7 +506,6 @@ function App() {
                     }
                 />
 
-                {/* Nhật ký & Lịch sử chỉnh sửa dữ liệu kho */}
                 <Route
                     path="/warehouse/audit"
                     element={
@@ -557,7 +517,6 @@ function App() {
                     }
                 />
 
-                {/* Tìm kiếm nội dung từng slide PowerPoint */}
                 <Route
                     path="/search"
                     element={
@@ -569,7 +528,6 @@ function App() {
                     }
                 />
 
-                {/* Trung tâm Trợ giúp / Hướng dẫn sử dụng FACTS */}
                 <Route
                     path="/help"
                     element={
@@ -581,7 +539,6 @@ function App() {
                     }
                 />
 
-                {/* Trang 404 cho mọi URL không tồn tại */}
                 <Route
                     path="*"
                     element={

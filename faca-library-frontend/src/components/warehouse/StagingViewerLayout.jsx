@@ -3,7 +3,7 @@ import { FileSpreadsheet, Loader2 } from 'lucide-react';
 import SheetHeaderCard from './SheetHeaderCard';
 import WarehouseRowsTable from './WarehouseRowsTable';
 import WarehousePagination from './WarehousePagination';
-import AuditHistoryModal from '../Audit/AuditHistoryModal';
+import AuditHistoryModal from '../audit/AuditHistoryModal';
 import useSheetHeader from '../../hooks/useSheetHeader';
 import useSheetHeaderCollapse from '../../hooks/useSheetHeaderCollapse';
 import useWarehouseRows from '../../hooks/useWarehouseRows';

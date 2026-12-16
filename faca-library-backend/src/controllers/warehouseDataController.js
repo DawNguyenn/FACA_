@@ -2,7 +2,7 @@ const { LOW_STOCK_FILTER } = require('../services/inventoryPolicy');
 const { sql, poolPromise } = require('../config/db');
 const { parsePagination, normalizeSortDir, buildPaginatedResponse } = require('../utils/pagination');
 const { normalizeRowDatesForApi } = require('../utils/dataFormatters');
-const masterData = require('../services/masterData.service');
+const masterData = require('../services/masterDataService');
 
 async function getPool() {
   return poolPromise;

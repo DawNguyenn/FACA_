@@ -18,7 +18,6 @@ export const ROLE_ID = Object.freeze({
     USER: 6,
 });
 
-// Alias thống nhất tên với Backend
 export const ROLES = ROLE_ID;
 
 export const ROLE_NAME = Object.freeze({
@@ -77,10 +76,6 @@ export const normalizeRole = (role) => {
     return raw;
 };
 
-/**
- * Read and parse the current user object from localStorage.
- * @returns {object|null}
- */
 export const getCurrentUser = () => {
     const raw = localStorage.getItem('user');
     if (!raw) return null;

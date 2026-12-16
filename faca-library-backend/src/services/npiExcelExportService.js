@@ -9,7 +9,7 @@ const path = require('path');
 const ExcelJS = require('exceljs');
 const { toSqlDateOrNull } = require('../utils/dataFormatters');
 
-const LOGO_PATH = path.join(__dirname, '..', 'assets', 'LG_Innotek_logo.png');
+const LOGO_PATH = path.join(__dirname, '..', 'assets', 'images', 'LG_Innotek_logo.png');
 const MAX_LOGO_HEIGHT_PX = 50; // Vua van trong vung A1:C3, khong che dong 5
 const MAX_LOGO_WIDTH_PX = 220; // Phu hop logo ngang LG_Innotek_logo (960x177)
 

@@ -240,7 +240,6 @@ async function* streamGuideReply({
   // 1. Phản hồi tức thì (0ms, 0 token) cho 4 câu hỏi gợi ý mặc định
   const preset = matchPresetAnswer(message, lang);
   if (preset) {
-    console.log(`[Assistant] preset hit (lang=${lang})`);
     yield* streamInstantText(preset, signal);
     return;
   }
@@ -249,7 +248,6 @@ async function* streamGuideReply({
   if (isSingleTurn) {
     const cached = getCachedResponse(message, lang);
     if (cached) {
-      console.log(`[Assistant] cache hit (lang=${lang})`);
       yield* streamInstantText(cached, signal);
       return;
     }
@@ -304,7 +302,6 @@ async function* streamGuideReply({
         modelConfig.thinkingConfig = { thinkingBudget: 0 };
       }
 
-      console.log(`[Assistant] gemini model=${model}`);
       const stream = await ai.models.generateContentStream({
         model,
         contents,

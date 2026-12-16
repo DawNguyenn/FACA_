@@ -108,10 +108,6 @@ async function chatStream(req, res) {
     }
   });
 
-  console.log(
-    `[Assistant] start user=${userKey} lang=${lang} len=${rawMessage.length} history=${history.length}`
-  );
-
   let chunksSent = 0;
   try {
     for await (const delta of streamGuideReply({
@@ -136,7 +132,6 @@ async function chatStream(req, res) {
         writeSseEvent(res, { done: true });
       }
     }
-    console.log(`[Assistant] done user=${userKey} chunksSent=${chunksSent} aborted=${clientClosed}`);
   } catch (err) {
     if (!clientClosed && !reqAbortController.signal.aborted) {
       const classified = classifyGeminiError(err, lang);

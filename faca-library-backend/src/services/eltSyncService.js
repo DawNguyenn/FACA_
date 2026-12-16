@@ -9,7 +9,7 @@
 // ============================================================================
 const crypto = require('crypto');
 const { sql } = require('../config/db');
-const { invalidateMasterDataCache } = require('./masterData.service');
+const { invalidateMasterDataCache } = require('./masterDataService');
 
 const VIEWS = {
   LAB_LEFTOVER: 'dbo.vw_Web_Issues_Unified',

@@ -42,9 +42,6 @@ const assistantRoutes = require('./routes/assistantRoutes');
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// ==========================================
-// 1. MIDDLEWARES
-// ==========================================
 app.use(cors());
 app.use(
   compression({
@@ -62,7 +59,7 @@ app.use(
 app.use(express.json({ limit: '64mb', strict: false }));
 app.use(express.urlencoded({ extended: true, limit: '64mb' }));
 
-// Bắt lỗi cú pháp JSON gọn gàng, tránh in stack trace ra terminal
+// Return clean 400 JSON on malformed request body instead of leaking stack trace
 app.use((err, _req, res, next) => {
   if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
     return res.status(400).json({
@@ -83,9 +80,6 @@ app.use(
   })
 );
 
-// ==========================================
-// 2. API ROUTES
-// ==========================================
 app.use('/api/issues', issueRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
@@ -136,9 +130,7 @@ app.get('/api/test-db', async (req, res) => {
   }
 });
 
-// ==========================================
-// 2B. GLOBAL ERROR HANDLER (chuẩn hóa JSON, không lộ stack trace SQL ra client)
-// ==========================================
+// Global error handler: normalize JSON response and prevent SQL stack trace leaks
 app.use((err, _req, res, next) => {
   if (res.headersSent) return next(err);
   if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
@@ -164,9 +156,6 @@ app.use((err, _req, res, next) => {
   });
 });
 
-// ==========================================
-// 3. KHỞI TẠO SCHEMA & BACKGROUND JOBS
-// ==========================================
 async function initDatabaseSchemas() {
   try {
     const pool = await poolPromise;
@@ -224,9 +213,6 @@ if (process.env.SMTP_VERIFY_ON_STARTUP !== '0') {
   }
 }
 
-// ==========================================
-// 4. START SERVER
-// ==========================================
 app.listen(PORT, () => {
   console.log(`Server FACA Library Backend running at http://localhost:${PORT}`);
 });
